@@ -6,6 +6,9 @@
 #include <limits.h>
 #include <string.h>
 
+#include <wui_tk/color.h>
+#include <wui_tk/scene.h>
+
 #define HASH_SEED 1469598103934665603ULL
 #define HASH_PRIME 1099511628211ULL
 
@@ -462,10 +465,16 @@ static int ceil_to_i(float v)
 static struct ui_scene_point xform_point(struct ui_scene_xform t,
                                          struct ui_scene_point p)
 {
-    return (struct ui_scene_point){
-        .x = p.x + t.xx * p.x + t.xy * p.y + t.dx,
-        .y = p.y + t.yx * p.x + t.yy * p.y + t.dy,
+    wui_tk_xform xf = {
+        .xx = t.xx,
+        .xy = t.xy,
+        .yx = t.yx,
+        .yy = t.yy,
+        .dx = t.dx,
+        .dy = t.dy,
     };
+    wui_tk_vec2f out = wui_tk_xform_apply(xf, wui_tk_vec2f_make(p.x, p.y));
+    return (struct ui_scene_point){ .x = out.x, .y = out.y };
 }
 
 static struct rect2i point_ink(const struct ui_scene_point *p, int n,
@@ -926,4 +935,161 @@ bool ui_scene_intersects_rect(const struct ui_scene *s, struct rect2i r)
             return true;
     }
     return false;
+}
+
+static wui_tk_color argb_to_wui_color(uint32_t argb, uint8_t alpha_override)
+{
+    wui_tk_color c = wui_tk_color_from_argb32(argb);
+    if (alpha_override != c.a)
+        c.a = alpha_override;
+    return c;
+}
+
+static wui_tk_rect2f rect2i_to_wui_f(struct rect2i r)
+{
+    return wui_tk_rect2f_make((float)r.x, (float)r.y, (float)r.width, (float)r.height);
+}
+
+static wui_tk_rect2f rect2f_to_wui_f(struct rect2f r)
+{
+    return wui_tk_rect2f_make(r.pos.x, r.pos.y, r.size.x, r.size.y);
+}
+
+static bool xform_is_nonzero(struct ui_scene_xform xf)
+{
+    return xf.xx != 0.0f || xf.xy != 0.0f || xf.yx != 0.0f ||
+           xf.yy != 0.0f || xf.dx != 0.0f || xf.dy != 0.0f;
+}
+
+bool ui_scene_to_wui_tk(const struct ui_scene *src, struct wui_tk_scene *dst)
+{
+    if (!ui_scene_is_valid(src) || !dst)
+        return false;
+    struct rect2i bounds = ui_scene_bounds(src);
+    if (rect2i_is_empty(bounds))
+        bounds = (struct rect2i){ .size = { .x = 1, .y = 1 } };
+    if (wui_tk_scene_reset(dst, rect2i_to_wui_f(bounds)) != WUI_TK_OK)
+        return false;
+
+    for (int i = 0; i < src->n_ops; i++) {
+        const struct ui_scene_op *op = &src->ops[i];
+        wui_tk_status st = WUI_TK_OK;
+        switch (op->kind) {
+        case UI_SCENE_OP_PUSH_CLIP:
+            st = wui_tk_scene_push_clip(dst, rect2i_to_wui_f(op->rect), true);
+            break;
+        case UI_SCENE_OP_POP_CLIP:
+            st = wui_tk_scene_pop_clip(dst);
+            break;
+        case UI_SCENE_OP_RECT:
+            if (ui_scene_op_has_geom(op)) {
+                const struct ui_scene_geom *g = ui_scene_op_geom(src, op);
+                if (!g)
+                    break;
+                bool has_xf = xform_is_nonzero(g->xform);
+                if (has_xf) {
+                    wui_tk_xform xf = {
+                        .xx = g->xform.xx, .xy = g->xform.xy,
+                        .yx = g->xform.yx, .yy = g->xform.yy,
+                        .dx = g->xform.dx, .dy = g->xform.dy,
+                    };
+                    st = wui_tk_scene_push_xform(dst, xf, true);
+                    if (st != WUI_TK_OK)
+                        return false;
+                }
+                if (g->flags & UI_GEOM_RECT_F) {
+                    st = wui_tk_scene_add_rect(
+                        dst, rect2f_to_wui_f(g->rect),
+                        wui_tk_color_from_argb32(op->color),
+                        0.0f, wui_tk_rgba(0, 0, 0, 0), 0.0f, WUI_TK_CORNER_NONE);
+                } else if (g->flags & UI_GEOM_LINEAR) {
+                    st = wui_tk_scene_add_linear_gradient(
+                        dst, rect2f_to_wui_f(g->rect),
+                        wui_tk_vec2f_make(g->from.x, g->from.y),
+                        wui_tk_vec2f_make(g->to.x, g->to.y),
+                        wui_tk_color_from_argb32(g->color0),
+                        wui_tk_color_from_argb32(g->color1));
+                } else if (g->flags & UI_GEOM_RADIAL) {
+                    st = wui_tk_scene_add_radial_gradient(
+                        dst, rect2f_to_wui_f(g->rect),
+                        wui_tk_vec2f_make(g->from.x, g->from.y), g->radius,
+                        wui_tk_color_from_argb32(g->color0),
+                        wui_tk_color_from_argb32(g->color1));
+                } else if ((g->flags & UI_GEOM_PATH) && g->point_len > 0 &&
+                           g->point_off + g->point_len <= (uint32_t)src->n_points) {
+                    const struct ui_scene_point *pts = src->points + g->point_off;
+                    wui_tk_vec2f local[64];
+                    wui_tk_vec2f *wpts = local;
+                    if (g->point_len > 64u) {
+                        wpts = malloc((size_t)g->point_len * sizeof(*wpts));
+                        if (!wpts)
+                            return false;
+                    }
+                    for (uint32_t k = 0; k < g->point_len; k++)
+                        wpts[k] = wui_tk_vec2f_make(pts[k].x, pts[k].y);
+                    st = wui_tk_scene_add_path(
+                        dst, wpts, g->point_len,
+                        (g->flags & UI_PATH_CLOSED) != 0,
+                        (g->flags & UI_PATH_FILLED) != 0,
+                        g->width, wui_tk_color_from_argb32(op->color));
+                    if (wpts != local)
+                        free(wpts);
+                }
+                if (st == WUI_TK_OK && has_xf)
+                    st = wui_tk_scene_pop_xform(dst);
+            } else {
+                st = wui_tk_scene_add_rect(
+                    dst, rect2i_to_wui_f(op->rect),
+                    wui_tk_color_from_argb32(op->color),
+                    0.0f, wui_tk_rgba(0, 0, 0, 0), 0.0f, WUI_TK_CORNER_NONE);
+            }
+            break;
+        case UI_SCENE_OP_BLEND_RECT:
+            st = wui_tk_scene_add_rect(
+                dst, rect2i_to_wui_f(op->rect),
+                argb_to_wui_color(op->color, op->alpha),
+                0.0f, wui_tk_rgba(0, 0, 0, 0), 0.0f, WUI_TK_CORNER_NONE);
+            break;
+        case UI_SCENE_OP_ROUNDED_RECT:
+            st = wui_tk_scene_add_rect(
+                dst, rect2i_to_wui_f(op->rect),
+                wui_tk_color_from_argb32(op->color),
+                (float)op->radius, wui_tk_rgba(0, 0, 0, 0), 0.0f, WUI_TK_CORNER_ALL);
+            break;
+        case UI_SCENE_OP_CIRCLE:
+            st = wui_tk_scene_add_circle(
+                dst,
+                wui_tk_vec2f_make((float)op->rect.x + (float)op->radius,
+                                  (float)op->rect.y + (float)op->radius),
+                (float)op->radius,
+                argb_to_wui_color(op->color, op->alpha));
+            break;
+        case UI_SCENE_OP_SHADOW: {
+            int extent = ui_shadow_extent(op->blur);
+            struct rect2i box = rect2i_inset(op->rect, extent);
+            st = wui_tk_scene_add_shadow(
+                dst, rect2i_to_wui_f(box), (float)op->radius, (float)op->blur,
+                wui_tk_color_from_argb32(op->color));
+            break;
+        }
+        case UI_SCENE_OP_TEXT: {
+            const char *txt = ui_scene_op_text(src, op);
+            wui_tk_font_role role = (op->style.flags & UI_TEXT_BOLD)
+                ? WUI_TK_FONT_BOLD : WUI_TK_FONT_REGULAR;
+            float size_px = op->style.cell_h > 0 ? (float)op->style.cell_h : 13.0f;
+            st = wui_tk_scene_add_text_run(
+                dst, rect2i_to_wui_f(op->rect),
+                wui_tk_str_from(txt, op->text_len),
+                role, size_px, 0.0f,
+                wui_tk_color_from_argb32(op->color));
+            break;
+        }
+        case UI_SCENE_OP_IMAGE:
+        default:
+            break;
+        }
+        if (st != WUI_TK_OK)
+            return false;
+    }
+    return wui_tk_scene_is_valid(dst);
 }

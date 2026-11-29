@@ -50,6 +50,12 @@ The `accesskit-c` subproject provides accessibility support.
 The `yasl` subproject provides the desktop surfaces and the input events. It
 is part of this repository and uses the MIT license of `LICENSE`.
 
+## wui_tk
+
+The `wui_tk` subproject (`https://github.com/wenekar/wui_tk`, tag `v0.0.1`)
+provides shared base, scene, font, render, and UI toolkit primitives. It is
+licensed under the MIT License. See `wui_tk-MIT.txt`.
+
 ## Unicode data
 
 `src/util/unicode/unicode_data.inc` holds tables from the Unicode Character

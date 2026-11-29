@@ -7,11 +7,15 @@
 #include "theme/internal.h"
 #include "util/app_identity.h"
 
+#include <wui_tk/look.h>
+#include <wui_tk/palette.h>
+
 struct look {
     struct theme_catalog catalog;
     const struct app_identity *identity;
     struct appearance *committed;
     struct appearance *preview;
+    wui_tk_look wui_look;
     void (*changed)(void *ud);
     void *ud;
     int previewed;
@@ -50,6 +54,21 @@ static struct appearance *build_startup(struct look *look, const char *ref)
     return appearance_ref(theme_entry_appearance(e, look->identity));
 }
 
+static void sync_wui_look_apply(struct look *look, const char *name)
+{
+    wui_tk_theme_preset preset = WUI_TK_THEME_DARK;
+    if (name && wui_tk_theme_preset_parse(wui_tk_cstr(name), &preset)) {
+        wui_tk_look_apply_preset(&look->wui_look, preset);
+        return;
+    }
+    wui_tk_theme_polarity pol = WUI_TK_POLARITY_DARK;
+    if (name && (strstr(name, "light") || strstr(name, "Light")))
+        pol = WUI_TK_POLARITY_LIGHT;
+    wui_tk_palette pal = wui_tk_palette_preset(
+        pol == WUI_TK_POLARITY_LIGHT ? WUI_TK_THEME_LIGHT : WUI_TK_THEME_DARK);
+    wui_tk_look_apply_custom(&look->wui_look, &pal, wui_tk_str_from(NULL, 0));
+}
+
 struct look *look_create(const struct app_identity *identity, const char *theme)
 {
     struct look *look = calloc(1, sizeof(*look));
@@ -57,6 +76,7 @@ struct look *look_create(const struct app_identity *identity, const char *theme)
         return NULL;
     look->identity = identity;
     look->catalog.identity = identity;
+    wui_tk_look_init(&look->wui_look, WUI_TK_THEME_DARK, NULL);
     look->committed = build_startup(look, theme);
     if (!look->committed)
         look->committed = appearance_load(look->identity, NULL, NULL, NULL);
@@ -64,6 +84,7 @@ struct look *look_create(const struct app_identity *identity, const char *theme)
         look_destroy(look);
         return NULL;
     }
+    sync_wui_look_apply(look, look->committed->name);
     publish(look);
     return look;
 }
@@ -75,6 +96,7 @@ void look_destroy(struct look *look)
     appearance_unref(look->committed);
     appearance_unref(look->preview);
     theme_catalog_destroy(&look->catalog);
+    wui_tk_look_destroy(&look->wui_look);
     free(look);
 }
 
@@ -129,6 +151,7 @@ bool look_preview(struct look *look, int idx)
     appearance_unref(look->preview);
     look->preview = appearance_ref(ap);
     look->previewed = idx + 1;
+    sync_wui_look_apply(look, look->catalog.items[idx].info.name);
     publish(look);
     return true;
 }
@@ -146,6 +169,7 @@ void look_commit(struct look *look)
     look->committed = look->preview;
     look->preview = NULL;
     look->previewed = 0;
+    wui_tk_look_commit(&look->wui_look);
 }
 
 void look_cancel(struct look *look)
@@ -155,6 +179,8 @@ void look_cancel(struct look *look)
     appearance_unref(look->preview);
     look->preview = NULL;
     look->previewed = 0;
+    wui_tk_look_cancel(&look->wui_look);
+    sync_wui_look_apply(look, look->committed ? look->committed->name : NULL);
     publish(look);
 }
 
@@ -193,6 +219,7 @@ bool look_apply(struct look *look, const char *theme)
         appearance_unref(look->catalog.items[i].built);
         look->catalog.items[i].built = NULL;
     }
+    sync_wui_look_apply(look, look->committed->name);
     publish(look);
     return true;
 }

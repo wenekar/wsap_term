@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <wui_tk/audit.h>
+
 void ui_debug_part_text(struct ui_debug_parts *out, const char *name,
                         int index, struct rect2i rect,
                         const char *text, size_t len)
@@ -852,6 +854,8 @@ int ui_debug_lint_scene(const struct ui_debug_view *view,
     static struct ui_debug_parts parts;
     const struct ui_widget *parts_owner = NULL;
     bool parts_valid = false;
+    wui_tk_centering_tolerance tol = wui_tk_centering_tolerance_for_scale(1.0f);
+    int v_center_limit = (int)(tol.vertical * 4.0f + 0.5f);
     int n = 0;
 
     for (int i = 0; i < s->n_ops; i++) {
@@ -872,7 +876,7 @@ int ui_debug_lint_scene(const struct ui_debug_view *view,
         if (text_surface(view, i, owner, &parts, box, &surface)) {
             int top = box.y - surface.y;
             int bottom = rect2i_end(surface).y - rect2i_end(box).y;
-            if (abs(top - bottom) > 2)
+            if (abs(top - bottom) > v_center_limit)
                 n = push_lint(out, cap, n, (struct ui_debug_lint){
                     .kind = UI_DEBUG_LINT_V_CENTER, .op = i, .other_op = -1,
                     .owner = owner, .text_box = box, .surface = surface,

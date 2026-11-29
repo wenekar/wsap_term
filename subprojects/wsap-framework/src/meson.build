@@ -13,7 +13,7 @@ base_lib = static_library(
     'wsap-base',
     util_src + platform_src + loop_src,
     include_directories: inc,
-    dependencies: [thread_dep, dl_dep, yyjson_dep, yasl_dep] + platform_deps,
+    dependencies: [wui_tk_base_dep, thread_dep, dl_dep, yyjson_dep, yasl_dep] + platform_deps,
     install: not meson.is_subproject(),
 )
 
@@ -22,6 +22,7 @@ input_lib = static_library(
     input_src,
     link_with: base_lib,
     include_directories: inc,
+    dependencies: [wui_tk_base_dep],
     install: not meson.is_subproject(),
 )
 
@@ -31,7 +32,7 @@ paint_lib = static_library(
     link_with: base_lib,
     include_directories: inc,
     c_args: ['-ffp-contract=off'],
-    dependencies: [thread_dep, m_dep],
+    dependencies: [wui_tk_scene_dep, thread_dep, m_dep],
     install: not meson.is_subproject(),
 )
 
@@ -40,7 +41,7 @@ font_lib = static_library(
     font_src,
     link_with: [base_lib, paint_lib],
     include_directories: inc,
-    dependencies: font_deps + [m_dep] + platform_deps,
+    dependencies: [wui_tk_font_dep] + font_deps + [m_dep] + platform_deps,
     install: not meson.is_subproject(),
 )
 
@@ -49,7 +50,7 @@ ui_lib = static_library(
     ui_src,
     link_with: [base_lib, paint_lib],
     include_directories: [inc, ui_inc],
-    dependencies: [m_dep, yyjson_dep],
+    dependencies: [wui_tk_ui_dep, m_dep, yyjson_dep],
     install: not meson.is_subproject(),
 )
 
@@ -58,7 +59,7 @@ theme_lib = static_library(
     theme_src,
     link_with: [base_lib, ui_lib],
     include_directories: inc,
-    dependencies: [m_dep] + platform_deps,
+    dependencies: [wui_tk_ui_dep, m_dep] + platform_deps,
     install: not meson.is_subproject(),
 )
 
@@ -68,7 +69,7 @@ render_lib = static_library(
     link_with: [base_lib, font_lib, paint_lib],
     include_directories: [inc] + render_inc,
     c_args: ['-ffp-contract=off'],
-    dependencies: lib_deps,
+    dependencies: [wui_tk_render_dep] + lib_deps,
     install: not meson.is_subproject(),
 )
 
@@ -79,7 +80,7 @@ ui_yasl_lib = static_library(
     ui_yasl_src,
     link_with: [base_lib, input_lib, font_lib, ui_lib, paint_lib],
     include_directories: inc,
-    dependencies: core_deps + [accesskit_dep],
+    dependencies: [wui_tk_ui_dep] + core_deps + [accesskit_dep],
     install: not meson.is_subproject(),
 )
 
@@ -88,7 +89,7 @@ desktop_lib = static_library(
     desktop_src,
     link_with: [ui_yasl_lib, ui_lib, render_lib],
     include_directories: inc,
-    dependencies: [yasl_dep],
+    dependencies: [wui_tk_ui_dep, wui_tk_render_dep, yasl_dep],
     install: not meson.is_subproject(),
 )
 
@@ -113,7 +114,7 @@ framework_specs = [
         'uses': ['yasl', 'yyjson'],
         'private': [],
         'private_libs': ['-pthread', '-ldl', '-lm'],
-        'external': [yasl_dep, thread_dep, dl_dep, m_dep, yyjson_dep] + platform_deps,
+        'external': [wui_tk_base_dep, yasl_dep, thread_dep, dl_dep, m_dep, yyjson_dep] + platform_deps,
     },
     {
         'name': 'wsap-input',
@@ -131,7 +132,7 @@ framework_specs = [
         'uses': ['wsap-base'],
         'private': [],
         'private_libs': ['-pthread', '-lm'],
-        'external': [thread_dep, m_dep],
+        'external': [wui_tk_scene_dep, thread_dep, m_dep],
     },
     {
         'name': 'wsap-font',
@@ -140,7 +141,7 @@ framework_specs = [
         'uses': font_pc_uses,
         'private': [],
         'private_libs': ['-pthread', '-ldl', '-lm'],
-        'external': font_deps + [m_dep] + platform_deps,
+        'external': [wui_tk_font_dep] + font_deps + [m_dep] + platform_deps,
     },
     {
         'name': 'wsap-ui',
@@ -149,7 +150,7 @@ framework_specs = [
         'uses': ['wsap-base', 'wsap-paint'],
         'private': [],
         'private_libs': ['-pthread', '-lm'],
-        'external': [m_dep, yyjson_dep],
+        'external': [wui_tk_ui_dep, m_dep, yyjson_dep],
     },
     {
         'name': 'wsap-theme',
@@ -158,7 +159,7 @@ framework_specs = [
         'uses': ['wsap-base', 'wsap-ui'],
         'private': [],
         'private_libs': ['-pthread', '-ldl', '-lm'],
-        'external': [m_dep] + platform_deps,
+        'external': [wui_tk_ui_dep, m_dep] + platform_deps,
     },
     {
         'name': 'wsap-render',
@@ -167,7 +168,7 @@ framework_specs = [
         'uses': ['wsap-base', 'wsap-paint', 'wsap-font'],
         'private': [],
         'private_libs': ['-pthread', '-ldl', '-lm'],
-        'external': lib_deps,
+        'external': [wui_tk_render_dep] + lib_deps,
     },
     {
         'name': 'wsap-ui-yasl',
@@ -177,7 +178,7 @@ framework_specs = [
                  'wsap-ui', 'yasl', 'accesskit-c-0.23'],
         'private': [],
         'private_libs': ['-pthread', '-ldl', '-lm'],
-        'external': core_deps + [accesskit_dep],
+        'external': [wui_tk_ui_dep] + core_deps + [accesskit_dep],
     },
     {
         'name': 'wsap-desktop',

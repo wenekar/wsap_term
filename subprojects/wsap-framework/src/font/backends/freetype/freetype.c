@@ -84,9 +84,11 @@ static bool ft_new_library(void)
 {
     if (FT_Init_FreeType(&ft_lib) != 0)
         return false;
-    FT_Bool darken = 0;
-    FT_Property_Set(ft_lib, "cff", "no-stem-darkening", &darken);
-    FT_Property_Set(ft_lib, "autofit", "no-stem-darkening", &darken);
+    FT_Bool no_darken = 1;
+    FT_Property_Set(ft_lib, "cff", "no-stem-darkening", &no_darken);
+    FT_Property_Set(ft_lib, "type1", "no-stem-darkening", &no_darken);
+    FT_Property_Set(ft_lib, "t1cid", "no-stem-darkening", &no_darken);
+    FT_Property_Set(ft_lib, "autofit", "no-stem-darkening", &no_darken);
     font_hinting_init_library(ft_lib);
     return true;
 }

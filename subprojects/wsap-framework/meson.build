@@ -227,6 +227,12 @@ yasl_dep = dependency(
     default_options: yasl_options,
 )
 
+wui_tk_base_dep = dependency('wui_tk-base')
+wui_tk_scene_dep = dependency('wui_tk-scene')
+wui_tk_font_dep = dependency('wui_tk-font')
+wui_tk_render_dep = dependency('wui_tk-render')
+wui_tk_ui_dep = dependency('wui_tk-ui')
+
 graphics_deps = window_system == 'wayland' ? [dl_dep] : []
 
 # The Vulkan backend needs Vulkan 1.3 and glslc, which compiles its shaders.
@@ -334,10 +340,12 @@ endif
 # The license texts of the third-party code and data that the framework ships.
 # An app that builds the framework as a subproject reads this variable and
 # installs the files with its own license, because its binary holds the code.
+framework_license = files('LICENSE')
 third_party_licenses = files(
     'LICENSES/OFL-1.1.txt',
     'LICENSES/Unicode-3.0.txt',
     'LICENSES/NOTICE.md',
+    'LICENSES/wui_tk-MIT.txt',
     'LICENSES/accesskit-c-MIT.txt',
     'LICENSES/accesskit-c-APACHE-2.0.txt',
     'LICENSES/accesskit-c-BSD-3-Clause-chromium.txt',

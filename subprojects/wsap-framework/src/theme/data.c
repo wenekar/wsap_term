@@ -9,6 +9,14 @@
 #include "util/grow.h"
 #include "util/str.h"
 
+#include <wui_tk/look.h>
+#include <wui_tk/str.h>
+
+_Static_assert((int)THEME_POLARITY_UNKNOWN == (int)WUI_TK_POLARITY_UNKNOWN &&
+               (int)THEME_POLARITY_DARK == (int)WUI_TK_POLARITY_DARK &&
+               (int)THEME_POLARITY_LIGHT == (int)WUI_TK_POLARITY_LIGHT,
+               "theme_polarity must match wui_tk_theme_polarity");
+
 static void data_warning(const char *tag, const char *path, int line,
                          const char *message, const char *detail)
 {
@@ -53,11 +61,12 @@ static bool data_set(struct theme_data *data, const char *block,
 
 static enum theme_polarity parse_polarity(const char *value)
 {
-    if (!strcasecmp(value, "dark"))
-        return THEME_POLARITY_DARK;
-    if (!strcasecmp(value, "light"))
-        return THEME_POLARITY_LIGHT;
-    return THEME_POLARITY_UNKNOWN;
+    wui_tk_str v = wui_tk_cstr(value);
+    if (wui_tk_str_eq_ignore_case(v, WUI_TK_LIT("dark")))
+        return (enum theme_polarity)WUI_TK_POLARITY_DARK;
+    if (wui_tk_str_eq_ignore_case(v, WUI_TK_LIT("light")))
+        return (enum theme_polarity)WUI_TK_POLARITY_LIGHT;
+    return (enum theme_polarity)WUI_TK_POLARITY_UNKNOWN;
 }
 
 bool theme_data_load(const char *path, struct theme_data *data,

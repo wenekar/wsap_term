@@ -1,0 +1,7 @@
+[wrap-git]
+url = https://github.com/wenekar/wui_tk.git
+revision = v0.0.1
+depth = 1
+
+[provide]
+dependency_names = wui_tk, wui_tk-base, wui_tk-scene, wui_tk-font, wui_tk-render, wui_tk-ui, wui_tk-host-yasl

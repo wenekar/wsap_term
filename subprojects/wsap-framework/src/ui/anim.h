@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <math.h>
+#include <wui_tk/anim.h>
+#include <wui_tk/color.h>
 #include "paint/scene.h"
 #include "util/geom.h"
 
@@ -31,12 +33,12 @@ static inline float ui_ease_eval(enum ui_ease ease, float t)
     switch (ease) {
     case UI_EASE_IN_QUAD:      return t * t;
     case UI_EASE_OUT_QUAD:     return t * (2.0f - t);
-    case UI_EASE_OUT_CUBIC:    { float f = t - 1.0f; return f * f * f + 1.0f; }
+    case UI_EASE_OUT_CUBIC:    return wui_tk_easing_eval(WUI_TK_EASING_EASE_OUT_CUBIC, t);
     case UI_EASE_IN_OUT_CUBIC: return t < 0.5f ? 4.0f * t * t * t : (t - 1.0f) * (2.0f * t - 2.0f) * (2.0f * t - 2.0f) + 1.0f;
     case UI_EASE_OUT_EXPO:     return t >= 1.0f ? 1.0f : 1.0f - exp2f(-10.0f * t);
     case UI_EASE_OUT_BACK:     { float f = t - 1.0f; return 1.0f + 2.70158f * f * f * f + 1.70158f * f * f; }
     case UI_EASE_LINEAR:
-    default:                   return t;
+    default:                   return wui_tk_easing_eval(WUI_TK_EASING_LINEAR, t);
     }
 }
 
@@ -99,16 +101,9 @@ static inline float ui_hover_anim_value(const struct ui_hover_anim *a)
 
 static inline uint32_t ui_color_lerp(uint32_t c1, uint32_t c2, float t)
 {
-    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-    uint32_t a1 = (c1 >> 24) & 0xFF, r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = c1 & 0xFF;
-    uint32_t a2 = (c2 >> 24) & 0xFF, r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = c2 & 0xFF;
-
-    uint32_t a = (uint32_t)((float)a1 + (float)((int)a2 - (int)a1) * t + 0.5f);
-    uint32_t r = (uint32_t)((float)r1 + (float)((int)r2 - (int)r1) * t + 0.5f);
-    uint32_t g = (uint32_t)((float)g1 + (float)((int)g2 - (int)g1) * t + 0.5f);
-    uint32_t b = (uint32_t)((float)b1 + (float)((int)b2 - (int)b1) * t + 0.5f);
-
-    return (a << 24) | (r << 16) | (g << 8) | b;
+    return wui_tk_color_to_argb32(
+        wui_tk_color_lerp(wui_tk_color_from_argb32(c1),
+                          wui_tk_color_from_argb32(c2), t));
 }
 
 struct ui_ripple {

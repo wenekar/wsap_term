@@ -228,6 +228,38 @@ if system == 'darwin'
 endif
 base_deps = [thread_dep, m_dep, yyjson_dep] + platform_deps
 
+# Resolve yasl once before both wui_tk and wsap-framework so both subprojects
+# share one static yasl build without installing it.
+yasl_options = [
+    'default_library=static',
+    'install=false',
+    'tests=false',
+]
+if window_system == 'x11'
+    yasl_options += ['wayland=disabled', 'x11=enabled']
+endif
+yasl_dep = dependency(
+    'yasl',
+    fallback: 'yasl',
+    default_options: yasl_options,
+)
+
+# Shared toolkit dependency (`wenekar/wui_tk` v0.0.1) backing the framework layers.
+wui_tk_sub = subproject(
+    'wui_tk',
+    default_options: [
+        'tests=false',
+        'host_sdl3=disabled',
+        'host_yasl=enabled',
+        'font_backend=' + font_backend,
+        'vulkan_render=' + get_option('vulkan_render'),
+        'json=enabled',
+        'accessibility=enabled',
+        'cell_grid=enabled',
+        'cpu_render=enabled',
+    ],
+)
+
 # The UI framework is the vendored subproject. It owns the base, input, paint,
 # font, ui, theme, render, and ui_yasl libraries and the yasl window system.
 # The options follow this build so that both halves agree.
@@ -255,7 +287,6 @@ wsap_ui_dep = dependency('wsap-ui')
 wsap_theme_dep = dependency('wsap-theme')
 wsap_render_dep = dependency('wsap-render')
 wsap_ui_yasl_dep = dependency('wsap-ui-yasl')
-yasl_dep = dependency('yasl')
 term_dep = dependency(
     'wsap_vtcore',
     fallback: 'term',
@@ -452,11 +483,16 @@ install_subdir(
     install_dir: get_option('datadir') / 'wsap_term' / 'themes',
     strip_directory: true,
 )
-# The binary links the framework, accesskit, and the embedded font data, so
-# their license texts go with the license of the terminal.
+# The binary links the framework, wui_tk, accesskit, and the embedded font data,
+# so their license texts go with the license of the terminal.
 install_data(
     'LICENSE',
     wsap_fw.get_variable('third_party_licenses'),
+    install_dir: get_option('datadir') / 'licenses' / 'wsap_term',
+)
+install_data(
+    wsap_fw.get_variable('framework_license'),
+    rename: 'wsap-framework-LICENSE',
     install_dir: get_option('datadir') / 'licenses' / 'wsap_term',
 )
 if system == 'darwin'

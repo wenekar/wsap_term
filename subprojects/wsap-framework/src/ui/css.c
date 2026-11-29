@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <wui_tk/color.h>
+#include <wui_tk/css.h>
+
 static bool sheet_build_index(struct css_sheet *sheet);
 
 static const char *skip_ws_and_comments(const char *p)
@@ -179,28 +182,21 @@ float css_value_resolve(struct css_value v, float parent_dim, float auto_val,
 {
     if (!isfinite(v.val) || !isfinite(parent_dim) || !isfinite(auto_val))
         return isfinite(auto_val) ? auto_val : 0.0f;
+    if (v.unit == CSS_UNIT_PERCENT && parent_dim >= 1e9f)
+        return auto_val;
 
     float dpi = (ctx && isfinite(ctx->dpi_scale) && ctx->dpi_scale > 0.0f)
         ? ctx->dpi_scale : 1.0f;
-    float ch = (ctx && isfinite(ctx->cell_h) && ctx->cell_h > 0.0f)
-        ? ctx->cell_h : (float)UI_DEFAULT_CELL_H * dpi;
-    float cw = (ctx && isfinite(ctx->cell_w) && ctx->cell_w > 0.0f)
-        ? ctx->cell_w : (float)UI_DEFAULT_CELL_W * dpi;
-    float result;
-    switch (v.unit) {
-    case CSS_UNIT_PX:      result = v.val * dpi; break;
-    case CSS_UNIT_PERCENT:
-        if (parent_dim >= 1e9f)
-            return auto_val;
-        result = (v.val / 100.0f) * parent_dim;
-        break;
-    case CSS_UNIT_EM:
-    case CSS_UNIT_REM:     result = v.val * ch; break;
-    case CSS_UNIT_CH:      result = v.val * cw; break;
-    case CSS_UNIT_AUTO:
-    case CSS_UNIT_NONE:
-    default:               return auto_val;
-    }
+    wui_tk_css_scale_ctx wctx = {
+        .dpi_scale = dpi,
+        .cell_w = (ctx && isfinite(ctx->cell_w) && ctx->cell_w > 0.0f)
+            ? ctx->cell_w : (float)UI_DEFAULT_CELL_W * dpi,
+        .cell_h = (ctx && isfinite(ctx->cell_h) && ctx->cell_h > 0.0f)
+            ? ctx->cell_h : (float)UI_DEFAULT_CELL_H * dpi,
+    };
+    float result = wui_tk_css_value_resolve(
+        wui_tk_css_val(v.val, (wui_tk_css_unit)v.unit),
+        parent_dim, auto_val, &wctx);
     return isfinite(result) ? result : auto_val;
 }
 
@@ -1716,13 +1712,8 @@ static void report_declaration(css_diagnostic_fn report, void *userdata,
 
 const char *css_diagnostic_message(enum css_diagnostic_kind kind)
 {
-    switch (kind) {
-    case CSS_DIAGNOSTIC_UNKNOWN_PROPERTY: return "unknown property";
-    case CSS_DIAGNOSTIC_INVALID_VALUE: return "invalid value";
-    case CSS_DIAGNOSTIC_INVALID_SYNTAX: return "invalid syntax";
-    case CSS_DIAGNOSTIC_UNSUPPORTED_SELECTOR: return "unsupported selector";
-    }
-    return "CSS error";
+    wui_tk_str msg = wui_tk_css_diagnostic_message((wui_tk_css_diagnostic_kind)kind);
+    return msg.data ? msg.data : "CSS error";
 }
 
 /* Expands `val` and applies it to `rule`. Returns false when the expansion

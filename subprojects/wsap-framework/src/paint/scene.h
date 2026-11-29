@@ -342,4 +342,8 @@ struct rect2i ui_scene_text_box(const struct ui_scene *s,
 struct rect2i ui_scene_text_ink(const struct ui_scene *s,
                                 const struct ui_scene_op *op);
 
+struct wui_tk_scene;
+/* Converts `src` into a `wui_tk_scene` using `wui_tk` scene primitives. */
+bool ui_scene_to_wui_tk(const struct ui_scene *src, struct wui_tk_scene *dst);
+
 #endif

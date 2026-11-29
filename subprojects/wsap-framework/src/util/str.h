@@ -5,6 +5,8 @@
 #include <string.h>
 #include <strings.h>
 
+#include <wui_tk/str.h>
+
 static inline char *str_trim(char *s)
 {
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
@@ -18,14 +20,19 @@ static inline char *str_trim(char *s)
 
 static inline bool str_url_scheme_allowed(const char *url)
 {
-    static const char *const schemes[] = {
-        "http://", "https://", "ftp://", "mailto:"
+    static const wui_tk_str schemes[] = {
+        { "http://", 7 },
+        { "https://", 8 },
+        { "ftp://", 6 },
+        { "mailto:", 7 },
     };
     if (!url || url[0] == '-')
         return false;
+    wui_tk_str s = wui_tk_cstr(url);
     for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
-        size_t n = strlen(schemes[i]);
-        if (strncasecmp(url, schemes[i], n) == 0)
+        if (s.len >= schemes[i].len &&
+            wui_tk_str_eq_ignore_case(wui_tk_str_slice(s, 0, schemes[i].len),
+                                      schemes[i]))
             return true;
     }
     return false;
