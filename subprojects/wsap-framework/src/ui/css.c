@@ -27,154 +27,36 @@ static const char *skip_ws_and_comments(const char *p)
     return p;
 }
 
-static bool parse_hex_color(const char *s, uint32_t *out)
-{
-    if (*s != '#') return false;
-    s++;
-    size_t len = 0;
-    while (isxdigit((unsigned char)s[len])) len++;
-    if (s[len] != '\0' || (len != 3 && len != 6 && len != 8)) return false;
-    unsigned long v = strtoul(s, NULL, 16);
-    if (len == 6) *out = 0xFF000000u | (uint32_t)v;
-    else if (len == 8) {
-        uint32_t r = (v >> 24) & 0xFF, g = (v >> 16) & 0xFF, b = (v >> 8) & 0xFF, a = v & 0xFF;
-        *out = (a << 24) | (r << 16) | (g << 8) | b;
-    } else {
-        uint32_t r = ((v >> 8) & 0xF) * 0x11, g = ((v >> 4) & 0xF) * 0x11, b = (v & 0xF) * 0x11;
-        *out = 0xFF000000u | (r << 16) | (g << 8) | b;
-    }
-    return true;
-}
-
-static bool parse_named_color(const char *s, uint32_t *out)
-{
-    switch (s[0]) {
-    case 'b':
-        if (!strcmp(s, "black")) { *out = 0xFF000000u; return true; }
-        if (!strcmp(s, "blue"))  { *out = 0xFF0000FFu; return true; }
-        break;
-    case 'd':
-        if (!strcmp(s, "darkgray") || !strcmp(s, "darkgrey")) { *out = 0xFFA9A9A9u; return true; }
-        if (!strcmp(s, "dimgray")  || !strcmp(s, "dimgrey"))  { *out = 0xFF696969u; return true; }
-        break;
-    case 'g':
-        if (!strcmp(s, "green")) { *out = 0xFF008000u; return true; }
-        if (!strcmp(s, "gray") || !strcmp(s, "grey")) { *out = 0xFF808080u; return true; }
-        break;
-    case 'l':
-        if (!strcmp(s, "lightgray") || !strcmp(s, "lightgrey")) { *out = 0xFFD3D3D3u; return true; }
-        break;
-    case 'r':
-        if (!strcmp(s, "red")) { *out = 0xFFFF0000u; return true; }
-        break;
-    case 's':
-        if (!strcmp(s, "silver")) { *out = 0xFFC0C0C0u; return true; }
-        break;
-    case 't':
-        if (!strcmp(s, "transparent")) { *out = 0x00000000u; return true; }
-        break;
-    case 'w':
-        if (!strcmp(s, "white")) { *out = 0xFFFFFFFFu; return true; }
-        break;
-    default:
-        break;
-    }
-    return false;
-}
-
-/* Parses rgb(r, g, b) and rgba(r, g, b, a). Each part is a whole number from
-   0 to 255. The alpha of rgb() is opaque. */
-static bool parse_rgb_color(const char *s, uint32_t *out)
-{
-    bool alpha = !strncmp(s, "rgba(", 5);
-    if (!alpha && strncmp(s, "rgb(", 4) != 0)
-        return false;
-    const char *p = s + (alpha ? 5 : 4);
-    int part[4] = { 0, 0, 0, 255 };
-    int count = alpha ? 4 : 3;
-    for (int i = 0; i < count; i++) {
-        while (isspace((unsigned char)*p)) p++;
-        char *end = NULL;
-        long v = strtol(p, &end, 10);
-        if (end == p || v < 0 || v > 255)
-            return false;
-        part[i] = (int)v;
-        p = end;
-        while (isspace((unsigned char)*p)) p++;
-        if (i + 1 < count) {
-            if (*p != ',')
-                return false;
-            p++;
-        }
-    }
-    if (*p != ')')
-        return false;
-    p++;
-    while (isspace((unsigned char)*p)) p++;
-    if (*p != '\0')
-        return false;
-    *out = ((uint32_t)part[3] << 24) | ((uint32_t)part[0] << 16) |
-           ((uint32_t)part[1] << 8) | (uint32_t)part[2];
-    return true;
-}
-
 static bool parse_color(const char *s, uint32_t *out)
 {
-    return parse_hex_color(s, out) || parse_named_color(s, out) ||
-           parse_rgb_color(s, out);
+    if (!s || !out)
+        return false;
+    wui_tk_color c = {0};
+    if (!wui_tk_css_parse_color(wui_tk_cstr(s), &c))
+        return false;
+    *out = wui_tk_color_to_argb32(c);
+    return true;
 }
+
+_Static_assert((int)CSS_UNIT_AUTO == (int)WUI_TK_CSS_UNIT_AUTO &&
+               (int)CSS_UNIT_PX == (int)WUI_TK_CSS_UNIT_PX &&
+               (int)CSS_UNIT_PERCENT == (int)WUI_TK_CSS_UNIT_PERCENT &&
+               (int)CSS_UNIT_EM == (int)WUI_TK_CSS_UNIT_EM &&
+               (int)CSS_UNIT_REM == (int)WUI_TK_CSS_UNIT_REM &&
+               (int)CSS_UNIT_CH == (int)WUI_TK_CSS_UNIT_CH &&
+               (int)CSS_UNIT_NONE == (int)WUI_TK_CSS_UNIT_NONE &&
+               (int)CSS_UNIT_GROW == (int)WUI_TK_CSS_UNIT_GROW,
+               "CSS unit enums must match wui_tk_css_unit");
 
 static struct css_value parse_value(const char *s)
 {
+    if (!s)
+        return (struct css_value){ .unit = CSS_UNIT_NONE };
     while (isspace((unsigned char)*s)) s++;
-    if (!strncmp(s, "auto", 4) && (s[4] == '\0' || isspace((unsigned char)s[4]) || s[4] == ';'))
-        return (struct css_value){ .unit = CSS_UNIT_AUTO };
-
-    if (!strcmp(s, "grow"))
-        return (struct css_value){ .unit = CSS_UNIT_GROW };
-    if (!strcmp(s, "fit"))
-        return (struct css_value){ .unit = CSS_UNIT_AUTO };
-
-    char *end = NULL;
-    float val = strtof(s, &end);
-    if (!end || end == s || !isfinite(val))
-        return (struct css_value){ .unit = CSS_UNIT_NONE };
-
-    if (isspace((unsigned char)*end))
-        return (struct css_value){ .val = val, .unit = CSS_UNIT_PX };
-
-    static const struct {
-        const char *name;
-        uint8_t len;
-        enum css_unit_type unit;
-    } units[] = {
-        { "%",   1, CSS_UNIT_PERCENT },
-        { "rem", 3, CSS_UNIT_REM },
-        { "em",  2, CSS_UNIT_EM },
-        { "ch",  2, CSS_UNIT_CH },
-        { "px",  2, CSS_UNIT_PX },
-    };
-
-    enum css_unit_type u = CSS_UNIT_NONE;
-    if (*end == '\0' || *end == ';') {
-        u = CSS_UNIT_PX;
-    } else {
-        for (size_t i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
-            if (!strncmp(end, units[i].name, units[i].len)) {
-                char next = end[units[i].len];
-                if (next == '\0' || next == ';' || isspace((unsigned char)next)) {
-                    u = units[i].unit;
-                    end += units[i].len;
-                    break;
-                }
-            }
-        }
-    }
-
-    if (u == CSS_UNIT_NONE)
-        return (struct css_value){ .unit = CSS_UNIT_NONE };
-
-    return (struct css_value){ .val = val, .unit = u };
+    size_t len = 0;
+    while (s[len] && s[len] != ';' && !isspace((unsigned char)s[len])) len++;
+    wui_tk_css_value wv = wui_tk_css_parse_value(wui_tk_str_from(s, len));
+    return (struct css_value){ .val = wv.val, .unit = (enum css_unit_type)wv.unit };
 }
 
 float css_value_resolve(struct css_value v, float parent_dim, float auto_val,

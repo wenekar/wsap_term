@@ -25,6 +25,8 @@
 #include "render/scratch.h"
 #include "render/surface.h"
 
+#include <wui_tk/scene.h>
+
 /*
  * renderer_draw() runs one frame in the order described in render/README.md.
  * This file owns no pixel math. It plans,
@@ -97,6 +99,7 @@ void render_shutdown(void)
         return;
     font_system_shutdown();
     ui_shadow_cache_destroy();
+    wui_tk_shadow_release_thread_cache();
     render_thread_scratch_release();
 }
 

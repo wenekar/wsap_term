@@ -8,7 +8,9 @@
 #include <math.h>
 #include <stdlib.h>
 
-/* Sizes closer than this count as equal during space distribution. */
+#include <wui_tk/css.h>
+
+/* Sizes closer than this count as equal during flow line wrapping. */
 #define LAYOUT_EPSILON 0.01f
 
 enum flex_kind {
@@ -50,16 +52,12 @@ struct layout_pass {
     size_t capacity;
     size_t *scratch;
     size_t scratch_capacity;
+    wui_tk_flex_item *flex_items;
+    size_t flex_capacity;
     bool measuring;
     bool applying;
     bool failed;
 };
-
-static bool float_equal(float a, float b)
-{
-    float diff = a - b;
-    return diff < LAYOUT_EPSILON && diff > -LAYOUT_EPSILON;
-}
 
 /* Rounds one edge or one size. The rule comes from css.h so every part of
    the UI core rounds the same way. */
@@ -121,10 +119,29 @@ static bool pass_reserve_scratch(struct layout_pass *pass, size_t count)
     return true;
 }
 
+static bool pass_reserve_flex(struct layout_pass *pass, size_t count)
+{
+    if (count <= pass->flex_capacity)
+        return true;
+    size_t capacity = pass->flex_capacity ? pass->flex_capacity : 32;
+    while (capacity < count)
+        capacity *= 2;
+    wui_tk_flex_item *items =
+        realloc(pass->flex_items, capacity * sizeof(*items));
+    if (!items) {
+        pass->failed = true;
+        return false;
+    }
+    pass->flex_items = items;
+    pass->flex_capacity = capacity;
+    return true;
+}
+
 static void pass_destroy(struct layout_pass *pass)
 {
     free(pass->nodes);
     free(pass->scratch);
+    free(pass->flex_items);
 }
 
 static bool pass_start(struct layout_pass *pass)
@@ -270,128 +287,32 @@ static bool axis_grows(const struct flex_axis *axis)
     return axis->kind == FLEX_GROW && axis->grow > 0.0f;
 }
 
-/* Removes the entry at `index` from the scratch list of `count` entries. */
-static void scratch_remove(struct layout_pass *pass, size_t *count, size_t index)
+static void distribute_space(struct layout_pass *pass, size_t first,
+                             size_t count, int axis, float *remaining)
 {
-    pass->scratch[index] = pass->scratch[*count - 1];
-    (*count)--;
-}
-
-/* Compresses the resizable children until `remaining` is zero or all children
- * reach their min size. The largest children give up space first. A shrink
- * weight above one makes a child give up more of the same step. */
-static void distribute_compress(struct layout_pass *pass, size_t first,
-                                size_t count, int axis, float *remaining)
-{
-    size_t resizable = 0;
+    wui_tk_flex_item stack_items[64];
+    wui_tk_flex_item *items = stack_items;
+    if (count > sizeof(stack_items) / sizeof(stack_items[0])) {
+        if (!pass_reserve_flex(pass, count))
+            return;
+        items = pass->flex_items;
+    }
     for (size_t i = 0; i < count; i++) {
-        struct layout_node *child = &pass->nodes[first + i];
-        if (axis_resizable(&child->axis[axis]))
-            pass->scratch[resizable++] = first + i;
+        const struct layout_node *child = &pass->nodes[first + i];
+        const struct flex_axis *rule = &child->axis[axis];
+        items[i] = (wui_tk_flex_item){
+            .size = child->size[axis],
+            .min_size = rule->min,
+            .max_size = rule->max,
+            .grow = rule->grow,
+            .shrink = rule->shrink,
+            .can_grow = axis_grows(rule) ? 1u : 0u,
+            .can_shrink = axis_resizable(rule) ? 1u : 0u,
+        };
     }
-    while (*remaining < -LAYOUT_EPSILON && resizable > 0) {
-        float weight_sum = 0;
-        for (size_t i = 0; i < resizable; i++)
-            weight_sum += pass->nodes[pass->scratch[i]].axis[axis].shrink;
-        if (!(weight_sum > 0.0f))
-            break;
-        float mean_weight = weight_sum / (float)resizable;
-        float largest = 0, second = 0, delta = *remaining;
-        for (size_t i = 0; i < resizable; i++) {
-            float size = pass->nodes[pass->scratch[i]].size[axis];
-            if (float_equal(size, largest))
-                continue;
-            if (size > largest) {
-                second = largest;
-                largest = size;
-            }
-            if (size < largest) {
-                second = fmaxf(second, size);
-                delta = second - largest;
-            }
-        }
-        delta = fmaxf(delta, *remaining / (float)resizable);
-        bool moved = false;
-        for (size_t i = 0; i < resizable; i++) {
-            struct layout_node *child = &pass->nodes[pass->scratch[i]];
-            float *size = &child->size[axis];
-            if (!float_equal(*size, largest))
-                continue;
-            float before = *size;
-            float share = delta * child->axis[axis].shrink / mean_weight;
-            *size = fmaxf(child->axis[axis].min, before + share);
-            *remaining -= *size - before;
-            if (*size <= child->axis[axis].min)
-                scratch_remove(pass, &resizable, i--);
-            if (*size != before)
-                moved = true;
-        }
-        if (!moved)
-            break;
-    }
-}
-
-/* Grows the growing children until `remaining` is zero or all children reach
- * their max size. The children grow toward one level in their size divided by
- * their grow weight, so equal weights produce equal sizes and a larger weight
- * produces a larger size. */
-static void distribute_grow(struct layout_pass *pass, size_t first,
-                            size_t count, int axis, float *remaining)
-{
-    size_t growing = 0;
-    for (size_t i = 0; i < count; i++) {
-        struct layout_node *child = &pass->nodes[first + i];
-        if (axis_grows(&child->axis[axis]))
-            pass->scratch[growing++] = first + i;
-    }
-    while (*remaining > LAYOUT_EPSILON && growing > 0) {
-        float lowest = FLT_MAX, second = FLT_MAX;
-        for (size_t i = 0; i < growing; i++) {
-            const struct layout_node *child = &pass->nodes[pass->scratch[i]];
-            float weight = child->axis[axis].grow;
-            float level = child->size[axis] / weight;
-            if (float_equal(level, lowest))
-                continue;
-            if (level < lowest) {
-                second = lowest;
-                lowest = level;
-            }
-            if (level > lowest)
-                second = fminf(second, level);
-        }
-        float weight_sum = 0;
-        for (size_t i = 0; i < growing; i++) {
-            const struct layout_node *child = &pass->nodes[pass->scratch[i]];
-            if (float_equal(child->size[axis] / child->axis[axis].grow, lowest))
-                weight_sum += child->axis[axis].grow;
-        }
-        if (!(weight_sum > 0.0f))
-            break;
-        float delta = *remaining / weight_sum;
-        if (second < FLT_MAX)
-            delta = fminf(delta, second - lowest);
-        bool moved = false;
-        for (size_t i = 0; i < growing; i++) {
-            struct layout_node *child = &pass->nodes[pass->scratch[i]];
-            float *size = &child->size[axis];
-            float weight = child->axis[axis].grow;
-            if (!float_equal(*size / weight, lowest))
-                continue;
-            float before = *size;
-            float target = fminf(child->axis[axis].max,
-                                 (lowest + delta) * weight);
-            if (target < before)
-                target = before;
-            *size = target;
-            *remaining -= *size - before;
-            if (*size >= child->axis[axis].max)
-                scratch_remove(pass, &growing, i--);
-            if (*size != before)
-                moved = true;
-        }
-        if (!moved)
-            break;
-    }
+    *remaining = wui_tk_flex_distribute_space(items, count, *remaining, pass->scratch);
+    for (size_t i = 0; i < count; i++)
+        pass->nodes[first + i].size[axis] = items[i].size;
 }
 
 static void place_node(struct layout_pass *pass, size_t index,
@@ -478,14 +399,10 @@ static void place_flow_line(struct layout_pass *pass, struct layout_node *node,
     }
 
     float remaining = inner[main] - total - gaps;
-    if (remaining < 0) {
+    if (remaining < 0 || remaining > 0) {
         if (!pass_reserve_scratch(pass, count))
             return;
-        distribute_compress(pass, first, count, main, &remaining);
-    } else if (remaining > 0) {
-        if (!pass_reserve_scratch(pass, count))
-            return;
-        distribute_grow(pass, first, count, main, &remaining);
+        distribute_space(pass, first, count, main, &remaining);
     }
 
     total = 0;

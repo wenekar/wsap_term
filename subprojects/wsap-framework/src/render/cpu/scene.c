@@ -3,13 +3,14 @@
 #include "font/glyph_cache.h"
 #include "paint/blend.h"
 #include "paint/scene.h"
-#include "paint/shadow.h"
 #include "paint/shape_math.h"
 #include "paint/text_run.h"
 #include "render/cpu/isa.h"
 #include "render/cpu/kernels.h"
 #include "render/cpu/pair_lut.h"
 #include "util/geom.h"
+
+#include <wui_tk/scene.h>
 
 #include <limits.h>
 #include <pthread.h>
@@ -223,16 +224,22 @@ static void paint_shadow(const struct render_kernels *k, uint32_t *px,
                          uint32_t color)
 {
     uint8_t base = (uint8_t)(color >> 24);
-    const struct ui_shadow_mask *mask = ui_shadow_mask_shape(radius, blur);
-    if (!base || !mask)
+    int extent = wui_tk_shadow_blur_extent(blur);
+    if (!base || extent <= 0)
         return;
-    struct rect2i box = rect2i_inset(painted, mask->extent);
+    struct rect2i box = rect2i_inset(painted, extent);
     if (rect2i_is_empty(box))
         return;
     struct rect2i visible = rect2i_intersect(painted, clip);
     if (!rect2i_clip(&visible, (struct vector2i){ .x = width, .y = height }))
         return;
 
+    wui_tk_rect2i wbox = {
+        .x = box.x,
+        .y = box.y,
+        .width = box.width,
+        .height = box.height,
+    };
     struct vector2i end = rect2i_end(visible);
     uint32_t opaque = color | 0xFF000000u;
     uint8_t cov[SCENE_CHUNK];
@@ -240,10 +247,10 @@ static void paint_shadow(const struct render_kernels *k, uint32_t *px,
         uint32_t *row = px + (size_t)y * width;
         for (int s = visible.x; s < end.x;) {
             int n = end.x - s < SCENE_CHUNK ? end.x - s : SCENE_CHUNK;
-            for (int j = 0; j < n; j++) {
-                uint8_t c = ui_shadow_coverage(
-                    mask, box, (struct vector2i){ .x = s + j, .y = y });
-                cov[j] = base == 255 ? c : scale_cov(base, c);
+            wui_tk_shadow_box_row(wbox, radius, blur, y, s, n, cov);
+            if (base != 255) {
+                for (int j = 0; j < n; j++)
+                    cov[j] = scale_cov(base, cov[j]);
             }
             k->blend_any(row + s, cov, n, opaque);
             s += n;
