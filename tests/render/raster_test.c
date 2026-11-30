@@ -270,12 +270,12 @@ static bool check_spill(wui_tk_renderer *r, wui_tk_renderer *oracle,
 static void test_spills(void)
 {
     static const struct spiller cases[] = {
-        { "\033[3mW\033[23m", 'W', WUI_TK_FONT_STYLE_ITALIC },
-        { "\033[3mf\033[23m", 'f', WUI_TK_FONT_STYLE_ITALIC },
+        { "\033[3mW\033[23m", 'W', WUI_TK_CELL_STYLE_ITALIC },
+        { "\033[3mf\033[23m", 'f', WUI_TK_CELL_STYLE_ITALIC },
         { "\xef\x84\x95", 0xF115, 0 },
         { "\xe2\x97\x8f", 0x25CF, 0 },
         { "W", 'W', 0 },
-        { "\033[1mW\033[22m", 'W', WUI_TK_FONT_STYLE_BOLD },
+        { "\033[1mW\033[22m", 'W', WUI_TK_CELL_STYLE_BOLD },
     };
     wui_tk_renderer *r = wui_tk_renderer_create(NULL);
     wui_tk_renderer *direct = wui_tk_renderer_create(&(wui_tk_renderer_desc){
