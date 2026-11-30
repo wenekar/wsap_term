@@ -1,6 +1,6 @@
 # Repository instructions
 
-This document defines the writing, source layout, testing, and performance rules for `wsap_term` and its framework subproject.
+This document defines the writing, source layout, testing, and performance rules for `wsap_term`.
 
 ## Writing
 
@@ -11,7 +11,7 @@ Read [WRITING_RULES.md](WRITING_RULES.md) before writing or reviewing documentat
 | Item | Location or convention |
 |---|---|
 | Packaged data | `assets/`: themes, stylesheets, terminfo, shell integration, icons, and the `.desktop` entry |
-| Default UI stylesheet and `:root` variables | `assets/ui/core.css` |
+| Default UI stylesheet and `:root` variables | `assets/ui/core.css` in `wui_tk` |
 | Default app stylesheet | `assets/ui/app.css` |
 | Source lists | The owning directory's `meson.build` |
 | Test source layout | Subsystem directories under `tests/`; shared helpers in `tests/helpers/` |
@@ -24,29 +24,34 @@ Read [WRITING_RULES.md](WRITING_RULES.md) before writing or reviewing documentat
 
 ## Library boundaries
 
-The UI framework lives in `subprojects/wsap-framework`. Its `src/` tree provides the base, input, paint, font, UI, theme, render, and window binding libraries.
+The UI toolkit is `wui_tk`, a separate repository that Meson fetches through `subprojects/wui_tk.wrap`. Its public headers are under `<wui_tk/...>`. Change toolkit code in the `wui_tk` repository, tag a release, and bump the wrap revision. Do not patch the fetched copy in `subprojects/wui_tk/`: Git ignores that directory.
 
-| Library or subsystem | Responsibility |
+The terminal tree under `src/` holds six static libraries, which `src/meson.build` defines.
+
+| Library | Directory | Responsibility |
+|---|---|---|
+| `wsap-pty` | `src/pty/` | Pseudoterminal creation, child process and shell launch, and output buffering |
+| `wsap-session` | `src/session/` | Integration between the terminal core and the PTY |
+| `wsap-render-term` | `src/terminal/render/` | Adapter from terminal frames to the `wui_tk` renderer |
+| `wsap-terminal` | `src/terminal/` | Terminal window content: view, input, selection, inline graphics, drops, and menus |
+| `wsap-runtime` | `src/runtime/` | Frame composition helpers, scene capture, thumbnails, and GPU idle release |
+| `wsap-app` | `src/app/` | App lifecycle, configuration, settings, and tabs |
+
+| Dependency | Responsibility |
 |---|---|
-| Base (`base_lib`) | Shared utilities, platform helpers, and the event loop in `util/`, `platform/`, and `loop/` |
+| `wui_tk` (`subprojects/wui_tk`) | Base utilities, platform helpers, the event loop, scene, font, render, UI, CSS, theme, and the yasl window host |
 | Terminal core (`subprojects/term`) | Standalone terminal processing |
-| Session (`src/session/`) | Integration between the terminal core and PTY |
-| Paint (`subprojects/wsap-framework/src/paint/`) | Paint data shared by the UI and renderer |
-| UI core (`subprojects/wsap-framework/src/ui/`) | Widget toolkit without a yasl dependency |
-| Window binding (`wsap-ui-yasl`) | Window system and UI integration in `subprojects/wsap-framework/src/ui/yasl/` |
-| Desktop runner (`wsap-desktop`) | Default window lifecycle and widget frame composition in `subprojects/wsap-framework/src/desktop/` |
-| Terminal grid renderer (`src/terminal/render/`) | Adapter from terminal frames to the framework renderer |
-| App runtime (`src/runtime/`) | Frame composition helpers, scene capture, thumbnails, and GPU idle release |
+| yasl (`subprojects/yasl`) | Platform windowing layer; a symlink to the copy inside `wui_tk` |
 
-Base, paint, and session are exceptions to the single-owner directory rule. Keep shared logic in those libraries rather than duplicating it in consumers.
+Session is an exception to the single-owner directory rule. Keep shared logic in that library rather than duplicating it in consumers.
 
-A library can use its declared lower layers. Run the include graph check after changing dependencies. The check must report no violations or cycles.
+A library can include headers from its declared lower layers and from `wui_tk`. Run the include graph check after changing dependencies. The check must report no violations or cycles.
 
 | Check | Command or constraint |
 |---|---|
-| Include graph | `python3 tools/dev/dirgraph.py build` |
-| Libraries allowed to include `yasl/` headers | `base`, `pty`, `session`, `ui_yasl`, `desktop`, `terminal`, `runtime`, and `app` |
-| Window binding | No render headers |
+| Include graph | `python3 tools/dev/dirgraph.py` |
+| Allowed dependencies between the six libraries | `ALLOWED_DEPENDENCIES` in `tools/dev/dirgraph.py` |
+| Libraries allowed to include `yasl/` headers | `pty`, `session`, `terminal`, `runtime`, and `app` |
 
 ### Terminal core
 
@@ -61,25 +66,25 @@ The terminal core builds, tests, and benchmarks independently. It does not inclu
 
 ### Window composition
 
-Yasl (`subprojects/yasl`) provides the platform layer. The window binding keeps pacing, presentation, input, clipboard, drag, and input method handling in the same library as the window host, popup menus, accessibility, and inspector server. Keep them together: splitting the library would require reversing the dependency between the window and its UI.
+Yasl provides the platform layer. The `wui_tk` yasl host keeps pacing, presentation, input, clipboard, drag, and input method handling together with the window host, popup menus, accessibility, and inspector server.
 
-- Keep window content in its own subsystem directory, such as `src/terminal/`. The content supplies its root widget and frame data to the app. Open app windows and mount their root widgets with `window_ui_mount()` from `src/app/`.
-- The app owns one renderer. The window tracks framebuffer history for each native surface and presents the frame with its damage region. The terminal app calls its `render_draw()` adapter for window frames and thumbnails, and calls the framework's `renderer_draw()` directly for scene captures. Standalone widget apps can use `wsap-desktop` to run the loop and compose frames.
-- Keep shared GPU frame preparation in `subprojects/wsap-framework/src/render/gpu/build.c`. It builds instance lists, draw commands, the atlas, and UI image slots without calling a GPU API. The Metal and Vulkan backends contain API-specific code. Do not duplicate frame preparation in a backend.
+- Keep window content in its own subsystem directory, such as `src/terminal/`. The content supplies its root widget and frame data to the app. Open app windows from `src/app/` and mount their root widgets with `wui_tk_yasl_ui_mount()`.
+- The app owns one renderer. The window tracks framebuffer history for each native surface and presents the frame with its damage region. The terminal app calls its `render_draw()` adapter for window frames and thumbnails, and calls `wui_tk_renderer_draw()` directly for scene captures.
+- The window host chooses GPU or CPU presentation for each window. It opens a CPU surface when the app supplies no GPU device or when the display cannot present Vulkan images, such as a Wayland compositor without `zwp_linux_dmabuf_v1`. Tests that need GPU presentation must check `yasl_has_feature(YASL_FEATURE_VULKAN)` and skip when it returns false.
 
 | Interface or resource | Location or owner |
 |---|---|
-| Theme sources | `subprojects/wsap-framework/src/theme/` |
-| Theme store | The app |
-| Window UI API | `subprojects/wsap-framework/src/ui/yasl/client.h` |
-| Window inspector API | `subprojects/wsap-framework/src/ui/yasl/inspector.h` |
+| Theme files | `assets/themes/` |
+| Theme store | The app (`wui_tk_look`) |
+| Window UI API | `<wui_tk/host_yasl.h>` |
+| Window inspector API | `<wui_tk/host_yasl_inspector.h>` |
 
 ### C types and widget styling
 
-- Pass positions and sizes as `struct vector2i` values across API boundaries. Use the `vector2i_*` and `rect2i_*` helpers from `subprojects/wsap-framework/src/util/geom.h` instead of duplicating per-axis expressions. The standalone terminal core uses `struct wsap_vtcore_vector2i`: it has no dependency on the framework utilities.
-- Use designated initializers for `struct rect2i`. Its anonymous unions expose the same geometry as `pos` and `size` or as `x`, `y`, `width`, and `height`. A positional initializer such as `{0, 0, w, h}` triggers `-Wmissing-braces`. Do not include `geom.h` in C++ translation units: the aliases rely on C union type punning.
+- Pass positions and sizes as `wui_tk_vec2i` values across API boundaries. Use the `wui_tk_vec2i_*` and `wui_tk_rect2i_*` helpers from `<wui_tk/geom.h>` instead of duplicating per-axis expressions. The standalone terminal core uses `struct wsap_vtcore_vector2i`: it has no dependency on `wui_tk`.
+- Use designated initializers for structs with several fields, such as `wui_tk_rect2i`. A positional initializer for a struct with nested members triggers `-Wmissing-braces`.
 - Design types so an all-zero value is valid and meaningful. Rely on zero initialization instead of listing zero-valued fields.
-- Prefer CSS for widget appearance. Define new visual properties in `subprojects/wsap-framework/src/ui/css.c` with C fallbacks instead of hardcoding values in widgets.
+- Prefer CSS for widget appearance. App styles belong in `assets/ui/app.css`. Add new visual properties to the `wui_tk` CSS engine with C fallbacks instead of hardcoding values in widgets.
 
 ## Testing
 
@@ -110,7 +115,7 @@ Use explicit SIMD in throughput-critical input and rendering loops, such as thos
 - Pass scalars and pointers to SIMD kernels. Keep inputs shorter than one vector on the inline scalar path: a call costs more than a short scan. For a large function with kernels in its loop, use one always-inline body and a wrapper per target, as `bulk_ascii_lines_body` and `text_run_body` do. This lets the kernels inline into each wrapper.
 - Keep loop state in registers and batch bookkeeping. Hoist `cursor_x`, defer `next_row_uid` and `full_gen` updates until the run ends, and fuse known CSI sequences such as adjacent `38;2;` and `48;2;` SGR sequences.
 - Detect PTY output floods from drain-loop behavior rather than from IOCTLs. Kernel PTY reads can be short, and `FIONREAD` reports `0` on macOS PTY masters.
-- Preserve cell output regardless of load or timing. Limit shaping cost through the layout analysis in `subprojects/wsap-framework/src/font/glyph/layout.c` and the shaping windows in `subprojects/wsap-framework/src/font/glyph/run.c`. Do not skip shaping under load.
+- Preserve cell output regardless of load or timing. Limit shaping cost through the layout analysis in `src/font/glyph/layout.c` and the shaping windows in `src/font/glyph/run.c`, both in `wui_tk`. Do not skip shaping under load.
 
 | Measurement | Command or benchmark case |
 |---|---|
@@ -148,7 +153,7 @@ The resize latency script measures the time from each drag tick to the configure
 
 ### UI inspector
 
-Use the [UI debugging guide](docs/ui-debugging.md) for the full reference. For each UI change, run the inspector's `lint` command on the affected screens and resolve its findings. For regression tests, prefer `ui_debug_lint_scene()` or the widget's debug parts to pixel positions copied from the implementation.
+Use the [UI debugging guide](docs/ui-debugging.md) for the full reference. For each UI change, run the inspector's `lint` command on the affected screens and resolve its findings. For regression tests, prefer `wui_tk_debug_lint_scene()` or the widget's debug parts to pixel positions copied from the implementation.
 
 | Task | Interface |
 |---|---|
@@ -158,4 +163,4 @@ Use the [UI debugging guide](docs/ui-debugging.md) for the full reference. For e
 | Toggle the overlay in any build | `Ctrl+Shift+F12` (`debug_overlay`) |
 | Inspect in GDB | `scripts/gdb_ui_inspector.py`: `ui-cmd` runs socket commands in process; `ui-tree` and `ui-widget` also work on core dumps |
 
-Give each widget operations table a `.name`. A widget that lays out subrectangles without child widgets, such as tab regions or menu items, must report those rectangles through `ui_widget_ops.debug_parts` in the same coordinate space it uses for hit testing.
+Give each widget operations table a `.name`. A widget that lays out subrectangles without child widgets, such as tab regions or menu items, must report those rectangles through `wui_tk_widget_ops.debug_parts` in the same coordinate space it uses for hit testing.
