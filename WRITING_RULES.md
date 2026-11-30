@@ -1,6 +1,6 @@
 # Writing rules
 
-This guide governs documentation, code comments, and work summaries in `wsap_term`, including the public API comments in `subprojects/wsap-framework`.
+This guide governs documentation, code comments, and work summaries in `wsap_term`.
 
 ## Facts and explanations
 
@@ -41,7 +41,7 @@ Document the details a caller needs, where applicable:
 | Callbacks | When callbacks run, how long callback data stays valid, and which calls are safe during the callback |
 | Results | What each status or sentinel means, what outputs are valid on failure, and whether failure leaves partial changes |
 
-A declaration already names its parameters and types. Do not repeat them unless the comment adds a constraint or explains their meaning. For example, the comment for `glyph_cache_shape_segment()` should tell callers that a span is valid until `emit` returns and that `emit` must not call `glyph_cache_shape_segment()` recursively. Keep the explanation of shared scratch buffers in `subprojects/wsap-framework/docs/font-api.md`.
+A declaration already names its parameters and types. Do not repeat them unless the comment adds a constraint or explains their meaning. For example, the comment for `wui_tk_glyph_cache_shape_segment()` should tell callers that a span is valid until `emit` returns and that `emit` must not call `wui_tk_glyph_cache_shape_segment()` recursively. Put an explanation that several functions share, such as how shared scratch buffers work, in one document rather than in each comment.
 
 Check the implementation and relevant tests before stating a guarantee. If they disagree with existing documentation, report the discrepancy rather than treating incidental behavior as a contract.
 
