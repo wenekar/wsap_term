@@ -3,6 +3,8 @@ bench_cases = [
     ['input-queue-bench', files('input_queue_bench.c'), [app_lib], deps],
     ['ui-bench', files('ui_bench.c'), [app_lib], deps + [m_dep]],
     ['ui-frame-bench', files('ui_frame_bench.c'), [app_lib], deps + [m_dep]],
+    ['font-lookup-bench', files('font_lookup_bench.c'), [],
+     [wui_tk_font_dep, wui_tk_base_dep, m_dep] + platform_deps],
 ]
 
 executable('termbench', 'termbench.c', build_by_default: false)

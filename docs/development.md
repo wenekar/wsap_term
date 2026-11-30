@@ -10,7 +10,7 @@ yasl owns native windows, the event loop, input, and frame pacing.
 `subprojects/yasl/include/yasl/yasl.h` provides its surface and event
 contracts.
 
-The window in `subprojects/wsap-framework/src/ui/yasl/window.c` makes one yasl surface for each
+The window in `src/host/yasl/window.c` in `wui_tk` makes one yasl surface for each
 window. A menu popup gets a yasl popup surface of its own.
 The window keeps the framebuffer history of each surface.
 
@@ -52,8 +52,8 @@ Selectable labels support copy and select-all actions.
 
 ## Input flow
 
-The window turns yasl input events into `input_event` values
-(`subprojects/wsap-framework/src/ui/yasl/native_input.c`).
+The window turns yasl input events into `wui_tk_input_event` values
+(`src/host/yasl/native_input.c` in `wui_tk`).
 The shortcut router queues shortcut events.
 It leaves ordinary key queueing to its caller.
 File drops carry `text/uri-list` bytes through `INPUT_DROP_FILES`.
@@ -157,9 +157,9 @@ If a Wayland compositor restarts, windows wait for it to return.
 
 ## Unicode tables
 
-The framework copy of the Unicode helpers lives in `subprojects/wsap-framework/src/util/unicode/`.
+The `wui_tk` copy of the Unicode helpers lives in its `src/base/unicode/` directory.
 It holds the UTF-8 codec, the width and emoji tables, and the grapheme helpers.
-`unicode_utf8_printable_span()` replaces `wsap_vtcore_scan_printable_span()` for the framework libraries.
+`wui_tk_utf8_printable_span()` replaces `wsap_vtcore_scan_printable_span()` for code that uses `wui_tk`.
 `subprojects/term/include/wsap_vtcore/unicode/` holds a second copy.
 The term subproject builds alone, so it does not include the base headers.
 `subprojects/term/tools/generate_unicode.py` writes the term copy.

@@ -13,10 +13,10 @@ Three front ends share one implementation:
 
 The code has two layers:
 
-- `subprojects/wsap-framework/src/ui/debug.h` is part of the UI library. It reads a widget tree and
+- The debug section of `<wui_tk/audit.h>`, implemented in `src/ui/debug.c` in `wui_tk`, is part of the UI library. It reads a widget tree and
   a built scene with its scopes. It writes JSON. It runs the alignment
   lint. It draws the overlay. It has no window or platform dependencies.
-- `subprojects/wsap-framework/src/ui/yasl/inspector.h` is the window layer with three components:
+- `<wui_tk/host_yasl_inspector.h>` is the window layer with three components in `wui_tk`'s `src/host/yasl/`:
   `debug.c` stores the last scene of each window surface, the overlay,
   and injected input. `debug_cmd.c` runs protocol commands.
   `debug_server.c` serves the socket, answers frame waits, and creates
@@ -157,10 +157,10 @@ The content paints first.
 The tab bar paints after the content.
 The overlays paint after the tree, from the bottom up.
 
-The framework paints child widgets in tree order.
+`wui_tk` paints child widgets in tree order.
 It targets pointer input in reverse order.
 Root preparation updates content before style and layout.
-A window with a UI mount places the mounted root (`window_ui_spec.root`) at `/0`.
+A window with a UI mount places the mounted root (`wui_tk_yasl_ui_spec.root`) at `/0`.
 A native popup places `menu-popup-root` at `/`.
 The menu-level widget of the popup is `/0`.
 
@@ -192,7 +192,7 @@ The tab bar paints into a canvas of window size.
 Every scene records which widget emitted each operation.
 Each widget paints inside a scope.
 A widget can split operations into parts, such as one tab or one row.
-The framework gives each child widget its own scope.
+`wui_tk` gives each child widget its own scope.
 Widget paint callbacks draw only their own content.
 The inspector does not dereference a scope owner removed from the tree.
 
@@ -357,9 +357,9 @@ Configure a separate build directory with `--buildtype=debug` or `debugoptimized
 
 Use the inspector as the oracle for layout regression tests.
 Do not copy pixel positions from the implementation into tests.
-`subprojects/wsap-framework/tests/ui/widgets/list_test.c` builds a list and asserts `ui_debug_lint_scene() == 0`.
+`tests/ui/widgets/list_test.c` in `wui_tk` builds a list and asserts `wui_tk_debug_lint_scene() == 0`.
 `tests/app/debug_server_test.c` covers the protocol.
-`subprojects/wsap-framework/tests/ui/debug_test.c` covers selectors, hit testing, operation attribution, the lint, and overlay safety.
+`tests/ui/debug_test.c` in `wui_tk` covers selectors, hit testing, operation attribution, the lint, and overlay safety.
 
 ## Security
 

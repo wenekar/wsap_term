@@ -30,8 +30,8 @@ The [benchmarks](../benchmarks/README.md) directory contains performance reports
 | `assets/` | Runtime assets: scripts, themes, stylesheets, fonts, icons, and terminfo. |
 | `tests/` | Tests grouped by source subsystem. |
 | `subprojects/term/` | Standalone terminal core and core tests. |
-| [`subprojects/wsap-framework/`](../subprojects/wsap-framework/README.md) | UI toolkit, renderer, and window binding |
-| `subprojects/yasl/` | Symlink to the native platform library vendored inside `wsap-framework` |
+| `subprojects/wui_tk/` | [`wui_tk`](https://github.com/wenekar/wui_tk) UI toolkit, renderer, and window host; Meson fetches it from `subprojects/wui_tk.wrap` |
+| `subprojects/yasl/` | Symlink to the native platform library vendored inside `wui_tk` |
 | `benchmarks/` | Benchmark programs and measurement reports. |
 | `scripts/` | Inspector and debug clients. |
 | `tools/` | Build, install, package, and maintenance tools. |
