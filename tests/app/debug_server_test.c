@@ -13,14 +13,17 @@
 
 #include "app/tabs/tabs.h"
 #include "helpers/app_fixture.h"
-#include "paint/scene.h"
 #include "helpers/terminal_window.h"
-#include "ui/surface.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/testing.h"
-#include "yasl/yasl.h"
-#include "util/time.h"
-#include "ui/yasl/inspector.h"
+#include <wui_tk/color.h>
+#include <wui_tk/css.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_inspector.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/scene.h>
+#include <wui_tk/types.h>
+#include <wui_tk/view.h>
+#include <yasl/yasl.h>
 
 struct client {
     struct yasl_loop *loop;
@@ -55,7 +58,7 @@ static uint64_t client_poll(void *ud, uint64_t id, uint64_t interval_ns)
     if (count_lines(c) >= c->want_lines || yasl_time_ns() >= c->deadline_ns)
         yasl_loop_quit(c->loop);
     else
-        assert(yasl_loop_add_timer(c->loop, MS_TO_NS(2), client_poll, c) != 0);
+        assert(yasl_loop_add_timer(c->loop, WUI_TK_MS_TO_NS(2), client_poll, c) != 0);
     return 0;
 }
 
@@ -64,7 +67,7 @@ static void exchange(struct client *c, const char *lines, int replies)
     assert(send(c->fd, lines, strlen(lines), 0) == (ssize_t)strlen(lines));
     c->want_lines = count_lines(c) + replies;
     c->deadline_ns = yasl_time_ns() + 2000000000ull;
-    assert(yasl_loop_add_timer(c->loop, MS_TO_NS(1), client_poll, c) != 0);
+    assert(yasl_loop_add_timer(c->loop, WUI_TK_MS_TO_NS(1), client_poll, c) != 0);
     assert(yasl_loop_run(c->loop) == 0);
     assert(count_lines(c) == c->want_lines);
 }
@@ -111,31 +114,31 @@ static uint64_t quit_loop(void *ud, uint64_t id, uint64_t interval_ns)
 static void capture_survives_next_build_test(void)
 {
     struct test_app ta;
-    test_app_init(&ta, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
-    struct window *w = test_terminal_window(ta.app);
+    test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
+    wui_tk_yasl_window *w = test_terminal_window(ta.app);
     assert(w && app_tabs_new(w));
-    ui_surface_set_scale(window_ui_surface(w), (struct css_scale_context){
-                          .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-                      });
-    ui_surface_resize(window_ui_surface(w), (struct vector2i){ .x = 800, .y = 600 });
-    window_debug_toggle_overlay(w);
+    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
+        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
+    });
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), (wui_tk_vec2i){ .x = 800, .y = 600 });
+    wui_tk_yasl_debug_toggle_overlay(w);
 
-    struct ui_scene *scene = window_ui_scene_scratch(w);
-    assert(ui_surface_build_scene(window_ui_surface(w), scene));
-    window_debug_end_scene(w, WINDOW_DEBUG_MAIN, scene);
-    char *before = window_debug_eval("scene");
+    wui_tk_scene *scene = wui_tk_yasl_ui_scene_scratch(w);
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), scene) == WUI_TK_OK);
+    wui_tk_yasl_debug_end_scene(w, WUI_TK_YASL_DEBUG_MAIN, scene);
+    char *before = wui_tk_yasl_debug_eval("scene");
     assert(before && strstr(before, "\"ok\":true"));
 
-    scene = window_ui_scene_scratch(w);
+    scene = wui_tk_yasl_ui_scene_scratch(w);
     for (int i = 0; i < 4096; i++)
-        assert(ui_scene_rect(scene, (struct rect2i){ .size = { .x = i + 1, .y = 1 } },
-                             0xFF00FF00u));
-    char *after = window_debug_eval("scene");
+        assert(wui_tk_scene_add_rect_px(scene, wui_tk_rect2i_make(0, 0, i + 1, 1),
+                                         wui_tk_color_from_argb32(0xFF00FF00u)) == WUI_TK_OK);
+    char *after = wui_tk_yasl_debug_eval("scene");
     assert(after && !strcmp(before, after));
     free(before);
     free(after);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&ta);
 }
 
@@ -148,23 +151,23 @@ int main(void)
     snprintf(path, sizeof(path), "%s/sock", dir);
 
     struct test_app ta;
-    test_app_init(&ta, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
+    test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
     struct yasl_loop *loop = ta.app->loop;
-    struct window_host *windows = &ta.app->host;
-    struct window *w = test_terminal_window(ta.app);
+    wui_tk_yasl_host *windows = &ta.app->host;
+    wui_tk_yasl_window *w = test_terminal_window(ta.app);
     assert(w && app_tabs_new(w) && app_tabs_new(w));
-    ui_surface_set_scale(window_ui_surface(w), (struct css_scale_context){
-                          .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-                      });
-    ui_surface_resize(window_ui_surface(w), (struct vector2i){ .x = 800, .y = 600 });
-    ui_surface_tick(window_ui_surface(w), window_frame_time_ms(w) + 100000);
+    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
+        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
+    });
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), (wui_tk_vec2i){ .x = 800, .y = 600 });
+    wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), wui_tk_yasl_window_frame_time_ms(w) + 100000);
 
-    window_debug_set_hooks(&(struct window_debug_hooks){ .option_set = record_option });
-    assert(window_debug_server_start(loop, windows, path));
+    wui_tk_yasl_debug_set_hooks(&(wui_tk_yasl_debug_hooks){ .option_set = record_option });
+    assert(wui_tk_yasl_debug_server_start(loop, windows, path));
     struct stat st;
     assert(stat(path, &st) == 0 && S_ISSOCK(st.st_mode));
     assert((st.st_mode & 0077) == 0);
-    assert(!window_debug_server_start(loop, windows, path));
+    assert(!wui_tk_yasl_debug_server_start(loop, windows, path));
 
     static struct client c;
     c.loop = loop;
@@ -196,13 +199,13 @@ int main(void)
 
     /* A second window keeps its own inspector state. Closing it leaves the
      * first window and the registry lookup intact. */
-    struct window *second = test_terminal_window(ta.app);
+    wui_tk_yasl_window *second = test_terminal_window(ta.app);
     assert(second && app_tabs_new(second));
     exchange(&c, "windows\n", 1);
     assert(strstr(line_at(&c, 7), "\"index\":1"));
     exchange(&c, "-w 1 tree --depth 0\n", 1);
     assert(strstr(line_at(&c, 8), "\"type\":\"window-root\""));
-    window_close(second);
+    wui_tk_yasl_window_close(second);
     exchange(&c, "windows\n", 1);
     assert(!strstr(line_at(&c, 9), "\"index\":1"));
     exchange(&c, "tree --depth 0\n", 1);
@@ -210,31 +213,31 @@ int main(void)
 
     close(c.fd);
     bool fired = false;
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(20), mark_fired, &fired) != 0);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(40), quit_loop, loop) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(20), mark_fired, &fired) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(40), quit_loop, loop) != 0);
     assert(yasl_loop_run(loop) == 0);
     assert(fired);
 
-    window_debug_server_stop();
+    wui_tk_yasl_debug_server_stop();
     assert(stat(path, &st) < 0 && errno == ENOENT);
     rmdir(dir);
 
-    char *reply = window_debug_eval("tree --depth 0");
+    char *reply = wui_tk_yasl_debug_eval("tree --depth 0");
     assert(reply && strstr(reply, "\"ok\":true") &&
            strstr(reply, "\"type\":\"window-root\""));
     free(reply);
-    reply = window_debug_eval("-p x tree");
+    reply = wui_tk_yasl_debug_eval("-p x tree");
     assert(reply && !strncmp(reply, "{\"ok\":false,", 12));
     free(reply);
-    reply = window_debug_eval("key a");
+    reply = wui_tk_yasl_debug_eval("key a");
     assert(reply && !strncmp(reply, "{\"ok\":false,", 12));
     free(reply);
-    reply = window_debug_eval("font Sans");
+    reply = wui_tk_yasl_debug_eval("font Sans");
     assert(reply && !strncmp(reply, "{\"ok\":true,", 11));
     assert(!strcmp(font_asked, "Sans"));
     free(reply);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&ta);
     puts("PASS: debug server");
     return 0;

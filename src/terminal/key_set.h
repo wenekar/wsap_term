@@ -4,17 +4,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "input/input.h"
+#include <wui_tk/input.h>
 
-/* A set of key IDs from input_key_id(). All zero is the empty set. */
+/* A set of key IDs from wui_tk_input_key_id(). All zero is the empty set. */
 struct terminal_key_set {
-    uint64_t bits[(INPUT_SHORTCUT_KEY_COUNT + 63) / 64];
+    uint64_t bits[(WUI_TK_INPUT_SHORTCUT_KEY_COUNT + 63) / 64];
 };
 
 static inline bool terminal_key_set_has(const struct terminal_key_set *s,
                                         unsigned id)
 {
-    return s && id < INPUT_SHORTCUT_KEY_COUNT &&
+    return s && id < WUI_TK_INPUT_SHORTCUT_KEY_COUNT &&
            ((s->bits[id / 64] >> (id % 64)) & 1);
 }
 
@@ -23,7 +23,7 @@ static inline bool terminal_key_set_has(const struct terminal_key_set *s,
 static inline void terminal_key_set_put(struct terminal_key_set *s,
                                         unsigned id, bool in)
 {
-    if (!s || id >= INPUT_SHORTCUT_KEY_COUNT)
+    if (!s || id >= WUI_TK_INPUT_SHORTCUT_KEY_COUNT)
         return;
     uint64_t bit = UINT64_C(1) << (id % 64);
     if (in)

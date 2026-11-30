@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 
+#include <wui_tk/geom.h>
+
 #include "app/app.h"
 
 struct test_app {
@@ -11,7 +13,7 @@ struct test_app {
 };
 
 static inline void test_app_init(struct test_app *t, const char *command,
-                                 struct vector2i size)
+                                 wui_tk_vec2i size)
 {
     char width[16], height[16];
     snprintf(width, sizeof(width), "%d", size.x);

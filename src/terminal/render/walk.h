@@ -14,8 +14,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "font/font.h"
-#include "render/cell.h"
+#include <wui_tk/font.h>
+#include <wui_tk/grid.h>
 #include "terminal/render/term_frame.h"
 
 /*
@@ -63,8 +63,8 @@
  * A segment has at most f->cols cells. After render_walk_thread_reserve()
  * with f->cols or more, a walk of `f` allocates no scratch on that thread.
  */
-void render_row_walk(struct font_instance *fi, const struct terminal_frame *f, int y,
-                     int c0, int c1, unsigned flags, const struct render_walk_sink *sink);
+void render_row_walk(wui_tk_font_instance *fi, const struct terminal_frame *f, int y,
+                     int c0, int c1, unsigned flags, const wui_tk_grid_walk_sink *sink);
 
 /*
  * Reserves the thread-local scratch storage of a segment of `cols` cells.

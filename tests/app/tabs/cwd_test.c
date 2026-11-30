@@ -11,16 +11,17 @@
 #include "app/tabs/terminal_content.h"
 #include "helpers/app_fixture.h"
 #include "session/session.h"
-#include "ui/yasl/window.h"
-#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <yasl/yasl.h>
 
 struct fixture {
     struct test_app app;
-    struct window *opened;
+    wui_tk_yasl_window *opened;
 };
 
-static void *create_content(void *ud, struct window *window, const char *cwd,
-                            struct vector2i content_size, int font_size)
+static void *create_content(void *ud, wui_tk_yasl_window *window, const char *cwd,
+                            wui_tk_vec2i content_size, int font_size)
 {
     struct fixture *f = ud;
     return app_terminal_content_create(window, &f->app.app->tabs, cwd,
@@ -30,12 +31,12 @@ static void *create_content(void *ud, struct window *window, const char *cwd,
         });
 }
 
-static struct window *open_window(void *ud, app_tab_id tab, const char *cwd,
-                                  struct vector2i size)
+static wui_tk_yasl_window *open_window(void *ud, app_tab_id tab, const char *cwd,
+                                       wui_tk_vec2i size)
 {
     struct fixture *f = ud;
-    struct window *w = window_create(&f->app.app->host,
-                                     &(struct window_spec){ .size = size });
+    wui_tk_yasl_window *w = wui_tk_yasl_window_create(
+        &f->app.app->host, &(wui_tk_yasl_open_spec){ .size = size });
     assert(w);
     assert(app_tabs_mount(w, &(struct app_tabs_spec){
         .model = &f->app.app->tabs,
@@ -51,7 +52,7 @@ static struct window *open_window(void *ud, app_tab_id tab, const char *cwd,
     return w;
 }
 
-static void expect_cwd(struct window *w, const char *want)
+static void expect_cwd(wui_tk_yasl_window *w, const char *want)
 {
     struct session *session = terminal_session(app_tabs_active(w));
     char got[PATH_MAX];
@@ -59,7 +60,7 @@ static void expect_cwd(struct window *w, const char *want)
     do {
         if (session_cwd(session, got, sizeof(got)) && !strcmp(got, want))
             return;
-        assert(yasl_loop_step(window_host(w)->loop, 10) >= 0);
+        assert(yasl_loop_step(wui_tk_yasl_window_host(w)->loop, 10) >= 0);
     } while (yasl_time_ns() < end);
     assert(!"the terminal did not start in the requested directory");
 }
@@ -67,14 +68,14 @@ static void expect_cwd(struct window *w, const char *want)
 int main(void)
 {
     struct fixture f = {0};
-    test_app_init(&f.app, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
+    test_app_init(&f.app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
     char path[] = "/tmp/wsap-tabs-cwd-XXXXXX";
     assert(mkdtemp(path));
     char resolved[PATH_MAX];
     assert(realpath(path, resolved));
 
-    struct window *first = open_window(&f, 0, resolved,
-                                       (struct vector2i){ .x = 800, .y = 600 });
+    wui_tk_yasl_window *first = open_window(&f, 0, resolved,
+                                            (wui_tk_vec2i){ .x = 800, .y = 600 });
     expect_cwd(first, resolved);
     assert(app_tabs_new(first));
     expect_cwd(first, resolved);

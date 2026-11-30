@@ -7,11 +7,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "platform/platform.h"
 #include "pty/ring.h"
 #include "pty/sync.h"
-#include "util/proc.h"
 #include "yasl/yasl.h"
+
+#include <wui_tk/platform.h>
 
 #if defined(__APPLE__)
 #include <sys/ucred.h>
@@ -203,7 +203,7 @@ static void serve_sync(struct worker *w)
 static void *pty_ring_worker(void *arg)
 {
     struct pty_ring *r = arg;
-    platform_thread_interactive();
+    wui_tk_platform_thread_interactive();
     struct worker w = {
         .r = r,
         .pfd = {
@@ -275,9 +275,9 @@ static void ring_release(struct pty_ring *r)
     if (r->event_watch > 0)
         yasl_loop_del_fd(r->loop, r->event_watch);
     r->event_watch = 0;
-    proc_eventfd_close(r->event_fd, r->event_wr);
+    wui_tk_proc_eventfd_close(r->event_fd, r->event_wr);
     r->event_fd = r->event_wr = -1;
-    proc_eventfd_close(r->request_fd, r->request_wr);
+    wui_tk_proc_eventfd_close(r->request_fd, r->request_wr);
     r->request_fd = r->request_wr = -1;
     if (r->buf) {
         munmap(r->buf, PTY_READ_SIZE);
@@ -311,12 +311,12 @@ int pty_ring_start(struct pty_ring *r, struct yasl_loop *loop, const struct pty 
         r->buf = NULL;
         return -1;
     }
-    platform_madv_dontfork(r->buf, PTY_READ_SIZE);
-    platform_madv_nohugepage(r->buf, PTY_READ_SIZE);
-    r->event_fd = platform_eventfd(&r->event_wr);
+    wui_tk_platform_madv_dontfork(r->buf, PTY_READ_SIZE);
+    wui_tk_platform_madv_nohugepage(r->buf, PTY_READ_SIZE);
+    r->event_fd = wui_tk_platform_eventfd(&r->event_wr);
     if (r->event_fd < 0)
         goto fail;
-    r->request_fd = platform_eventfd(&r->request_wr);
+    r->request_fd = wui_tk_platform_eventfd(&r->request_wr);
     if (r->request_fd < 0)
         goto fail;
     r->event_watch = yasl_loop_add_fd(loop, r->event_fd, POLLIN, on_ring_event, r);

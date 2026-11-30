@@ -1,10 +1,6 @@
 #define _GNU_SOURCE
-#include "font/font.h"
-#include "font/cell_draw.h"
-#include "font/glyph_cache.h"
-#include "font/backends/freetype/internal.h"
+#include <wui_tk/font.h>
 #include <wsap_vtcore/wsap_vtcore.h>
-#include "font/glyph/intern.h"
 #include <wsap_vtcore/unicode/grapheme.h>
 #include <wsap_vtcore/unicode/unicode.h>
 #include <ft2build.h>
@@ -20,31 +16,31 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static struct font_instance *scaled;
+static wui_tk_font_instance *scaled;
 
 /* Cell size of the font that `cur()` rasterizes with. */
 static int cell_w(void)
 {
-    return font_thread_metrics.cell_w;
+    return wui_tk_font_thread_cell_metrics().cell_w;
 }
 
 static int cell_h(void)
 {
-    return font_thread_metrics.cell_h;
+    return wui_tk_font_thread_cell_metrics().cell_h;
 }
 
 /* Acquires a font instance of `size_pt` at display scale `scale_120`. */
-static struct font_instance *acquire_at(int size_pt, uint32_t scale_120)
+static wui_tk_font_instance *acquire_at(int size_pt, uint32_t scale_120)
 {
-    const struct font_desc desc = {
+    const wui_tk_font_instance_desc desc = {
         .size = { .pt = size_pt, .scale_120 = scale_120 },
     };
-    return font_instance_acquire(&desc);
+    return wui_tk_font_instance_acquire(&desc);
 }
 
-static struct font_instance *cur(void)
+static wui_tk_font_instance *cur(void)
 {
-    return scaled ? scaled : font_instance_default();
+    return scaled ? scaled : wui_tk_font_instance_default();
 }
 
 /* The golden hashes, tiles, and cell widths expect slight hinting and
@@ -52,17 +48,17 @@ static struct font_instance *cur(void)
  * do not change the results. */
 static void use_reference_rendering(void)
 {
-    font_set_hint_style(FONT_HINT_SLIGHT);
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
+    wui_tk_font_global_set_hint_style(WUI_TK_FONT_HINT_SLIGHT);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
 }
 
 static bool init_fonts(void)
 {
-    if (!font_backend_init())
+    if (!wui_tk_font_backend_init())
         return false;
-    struct font_instance *fi = cur();
-    glyph_cache_rebuild(fi);
-    font_bind_thread(fi);
+    wui_tk_font_instance *fi = cur();
+    wui_tk_glyph_cache_rebuild(fi);
+    wui_tk_font_bind_thread(fi);
     return true;
 }
 
@@ -143,13 +139,13 @@ static struct font_cell font_cell_of(const struct wsap_vtcore_snapshot *snap,
         uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
         int n = wsap_vtcore_snapshot_cluster(snap, cell->text, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
         assert(n > 0);
-        fc.cp = glyph_intern(cps, n < WSAP_VTCORE_GRAPHEME_MAX_LEN ? n : WSAP_VTCORE_GRAPHEME_MAX_LEN);
+        fc.cp = wui_tk_glyph_intern(cps, n < WSAP_VTCORE_GRAPHEME_MAX_LEN ? n : WSAP_VTCORE_GRAPHEME_MAX_LEN);
     }
-    if (cell->attrs & WSAP_VTCORE_ATTR_BOLD) fc.style |= FONT_STYLE_BOLD;
-    if (cell->attrs & WSAP_VTCORE_ATTR_ITALIC) fc.style |= FONT_STYLE_ITALIC;
-    if (cell->attrs & WSAP_VTCORE_ATTR_EMOJI) fc.style |= FONT_STYLE_EMOJI;
-    if (cell->attrs & WSAP_VTCORE_ATTR_TEXT) fc.style |= FONT_STYLE_TEXT;
-    if (cell->width == 2) fc.style |= FONT_STYLE_WIDE;
+    if (cell->attrs & WSAP_VTCORE_ATTR_BOLD) fc.style |= WUI_TK_FONT_STYLE_BOLD;
+    if (cell->attrs & WSAP_VTCORE_ATTR_ITALIC) fc.style |= WUI_TK_FONT_STYLE_ITALIC;
+    if (cell->attrs & WSAP_VTCORE_ATTR_EMOJI) fc.style |= WUI_TK_FONT_STYLE_EMOJI;
+    if (cell->attrs & WSAP_VTCORE_ATTR_TEXT) fc.style |= WUI_TK_FONT_STYLE_TEXT;
+    if (cell->width == 2) fc.style |= WUI_TK_FONT_STYLE_WIDE;
     return fc;
 }
 
@@ -189,15 +185,15 @@ static struct shaped shape(const char *utf8)
         if (cell->cp <= ' ')
             continue;
 
-        struct glyph g = {0};
-        font_instance_render_glyph(cur(), cell->cp, cell->style, &g);
+        wui_tk_glyph g = {0};
+        wui_tk_font_instance_render_glyph(cur(), cell->cp, cell->style, &g);
         s.col[c].color = g.has_color;
         s.color |= g.has_color;
         h = (h ^ g.width) * UINT64_C(1099511628211);
         h = (h ^ (uint8_t)g.x_offset) * UINT64_C(1099511628211);
         for (int y = 0; y < cell_h(); y++)
             for (int x = 0; x < g.width; x++) {
-                uint32_t px = g.has_color ? *glyph_color_at(&g, y, x) : g.alpha[y][x];
+                uint32_t px = g.has_color ? *wui_tk_glyph_color_at(&g, y, x) : g.alpha[y][x];
                 h = (h ^ px) * UINT64_C(1099511628211);
                 if (!g.has_color || !(px >> 24))
                     continue;
@@ -206,40 +202,40 @@ static struct shaped shape(const char *utf8)
                              (px & 255) * 19) >> 8;
                 lit++;
             }
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
     s.ink = h;
     s.luma = lit ? (unsigned)(luma_sum / lit) : 0;
     return s;
 }
 
-static struct glyph unknown;
+static wui_tk_glyph unknown;
 
-static uint64_t row_hash(uint64_t h, const struct glyph *g, int y)
+static uint64_t row_hash(uint64_t h, const wui_tk_glyph *g, int y)
 {
     for (int w = 0; w < g->mask_words; w++)
-        h = (h ^ glyph_mask(g, y)[w]) * UINT64_C(1099511628211);
+        h = (h ^ wui_tk_glyph_mask(g, y)[w]) * UINT64_C(1099511628211);
     return h;
 }
 
-static bool is_unknown(const struct glyph *g)
+static bool is_unknown(const wui_tk_glyph *g)
 {
     return g->mask_words == unknown.mask_words &&
            !memcmp(g->row_masks, unknown.row_masks,
                    (size_t)cell_h() * g->mask_words * sizeof(*g->row_masks));
 }
 
-static void ink_box(const struct glyph *g, int *w, int *h)
+static void ink_box(const wui_tk_glyph *g, int *w, int *h)
 {
     int top = -1, bottom = -1, left = INT_MAX, right = -1;
     for (int y = 0; y < cell_h(); y++) {
-        if (!glyph_row_inked(g, y))
+        if (!wui_tk_glyph_row_inked(g, y))
             continue;
         if (top < 0)
             top = y;
         bottom = y;
         for (int x = 0; x < g->width; x++)
-            if (glyph_inked(g, y, x)) {
+            if (wui_tk_glyph_inked(g, y, x)) {
                 if (x < left) left = x;
                 if (x > right) right = x;
             }
@@ -262,19 +258,19 @@ static bool near_square(int w, int h)
 
 static void ink_boxes(uint32_t cp, int *nw, int *nh, int *ww, int *wh)
 {
-    struct glyph narrow = {0}, wide = {0};
-    font_instance_render_glyph(cur(), cp, 0, &narrow);
-    font_instance_render_glyph(cur(), cp, FONT_STYLE_WIDE, &wide);
+    wui_tk_glyph narrow = {0}, wide = {0};
+    wui_tk_font_instance_render_glyph(cur(), cp, 0, &narrow);
+    wui_tk_font_instance_render_glyph(cur(), cp, WUI_TK_FONT_STYLE_WIDE, &wide);
     ink_box(&narrow, nw, nh);
     ink_box(&wide, ww, wh);
-    glyph_release(&narrow);
-    glyph_release(&wide);
+    wui_tk_glyph_release(&narrow);
+    wui_tk_glyph_release(&wide);
 }
 
-static bool column_inked(const struct glyph *g, int x)
+static bool column_inked(const wui_tk_glyph *g, int x)
 {
     for (int y = 0; y < cell_h(); y++)
-        if (glyph_inked(g, y, x))
+        if (wui_tk_glyph_inked(g, y, x))
             return true;
     return false;
 }
@@ -283,39 +279,39 @@ static void test_raster_invariants(void)
 {
     static const struct { uint32_t cp; uint16_t flags; const char *name; } samples[] = {
         { 'A', 0, "A" },
-        { 'A', FONT_STYLE_ITALIC, "italic A" },
+        { 'A', WUI_TK_FONT_STYLE_ITALIC, "italic A" },
         { 0x00E9, 0, "e-acute" },
         { 0x250C, 0, "box drawing" },
         { 0x2588, 0, "full block" },
         { 0x2591, 0, "light shade" },
         { 0x276F, 0, "heavy angle bracket" },
         { 0x279C, 0, "heavy round arrow" },
-        { 0x4E2D, FONT_STYLE_WIDE, "CJK" },
-        { 0x1F642, FONT_STYLE_WIDE, "smiley" },
-        { 0x1F3FD, FONT_STYLE_WIDE, "skin tone modifier" },
+        { 0x4E2D, WUI_TK_FONT_STYLE_WIDE, "CJK" },
+        { 0x1F642, WUI_TK_FONT_STYLE_WIDE, "smiley" },
+        { 0x1F3FD, WUI_TK_FONT_STYLE_WIDE, "skin tone modifier" },
         { 0x1F1F9, 0, "regional indicator" },
         { 0x20E3, 0, "enclosing keycap" },
         { 0x0301, 0, "combining acute" },
         { 0x1D165, 0, "combining musical stem" },
-        { 0x00A9, FONT_STYLE_EMOJI | FONT_STYLE_WIDE, "emoji-presentation copyright" },
-        { 0x00A9, FONT_STYLE_TEXT, "text-presentation copyright" },
+        { 0x00A9, WUI_TK_FONT_STYLE_EMOJI | WUI_TK_FONT_STYLE_WIDE, "emoji-presentation copyright" },
+        { 0x00A9, WUI_TK_FONT_STYLE_TEXT, "text-presentation copyright" },
         { 0x10FFFF, 0, "unassigned" },
     };
 
     for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
-        struct glyph g = {0};
+        wui_tk_glyph g = {0};
         char label[96];
         snprintf(label, sizeof(label), "%s renders", samples[i].name);
-        check(label, font_instance_render_glyph(cur(), samples[i].cp, samples[i].flags, &g));
+        check(label, wui_tk_font_instance_render_glyph(cur(), samples[i].cp, samples[i].flags, &g));
 
-        int allocated = cell_w() * ((samples[i].flags & FONT_STYLE_WIDE) ? 2 : 1);
+        int allocated = cell_w() * ((samples[i].flags & WUI_TK_FONT_STYLE_WIDE) ? 2 : 1);
         bool masks_agree = true, contained = g.mask_words == (g.width + 63) / 64;
         for (int y = 0; y < cell_h(); y++) {
             for (int x = 0; x < g.mask_words * 64; x++) {
                 bool visible = x < g.width &&
-                    (g.has_color ? (*glyph_color_at(&g, y, x) >> 24) != 0
+                    (g.has_color ? (*wui_tk_glyph_color_at(&g, y, x) >> 24) != 0
                                  : g.alpha[y][x] != 0);
-                if (glyph_inked(&g, y, x) != visible)
+                if (wui_tk_glyph_inked(&g, y, x) != visible)
                     masks_agree = false;
             }
         }
@@ -329,7 +325,7 @@ static void test_raster_invariants(void)
         snprintf(label, sizeof(label), "%s reaches past its cell only with ink",
                  samples[i].name);
         check(label, tight);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
 }
 
@@ -363,59 +359,59 @@ static bool font_covers(uint32_t cp)
     return covered;
 }
 
-static uint64_t glyph_ink_hash(const struct glyph *g);
+static uint64_t glyph_ink_hash(const wui_tk_glyph *g);
 
 static void test_coverage(void)
 {
-    struct glyph regular = {0}, italic = {0}, cjk = {0}, emoji = {0},
+    wui_tk_glyph regular = {0}, italic = {0}, cjk = {0}, emoji = {0},
                 keycap = {0}, tone = {0}, stem = {0};
 
     check("italic styling alters the outline",
-          font_instance_render_glyph(cur(), 'A', 0, &regular) &&
-          font_instance_render_glyph(cur(), 'A', FONT_STYLE_ITALIC, &italic) &&
+          wui_tk_font_instance_render_glyph(cur(), 'A', 0, &regular) &&
+          wui_tk_font_instance_render_glyph(cur(), 'A', WUI_TK_FONT_STYLE_ITALIC, &italic) &&
           memcmp(regular.row_masks, italic.row_masks,
                  (size_t)cell_h() * regular.mask_words *
                  sizeof(*regular.row_masks)) != 0);
 
     static const uint16_t variants[] = {
-        FONT_STYLE_BOLD, FONT_STYLE_ITALIC, FONT_STYLE_BOLD | FONT_STYLE_ITALIC,
+        WUI_TK_FONT_STYLE_BOLD, WUI_TK_FONT_STYLE_ITALIC, WUI_TK_FONT_STYLE_BOLD | WUI_TK_FONT_STYLE_ITALIC,
     };
     uint64_t variant_ink[3] = {0};
     bool variants_render = true;
     for (int i = 0; i < 3; i++) {
-        struct glyph g = {0};
-        variants_render &= font_instance_render_glyph(font_instance_default(), 'A',
+        wui_tk_glyph g = {0};
+        variants_render &= wui_tk_font_instance_render_glyph(wui_tk_font_instance_default(), 'A',
                                                       variants[i], &g);
         variant_ink[i] = glyph_ink_hash(&g);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
     check("bold, italic, and bold italic A each look different",
           variants_render && variant_ink[0] != variant_ink[1] &&
           variant_ink[0] != variant_ink[2] && variant_ink[1] != variant_ink[2]);
 
     check("CJK resolves to a real glyph",
-          font_instance_render_glyph(cur(), 0x4E2D, FONT_STYLE_WIDE, &cjk) && !is_unknown(&cjk));
+          wui_tk_font_instance_render_glyph(cur(), 0x4E2D, WUI_TK_FONT_STYLE_WIDE, &cjk) && !is_unknown(&cjk));
     check("color emoji resolves to a color strike",
-          font_instance_render_glyph(cur(), 0x1F600, FONT_STYLE_WIDE, &emoji) && emoji.has_color);
+          wui_tk_font_instance_render_glyph(cur(), 0x1F600, WUI_TK_FONT_STYLE_WIDE, &emoji) && emoji.has_color);
 
     check("skin-tone modifier has a glyph of its own",
-          font_instance_render_glyph(cur(), 0x1F3FD, FONT_STYLE_WIDE, &tone) && !is_unknown(&tone));
+          wui_tk_font_instance_render_glyph(cur(), 0x1F3FD, WUI_TK_FONT_STYLE_WIDE, &tone) && !is_unknown(&tone));
     check("combining enclosing keycap has a glyph of its own",
-          font_instance_render_glyph(cur(), 0x20E3, 0, &keycap) && !is_unknown(&keycap));
-    font_instance_render_glyph(cur(), 0x1D165, 0, &stem);
+          wui_tk_font_instance_render_glyph(cur(), 0x20E3, 0, &keycap) && !is_unknown(&keycap));
+    wui_tk_font_instance_render_glyph(cur(), 0x1D165, 0, &stem);
     if (font_covers(0x1D165))
         check("combining musical stem has a glyph of its own",
               !is_unknown(&stem));
     else
         printf("SKIP  no font covering U+1D165 installed\n");
 
-    glyph_release(&regular);
-    glyph_release(&italic);
-    glyph_release(&cjk);
-    glyph_release(&emoji);
-    glyph_release(&keycap);
-    glyph_release(&tone);
-    glyph_release(&stem);
+    wui_tk_glyph_release(&regular);
+    wui_tk_glyph_release(&italic);
+    wui_tk_glyph_release(&cjk);
+    wui_tk_glyph_release(&emoji);
+    wui_tk_glyph_release(&keycap);
+    wui_tk_glyph_release(&tone);
+    wui_tk_glyph_release(&stem);
 }
 
 static void test_presentation(void)
@@ -454,11 +450,11 @@ static void test_color_aspect_ratio(void)
                  emoji[i]);
         check(label, same_aspect(nw, nh, ww, wh));
 
-        struct glyph wide = {0};
-        font_instance_render_glyph(cur(), emoji[i], FONT_STYLE_WIDE, &wide);
+        wui_tk_glyph wide = {0};
+        wui_tk_font_instance_render_glyph(cur(), emoji[i], WUI_TK_FONT_STYLE_WIDE, &wide);
         snprintf(label, sizeof(label), "U+%04X fills its two columns", emoji[i]);
         check(label, wide.width > cell_w());
-        glyph_release(&wide);
+        wui_tk_glyph_release(&wide);
     }
 }
 
@@ -480,16 +476,16 @@ static void test_music(void)
     }
     bool all_visible = true, all_covered = true;
     for (size_t i = 0; i < sizeof(music) / sizeof(music[0]); i++) {
-        struct glyph note = {0};
-        font_instance_render_glyph(cur(), music[i], 0, &note);
+        wui_tk_glyph note = {0};
+        wui_tk_font_instance_render_glyph(cur(), music[i], 0, &note);
         if (is_unknown(&note))
             all_covered = false;
         bool visible = false;
         for (int y = 0; y < cell_h(); y++)
-            visible |= glyph_row_inked(&note, y);
+            visible |= wui_tk_glyph_row_inked(&note, y);
         if (!visible)
             all_visible = false;
-        glyph_release(&note);
+        wui_tk_glyph_release(&note);
     }
     check("musical symbols are found by coverage", all_covered);
     check("musical symbols draw ink", all_visible);
@@ -593,33 +589,33 @@ static void test_emoji_text_height(void)
     int cols = term_font_cells(info, MAX_COLUMNS, cells, MAX_COLUMNS);
     assert(cols == 4);
 
-    struct glyph left = {0}, emoji = {0}, right = {0};
-    font_instance_render_glyph(cur(), cells[0].cp, cells[0].style, &left);
-    font_instance_render_glyph(cur(), cells[1].cp, cells[1].style, &emoji);
-    font_instance_render_glyph(cur(), cells[3].cp, cells[3].style, &right);
+    wui_tk_glyph left = {0}, emoji = {0}, right = {0};
+    wui_tk_font_instance_render_glyph(cur(), cells[0].cp, cells[0].style, &left);
+    wui_tk_font_instance_render_glyph(cur(), cells[1].cp, cells[1].style, &emoji);
+    wui_tk_font_instance_render_glyph(cur(), cells[3].cp, cells[3].style, &right);
     int lw, lh, ew, eh, rw, rh;
     ink_box(&left, &lw, &lh);
     ink_box(&emoji, &ew, &eh);
     ink_box(&right, &rw, &rh);
     check("information emoji keeps the parentheses' optical height",
           emoji.has_color && abs(eh - lh) <= 1 && abs(eh - rh) <= 1);
-    glyph_release(&left);
-    glyph_release(&emoji);
-    glyph_release(&right);
+    wui_tk_glyph_release(&left);
+    wui_tk_glyph_release(&emoji);
+    wui_tk_glyph_release(&right);
 }
 
-static void ink_margins(const struct glyph *g, int allocated,
+static void ink_margins(const wui_tk_glyph *g, int allocated,
                         int *left, int *right, int *top, int *bottom)
 {
     int t = -1, b = -1, l = INT_MAX, r = -1;
     for (int y = 0; y < cell_h(); y++) {
-        if (!glyph_row_inked(g, y))
+        if (!wui_tk_glyph_row_inked(g, y))
             continue;
         if (t < 0)
             t = y;
         b = y;
         for (int x = 0; x < g->width; x++)
-            if (glyph_inked(g, y, x)) {
+            if (wui_tk_glyph_inked(g, y, x)) {
                 if (x < l) l = x;
                 if (x > r) r = x;
             }
@@ -634,11 +630,11 @@ static void test_ink_centering(void)
 {
     static const uint32_t emoji[] = { 0x1F600, 0x1F44D, 0x1F308 };
     for (size_t i = 0; i < sizeof(emoji) / sizeof(emoji[0]); i++) {
-        struct glyph g = {0};
-        font_instance_render_glyph(cur(), emoji[i], FONT_STYLE_WIDE, &g);
+        wui_tk_glyph g = {0};
+        wui_tk_font_instance_render_glyph(cur(), emoji[i], WUI_TK_FONT_STYLE_WIDE, &g);
         int left, right, top, bottom;
         ink_margins(&g, 2 * cell_w(), &left, &right, &top, &bottom);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
 
         char label[96];
         snprintf(label, sizeof(label), "U+%04X is centred across its two columns",
@@ -651,8 +647,8 @@ static void test_ink_centering(void)
 
     static const uint32_t text[] = { 'M', 'H', '0' };
     for (size_t i = 0; i < sizeof(text) / sizeof(text[0]); i++) {
-        struct glyph g = {0};
-        font_instance_render_glyph(cur(), text[i], 0, &g);
+        wui_tk_glyph g = {0};
+        wui_tk_font_instance_render_glyph(cur(), text[i], 0, &g);
         int left, right, top, bottom;
         ink_margins(&g, cell_w(), &left, &right, &top, &bottom);
 
@@ -663,7 +659,7 @@ static void test_ink_centering(void)
         snprintf(label, sizeof(label), "'%c' is centred vertically in its cell",
                  (char)text[i]);
         check(label, top - bottom <= 1 && bottom - top <= 1);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
 }
 
@@ -691,12 +687,12 @@ static void test_outline_aspect_ratio(void)
     ink_boxes(0x25CF, &cw, &ch, &cww, &cwh);
     check("U+25CF black circle stays round in one column",
         abs(cw - ch) <= 1 && same_aspect(cw, ch, cww, cwh));
-    struct glyph circle = {0};
-    font_instance_render_glyph(cur(), 0x25CF, 0, &circle);
+    wui_tk_glyph circle = {0};
+    wui_tk_font_instance_render_glyph(cur(), 0x25CF, 0, &circle);
     int cl, cr, ct, cb;
     ink_margins(&circle, cell_w(), &cl, &cr, &ct, &cb);
     check("U+25CF black circle keeps its horizontal overhang", cl < 0 || cr < 0);
-    glyph_release(&circle);
+    wui_tk_glyph_release(&circle);
 
     int nw, nh, ww, wh;
     ink_boxes('M', &nw, &nh, &ww, &wh);
@@ -723,17 +719,17 @@ static int utf8_of(uint32_t cp, char out[5])
 
 static uint64_t render_after(uint32_t target, uint32_t lo, uint32_t hi)
 {
-    font_backend_shutdown();
+    wui_tk_font_backend_shutdown();
     init_fonts();
-    struct glyph g = {0};
+    wui_tk_glyph g = {0};
     for (uint32_t cp = lo; cp <= hi; cp++)
-        font_instance_render_glyph(cur(), cp, 0, &g);
-    font_instance_render_glyph(cur(), target, 0, &g);
+        wui_tk_font_instance_render_glyph(cur(), cp, 0, &g);
+    wui_tk_font_instance_render_glyph(cur(), target, 0, &g);
 
     uint64_t h = UINT64_C(1469598103934665603);
     for (int y = 0; y < cell_h(); y++)
         h = row_hash(h, &g, y);
-    glyph_release(&g);
+    wui_tk_glyph_release(&g);
     return h;
 }
 
@@ -747,20 +743,20 @@ static void test_fallback_order_independence(void)
     check("U+1F0A1 renders the same however it was reached",
           alone == after_dominoes && alone == after_xiangqi);
 
-    font_backend_shutdown();
+    wui_tk_font_backend_shutdown();
     init_fonts();
 }
 
-static struct glyph drawn(uint32_t cp)
+static wui_tk_glyph drawn(uint32_t cp)
 {
-    struct glyph g = {0};
+    wui_tk_glyph g = {0};
     g.width = cell_w();
     check("aligned-symbol drawing supports the tested code point",
-          draw_cell_aligned_symbol(cp, &g));
+          wui_tk_draw_cell_aligned_symbol(cp, &g));
     return g;
 }
 
-static void count_shaped_cells(void *ctx, const struct glyph_span *span)
+static void count_shaped_cells(void *ctx, const wui_tk_glyph_span *span)
 {
     *(int *)ctx += span->count;
 }
@@ -768,7 +764,7 @@ static void count_shaped_cells(void *ctx, const struct glyph_span *span)
 static int shaped_cells(const uint32_t *cps, int n, uint16_t style)
 {
     int shaped = 0;
-    glyph_cache_shape_segment(cur(), cps, n, style, count_shaped_cells, &shaped);
+    wui_tk_glyph_cache_shape_segment(cur(), cps, n, style, count_shaped_cells, &shaped);
     return shaped;
 }
 
@@ -811,40 +807,40 @@ static void test_run_with_space_shapes(void)
 }
 
 struct bump_in_emit {
-    struct font_instance *fi;
+    wui_tk_font_instance *fi;
     int cells;
     bool intact;
 };
 
-static size_t span_alpha_bytes(const struct glyph_span *span)
+static size_t span_alpha_bytes(const wui_tk_glyph_span *span)
 {
     size_t n = 0;
     for (int i = 0; i < span->count; i++)
         if (span->cells[i].alpha)
-            n += (size_t)glyph_rows(&span->cells[i]) * span->cells[i].width;
+            n += (size_t)wui_tk_glyph_rows(&span->cells[i]) * span->cells[i].width;
     return n;
 }
 
-static void copy_span_alpha(const struct glyph_span *span, uint8_t *out)
+static void copy_span_alpha(const wui_tk_glyph_span *span, uint8_t *out)
 {
     for (int i = 0; i < span->count; i++) {
-        const struct glyph *g = &span->cells[i];
+        const wui_tk_glyph *g = &span->cells[i];
         if (!g->alpha)
             continue;
-        for (int y = 0; y < glyph_rows(g); y++, out += g->width)
+        for (int y = 0; y < wui_tk_glyph_rows(g); y++, out += g->width)
             memcpy(out, g->alpha[y], g->width);
     }
 }
 
-static void bump_and_fetch(void *ctx, const struct glyph_span *span)
+static void bump_and_fetch(void *ctx, const wui_tk_glyph_span *span)
 {
     struct bump_in_emit *b = ctx;
     size_t n = span_alpha_bytes(span);
     uint8_t *before = malloc(n + 1), *after = malloc(n + 1);
     assert(before && after);
     copy_span_alpha(span, before);
-    font_bump_generation();
-    (void)glyph_cache_fetch(b->fi, 0x9F98 + (uint32_t)b->cells, 0);
+    wui_tk_font_bump_generation();
+    (void)wui_tk_glyph_cache_fetch(b->fi, 0x9F98 + (uint32_t)b->cells, 0);
     b->intact &= span_alpha_bytes(span) == n;
     if (b->intact) {
         copy_span_alpha(span, after);
@@ -861,11 +857,11 @@ static void test_font_change_in_emit(void)
     int n = (int)(sizeof(cps) / sizeof(cps[0]));
     int warm = shaped_cells(cps, n, 0);
     struct bump_in_emit b = { .fi = cur(), .intact = true };
-    glyph_cache_shape_segment(cur(), cps, n, 0, bump_and_fetch, &b);
+    wui_tk_glyph_cache_shape_segment(cur(), cps, n, 0, bump_and_fetch, &b);
     check("a segment with ligatures emits spans", warm > 0);
     check("a font change in emit keeps the span pixels", b.intact);
     check("a font change in emit lets the segment finish", b.cells == warm);
-    glyph_cache_rebuild(cur());
+    wui_tk_glyph_cache_rebuild(cur());
 }
 
 #define STRESS_THREADS 4
@@ -877,11 +873,11 @@ static void stress_end_frame(int id)
 {
     pthread_barrier_wait(&stress_frame);
     if (id == 0)
-        glyph_cache_flush_frame();
+        wui_tk_glyph_cache_flush_frame();
     pthread_barrier_wait(&stress_frame);
 }
 
-static uint64_t stress_touch(const struct glyph *cells, const uint32_t *tiles,
+static uint64_t stress_touch(const wui_tk_glyph *cells, const uint32_t *tiles,
                              int n)
 {
     uint64_t acc = 0;
@@ -896,21 +892,21 @@ static uint64_t stress_touch(const struct glyph *cells, const uint32_t *tiles,
 }
 
 struct stress_job {
-    struct font_instance *fi;
+    wui_tk_font_instance *fi;
     int id, iter;
     uint64_t acc;
 };
 
-static void stress_hold_span(void *ctx, const struct glyph_span *span)
+static void stress_hold_span(void *ctx, const wui_tk_glyph_span *span)
 {
     struct stress_job *job = ctx;
     for (int k = 0; k < 64; k++) {
         for (int i = 0; i < 6; i++) {
             int mix = job->iter * 13 + k * 29 + job->id * 5 + i * 3;
-            const struct glyph *g = glyph_cache_fetch(job->fi,
+            const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(job->fi,
                 0x4e00u + (uint32_t)(mix % 0x200), 0);
-            const uint32_t *tile = glyph_cache_fetch_tile(job->fi,
-                0x400u + (uint32_t)(mix % 0x60), (k & 1) ? FONT_STYLE_BOLD : 0);
+            const uint32_t *tile = wui_tk_glyph_cache_fetch_tile(job->fi,
+                0x400u + (uint32_t)(mix % 0x60), (k & 1) ? WUI_TK_FONT_STYLE_BOLD : 0);
             job->acc += (g ? g->width : 0u) + (tile ? tile[0] : 0u);
         }
     }
@@ -919,12 +915,12 @@ static void stress_hold_span(void *ctx, const struct glyph_span *span)
 
 static void *stress_worker(void *arg)
 {
-    struct stress_job job = { .fi = font_instance_default(), .id = (int)(uintptr_t)arg };
+    struct stress_job job = { .fi = wui_tk_font_instance_default(), .id = (int)(uintptr_t)arg };
     for (; job.iter < STRESS_ITERS; job.iter++) {
         int iter = job.iter, id = job.id;
-        glyph_cache_flush_deferred();
+        wui_tk_glyph_cache_flush_deferred();
 
-        uint32_t cps[FONT_RUN_MAX];
+        uint32_t cps[WUI_TK_FONT_RUN_MAX];
         int n = 6 + (iter + id * 7) % 8;
         for (int i = 0; i < n; i++) {
             uint32_t base = 0x400u + (uint32_t)((iter * 31 + id * 17 + i * 13) % 0x60);
@@ -933,11 +929,11 @@ static void *stress_worker(void *arg)
         int arrow = (iter + id) % (n - 1);
         cps[arrow] = '-';
         cps[arrow + 1] = '>';
-        glyph_cache_shape_segment(job.fi, cps, n, 0, stress_hold_span, &job);
+        wui_tk_glyph_cache_shape_segment(job.fi, cps, n, 0, stress_hold_span, &job);
         stress_end_frame(id);
     }
-    glyph_cache_thread_detach();
-    font_thread_detach();
+    wui_tk_glyph_cache_thread_detach();
+    wui_tk_font_thread_detach();
     return (void *)(uintptr_t)(job.acc & 1u);
 }
 
@@ -945,22 +941,22 @@ static void run_cache_survives_concurrent_eviction(void)
 {
     check("fonts load for the run cache stress", init_fonts());
     assert(pthread_barrier_init(&stress_frame, NULL, STRESS_THREADS) == 0);
-    glyph_cache_set_parallel(true);
+    wui_tk_glyph_cache_set_parallel(true);
     pthread_t th[STRESS_THREADS];
     for (uintptr_t i = 0; i < STRESS_THREADS; i++)
         assert(pthread_create(&th[i], NULL, stress_worker, (void *)i) == 0);
     for (int i = 0; i < STRESS_THREADS; i++)
         assert(pthread_join(th[i], NULL) == 0);
     pthread_barrier_destroy(&stress_frame);
-    glyph_cache_set_parallel(false);
-    glyph_cache_flush_frame();
-    glyph_cache_thread_detach();
+    wui_tk_glyph_cache_set_parallel(false);
+    wui_tk_glyph_cache_flush_frame();
+    wui_tk_glyph_cache_thread_detach();
     check("the run cache survives concurrent eviction",
-          font_instance_default() != NULL);
+          wui_tk_font_instance_default() != NULL);
 }
 
 struct unattached_shape_job {
-    struct font_instance *fi;
+    wui_tk_font_instance *fi;
     int arrow;
     int arabic;
 };
@@ -970,21 +966,21 @@ static void *unattached_shape_worker(void *arg)
     struct unattached_shape_job *job = arg;
     const uint32_t arrow[] = { '-', '>' };
     const uint32_t arabic[] = { 0x0633, 0x0644, 0x0627, 0x0645 };
-    glyph_cache_shape_segment(job->fi, arrow, 2, 0, count_shaped_cells, &job->arrow);
-    glyph_cache_shape_segment(job->fi, arabic, 4, 0, count_shaped_cells, &job->arabic);
-    glyph_cache_thread_detach();
-    font_thread_detach();
+    wui_tk_glyph_cache_shape_segment(job->fi, arrow, 2, 0, count_shaped_cells, &job->arrow);
+    wui_tk_glyph_cache_shape_segment(job->fi, arabic, 4, 0, count_shaped_cells, &job->arabic);
+    wui_tk_glyph_cache_thread_detach();
+    wui_tk_font_thread_detach();
     return NULL;
 }
 
 static void test_unattached_worker_shape(void)
 {
-    struct font_instance *fi = font_instance_default();
+    wui_tk_font_instance *fi = wui_tk_font_instance_default();
     const uint32_t arrow[] = { '-', '>' };
     const uint32_t arabic[] = { 0x0633, 0x0644, 0x0627, 0x0645 };
     int main_arrow = 0, main_arabic = 0;
-    glyph_cache_shape_segment(fi, arrow, 2, 0, count_shaped_cells, &main_arrow);
-    glyph_cache_shape_segment(fi, arabic, 4, 0, count_shaped_cells, &main_arabic);
+    wui_tk_glyph_cache_shape_segment(fi, arrow, 2, 0, count_shaped_cells, &main_arrow);
+    wui_tk_glyph_cache_shape_segment(fi, arabic, 4, 0, count_shaped_cells, &main_arabic);
 
     struct unattached_shape_job job = { .fi = fi };
     pthread_t th;
@@ -995,20 +991,20 @@ static void test_unattached_worker_shape(void)
           job.arrow == main_arrow && job.arabic == main_arabic);
 }
 
-static bool solid(const struct glyph *g, int y, int x)
+static bool solid(const wui_tk_glyph *g, int y, int x)
 {
     return g->alpha[y][x] == 255;
 }
 
-static void release_glyphs(struct glyph *g, int n)
+static void release_glyphs(wui_tk_glyph *g, int n)
 {
     for (int i = 0; i < n; i++)
-        glyph_release(&g[i]);
+        wui_tk_glyph_release(&g[i]);
 }
 
 static bool partitions_cell(const uint32_t *cps, int n)
 {
-    struct glyph g[8] = {0};
+    wui_tk_glyph g[8] = {0};
     for (int i = 0; i < n; i++)
         g[i] = drawn(cps[i]);
 
@@ -1030,7 +1026,7 @@ static bool partitions_cell(const uint32_t *cps, int n)
 static void test_cell_tiling(void)
 {
 
-    struct glyph full = drawn(0x2588);
+    wui_tk_glyph full = drawn(0x2588);
     bool every_pixel = true;
     for (int y = 0; y < cell_h(); y++)
         for (int x = 0; x < cell_w(); x++)
@@ -1059,19 +1055,19 @@ static void test_cell_tiling(void)
         check(label, partitions_cell(sets[i].cps, sets[i].n));
     }
 
-    glyph_release(&full);
+    wui_tk_glyph_release(&full);
 
-    struct glyph lower = drawn(0x2581), upper = drawn(0x2594);
+    wui_tk_glyph lower = drawn(0x2581), upper = drawn(0x2594);
     bool meet = true;
     for (int x = 0; x < cell_w(); x++)
         if (!solid(&lower, cell_h() - 1, x) || !solid(&upper, 0, x))
             meet = false;
     check("bars stacked in neighbouring rows meet at the boundary", meet);
 
-    glyph_release(&lower);
-    glyph_release(&upper);
+    wui_tk_glyph_release(&lower);
+    wui_tk_glyph_release(&upper);
 
-    struct glyph line = drawn(0x2500), cross = drawn(0x253C), bar = drawn(0x2502);
+    wui_tk_glyph line = drawn(0x2500), cross = drawn(0x253C), bar = drawn(0x2502);
     bool aligned = true;
     for (int y = 0; y < cell_h(); y++)
         if (solid(&line, y, 0) != solid(&cross, y, 0) ||
@@ -1088,16 +1084,16 @@ static void test_cell_tiling(void)
         if (solid(&line, y, 0) && solid(&line, y, cell_w() - 1))
             spans = true;
     check("a light horizontal line reaches both edges of its cell", spans);
-    glyph_release(&line);
-    glyph_release(&cross);
-    glyph_release(&bar);
+    wui_tk_glyph_release(&line);
+    wui_tk_glyph_release(&cross);
+    wui_tk_glyph_release(&bar);
 
 }
 
 static void test_tile_colors(void)
 {
-    struct font_instance *fi = font_instance_default();
-    const struct font_metrics *m = font_instance_metrics(fi);
+    wui_tk_font_instance *fi = wui_tk_font_instance_default();
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
     size_t bytes = (size_t)m->cell_w * (size_t)m->cell_h * sizeof(uint32_t);
     const uint32_t a_fg = 0xFFFFFFFFu, a_bg = 0xFF1E1E2Eu;
     const uint32_t b_fg = 0xFF203040u, b_bg = 0xFFE8D8C8u;
@@ -1109,23 +1105,23 @@ static void test_tile_colors(void)
         return;
     }
     for (size_t i = 0; i < sizeof(cps) / sizeof(cps[0]); i++) {
-        glyph_cache_begin_frame(fi, a_fg, a_bg);
-        const uint32_t *tile = glyph_cache_fetch_tile(fi, cps[i], 0);
+        wui_tk_glyph_cache_begin_frame(fi, a_fg, a_bg);
+        const uint32_t *tile = wui_tk_glyph_cache_fetch_tile(fi, cps[i], 0);
         if (!tile) {
             check("an ASCII letter has a default-color tile", cps[i] != 'A');
             continue;
         }
         memcpy(at_a, tile, bytes);
 
-        glyph_cache_begin_frame(fi, b_fg, b_bg);
-        tile = glyph_cache_fetch_tile(fi, cps[i], 0);
+        wui_tk_glyph_cache_begin_frame(fi, b_fg, b_bg);
+        tile = wui_tk_glyph_cache_fetch_tile(fi, cps[i], 0);
         check("a tile stays available after a color change", tile != NULL);
         if (!tile)
             continue;
         memcpy(at_b, tile, bytes);
 
-        glyph_cache_rebuild(fi);
-        tile = glyph_cache_fetch_tile(fi, cps[i], 0);
+        wui_tk_glyph_cache_rebuild(fi);
+        tile = wui_tk_glyph_cache_fetch_tile(fi, cps[i], 0);
         check("a rebuilt cache has the tile", tile != NULL);
         if (!tile)
             continue;
@@ -1137,18 +1133,18 @@ static void test_tile_colors(void)
         snprintf(what, sizeof(what), "U+%04X differs between color pairs", cps[i]);
         check(what, memcmp(at_a, fresh, bytes) != 0);
     }
-    glyph_cache_begin_frame(fi, a_fg, a_bg);
+    wui_tk_glyph_cache_begin_frame(fi, a_fg, a_bg);
     free(at_a); free(at_b); free(fresh);
 }
 
 static void set_scale(uint32_t scale_120)
 {
-    struct font_instance *fi =
-        acquire_at(font_instance_size_pt(font_instance_default()), scale_120);
-    font_instance_unref(scaled);
+    wui_tk_font_instance *fi =
+        acquire_at(wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), scale_120);
+    wui_tk_font_instance_unref(scaled);
     scaled = fi;
-    font_bind_thread(fi);
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_bind_thread(fi);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 }
 
 static void test_scaled_cells(void)
@@ -1180,17 +1176,17 @@ static void test_scaled_cells(void)
     set_scale(ceiling * 3);
     check("a scale past the old 200% ceiling keeps growing the cell",
           cell_w() > ceiling_w && cell_h() > ceiling_h);
-    struct glyph big = {0};
+    wui_tk_glyph big = {0};
     check("a wide glyph past 64 pixels renders with ink",
           cell_w() * 2 > 64 &&
-          font_instance_render_glyph(cur(), 0x4E2D, FONT_STYLE_WIDE, &big) &&
-          big.mask_words > 1 && glyph_row_inked(&big, cell_h() / 2));
+          wui_tk_font_instance_render_glyph(cur(), 0x4E2D, WUI_TK_FONT_STYLE_WIDE, &big) &&
+          big.mask_words > 1 && wui_tk_glyph_row_inked(&big, cell_h() / 2));
     bool right_half = false;
     for (int y = 0; y < cell_h(); y++)
         for (int x = 64; x < big.width; x++)
-            right_half |= glyph_inked(&big, y, x);
+            right_half |= wui_tk_glyph_inked(&big, y, x);
     check("ink past column 64 is marked", right_half);
-    glyph_release(&big);
+    wui_tk_glyph_release(&big);
 
     set_scale(120);
     check("returning to an unscaled cell restores it",
@@ -1199,170 +1195,170 @@ static void test_scaled_cells(void)
 
 static void test_font_sizes(void)
 {
-    struct font_instance *base = font_instance_default();
-    const struct font_metrics *bm = font_instance_metrics(base);
+    wui_tk_font_instance *base = wui_tk_font_instance_default();
+    const wui_tk_cell_metrics *bm = wui_tk_font_instance_metrics(base);
     check("font starts at the configured default size",
-          font_instance_size_pt(base) == FONT_DEFAULT_SIZE_PT);
-    struct font_instance *bigger = acquire_at(font_instance_size_pt(base) + 4, 120);
+          wui_tk_font_instance_size_pt(base) == WUI_TK_FONT_DEFAULT_SIZE_PT);
+    wui_tk_font_instance *bigger = acquire_at(wui_tk_font_instance_size_pt(base) + 4, 120);
     check("a larger size is another instance", bigger && bigger != base);
-    const struct font_metrics *gm = font_instance_metrics(bigger);
+    const wui_tk_cell_metrics *gm = wui_tk_font_instance_metrics(bigger);
     check("a larger font does not shrink its cell",
           gm->cell_w >= bm->cell_w && gm->cell_h > bm->cell_h);
     check("the same size and scale give the same instance",
-          acquire_at(font_instance_size_pt(base) + 4, 120) == bigger);
-    font_instance_unref(bigger);
+          acquire_at(wui_tk_font_instance_size_pt(base) + 4, 120) == bigger);
+    wui_tk_font_instance_unref(bigger);
 
-    const struct glyph *small_a = glyph_cache_fetch(base, 'A', 0);
-    const struct glyph *big_a = glyph_cache_fetch(bigger, 'A', 0);
+    const wui_tk_glyph *small_a = wui_tk_glyph_cache_fetch(base, 'A', 0);
+    const wui_tk_glyph *big_a = wui_tk_glyph_cache_fetch(bigger, 'A', 0);
     check("each size caches its own glyphs", small_a && big_a && small_a != big_a &&
           big_a->width == gm->cell_w && small_a->width == bm->cell_w);
-    font_instance_unref(bigger);
+    wui_tk_font_instance_unref(bigger);
 
-    struct font_instance *huge = acquire_at(FONT_MAX_SIZE_PT + 100, 120);
+    wui_tk_font_instance *huge = acquire_at(WUI_TK_FONT_MAX_SIZE_PT + 100, 120);
     check("font size is clamped to the supported maximum",
-          huge && font_instance_size_pt(huge) == FONT_MAX_SIZE_PT);
-    font_instance_unref(huge);
-    font_bind_thread(base);
+          huge && wui_tk_font_instance_size_pt(huge) == WUI_TK_FONT_MAX_SIZE_PT);
+    wui_tk_font_instance_unref(huge);
+    wui_tk_font_bind_thread(base);
 }
 
 static void test_glyph_placement(void)
 {
-    struct glyph g = {0};
-    struct font_instance *fi = cur();
-    const struct font_metrics *m = font_instance_metrics(fi);
+    wui_tk_glyph g = {0};
+    wui_tk_font_instance *fi = cur();
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
 
-    check("a cell glyph renders", font_instance_render_glyph(fi, 'A', 0, &g));
+    check("a cell glyph renders", wui_tk_font_instance_render_glyph(fi, 'A', 0, &g));
     check("a cell glyph reports the advance of its column", g.advance == m->cell_w);
     int first = -1;
     for (int y = 0; y < g.height && first < 0; y++)
-        if (glyph_row_inked(&g, y))
+        if (wui_tk_glyph_row_inked(&g, y))
             first = y;
     check("a cell glyph records the row of its ink", first >= 0 && g.y_offset == first);
-    glyph_release(&g);
+    wui_tk_glyph_release(&g);
 
     check("a subpixel render succeeds",
-          font_instance_render_glyph_at(fi, 'l', 0, 2, &g) &&
+          wui_tk_font_instance_render_glyph_at(fi, 'l', 0, 2, &g) &&
           g.advance == m->cell_w);
-    glyph_release(&g);
+    wui_tk_glyph_release(&g);
 
-    const struct glyph *cell = glyph_cache_fetch(fi, 'l', 0);
-    const struct glyph *shifted = glyph_cache_fetch_at(fi, 'l', 0, 2);
+    const wui_tk_glyph *cell = wui_tk_glyph_cache_fetch(fi, 'l', 0);
+    const wui_tk_glyph *shifted = wui_tk_glyph_cache_fetch_at(fi, 'l', 0, 2);
     check("the glyph cache keys a subpixel phase apart from the cell",
           cell && shifted && cell != shifted);
-    font_bind_thread(fi);
+    wui_tk_font_bind_thread(fi);
 }
 
 static void test_font_descriptor(void)
 {
-    struct font_instance *base = font_instance_default();
-    struct glyph g = {0};
+    wui_tk_font_instance *base = wui_tk_font_instance_default();
+    wui_tk_glyph g = {0};
 
     check("an empty descriptor gives the default instance",
-          font_instance_acquire(&(struct font_desc){0}) == base);
-    check("the default instance is monospace", font_instance_monospace(base));
+          wui_tk_font_instance_acquire(&(wui_tk_font_instance_desc){0}) == base);
+    check("the default instance is monospace", wui_tk_font_instance_monospace(base));
 
-    const struct font_desc plain = {
-        .size = { .pt = font_instance_size_pt(base), .scale_120 = 120 },
+    const wui_tk_font_instance_desc plain = {
+        .size = { .pt = wui_tk_font_instance_size_pt(base), .scale_120 = 120 },
     };
-    struct font_instance *plain_fi = font_instance_acquire(&plain);
+    wui_tk_font_instance *plain_fi = wui_tk_font_instance_acquire(&plain);
     check("a plain descriptor reuses the default instance", plain_fi == base);
     check("the default weight is regular",
-          font_instance_weight(base) == FONT_WEIGHT_REGULAR);
+          wui_tk_font_instance_weight(base) == WUI_TK_FONT_WEIGHT_REGULAR);
 
-    const struct font_desc heavy = {
-        .size = { .pt = font_instance_size_pt(base), .scale_120 = 120 },
+    const wui_tk_font_instance_desc heavy = {
+        .size = { .pt = wui_tk_font_instance_size_pt(base), .scale_120 = 120 },
         .weight = 700,
     };
-    struct font_instance *bold_fi = font_instance_acquire(&heavy);
+    wui_tk_font_instance *bold_fi = wui_tk_font_instance_acquire(&heavy);
     check("a bold weight makes another instance",
-          bold_fi && bold_fi != base && font_instance_weight(bold_fi) == 700);
+          bold_fi && bold_fi != base && wui_tk_font_instance_weight(bold_fi) == 700);
     check("a bold descriptor interns by its weight",
-          font_instance_acquire(&heavy) == bold_fi);
+          wui_tk_font_instance_acquire(&heavy) == bold_fi);
 
     uint64_t plain_ink = 0, bold_ink = 0;
-    if (bold_fi && font_instance_render_glyph(base, 'e', 0, &g)) {
+    if (bold_fi && wui_tk_font_instance_render_glyph(base, 'e', 0, &g)) {
         plain_ink = glyph_ink_hash(&g);
-        if (font_instance_render_glyph(bold_fi, 'e', 0, &g))
+        if (wui_tk_font_instance_render_glyph(bold_fi, 'e', 0, &g))
             bold_ink = glyph_ink_hash(&g);
     }
     check("a bold descriptor draws bold ink without a bold style bit",
           plain_ink && bold_ink && plain_ink != bold_ink);
 
-    const struct font_desc slanted = {
-        .size = { .pt = font_instance_size_pt(base), .scale_120 = 120 },
-        .slant = FONT_SLANT_ITALIC,
+    const wui_tk_font_instance_desc slanted = {
+        .size = { .pt = wui_tk_font_instance_size_pt(base), .scale_120 = 120 },
+        .slant = WUI_TK_FONT_SLANT_ITALIC,
     };
-    struct font_instance *italic_fi = font_instance_acquire(&slanted);
+    wui_tk_font_instance *italic_fi = wui_tk_font_instance_acquire(&slanted);
     uint64_t italic_ink = 0;
-    if (italic_fi && font_instance_render_glyph(italic_fi, 'e', 0, &g))
+    if (italic_fi && wui_tk_font_instance_render_glyph(italic_fi, 'e', 0, &g))
         italic_ink = glyph_ink_hash(&g);
     check("an italic descriptor draws slanted ink",
           italic_ink && italic_ink != plain_ink && italic_ink != bold_ink);
-    glyph_release(&g);
-    font_instance_unref(bold_fi);
-    font_instance_unref(italic_fi);
-    font_bind_thread(base);
+    wui_tk_glyph_release(&g);
+    wui_tk_font_instance_unref(bold_fi);
+    wui_tk_font_instance_unref(italic_fi);
+    wui_tk_font_bind_thread(base);
 }
 
 static void test_render_binds_own_instance(void)
 {
-    struct font_instance *small = acquire_at(8, 120);
-    struct font_instance *large = acquire_at(20, 120);
+    wui_tk_font_instance *small = acquire_at(8, 120);
+    wui_tk_font_instance *large = acquire_at(20, 120);
     assert(small && large);
-    struct font_instance *pairs[2][2] = { { small, large }, { large, small } };
-    struct glyph g = {0};
+    wui_tk_font_instance *pairs[2][2] = { { small, large }, { large, small } };
+    wui_tk_glyph g = {0};
     for (int i = 0; i < 2; i++) {
-        struct font_instance *before = pairs[i][0], *fi = pairs[i][1];
-        const struct font_metrics *m = font_instance_metrics(fi);
+        wui_tk_font_instance *before = pairs[i][0], *fi = pairs[i][1];
+        const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
         char what[96];
 
-        font_bind_thread(before);
-        bool ok = font_instance_render_glyph(fi, 0x2588, 0, &g);
+        wui_tk_font_bind_thread(before);
+        bool ok = wui_tk_font_instance_render_glyph(fi, 0x2588, 0, &g);
         bool filled = ok;
         for (int y = 0; filled && y < g.height; y++)
-            filled = glyph_row_inked(&g, y);
+            filled = wui_tk_glyph_row_inked(&g, y);
         snprintf(what, sizeof(what), "a full block at %dpt fills its own cell",
-                 font_instance_size_pt(fi));
+                 wui_tk_font_instance_size_pt(fi));
         check(what, ok && g.width == m->cell_w && g.height == m->cell_h && filled);
 
-        font_bind_thread(before);
-        ok = font_instance_render_glyph(fi, 'M', 0, &g);
+        wui_tk_font_bind_thread(before);
+        ok = wui_tk_font_instance_render_glyph(fi, 'M', 0, &g);
         snprintf(what, sizeof(what), "a letter at %dpt has the rows of its own cell",
-                 font_instance_size_pt(fi));
+                 wui_tk_font_instance_size_pt(fi));
         check(what, ok && g.height == m->cell_h);
     }
-    glyph_release(&g);
-    font_instance_unref(small);
-    font_instance_unref(large);
-    font_bind_thread(cur());
+    wui_tk_glyph_release(&g);
+    wui_tk_font_instance_unref(small);
+    wui_tk_font_instance_unref(large);
+    wui_tk_font_bind_thread(cur());
 }
 
 static void test_hinting(void)
 {
-    enum font_hint_style h;
-    enum font_aa_mode aa;
+    wui_tk_font_hint_style h;
+    wui_tk_font_aa_mode aa;
     check("\"auto\" is a valid hinting mode",
-          font_parse_hint_style("auto", &h) && h == FONT_HINT_AUTO);
+          wui_tk_font_parse_hint_style("auto", &h) && h == WUI_TK_FONT_HINT_AUTO);
     check("hinting mode parsing is case-insensitive",
-          font_parse_hint_style("AUTO", &h) && h == FONT_HINT_AUTO);
+          wui_tk_font_parse_hint_style("AUTO", &h) && h == WUI_TK_FONT_HINT_AUTO);
     check("\"system\" selects auto hinting",
-          font_parse_hint_style("system", &h) && h == FONT_HINT_AUTO);
+          wui_tk_font_parse_hint_style("system", &h) && h == WUI_TK_FONT_HINT_AUTO);
     check("\"auto\" is a valid antialias mode",
-          font_parse_aa_mode("auto", &aa) && aa == FONT_AA_AUTO);
+          wui_tk_font_parse_aa_mode("auto", &aa) && aa == WUI_TK_FONT_AA_AUTO);
     check("an unknown hinting mode is rejected",
-          !font_parse_hint_style("bogus", &h));
+          !wui_tk_font_parse_hint_style("bogus", &h));
     check("a missing hinting mode is rejected",
-          !font_parse_hint_style(NULL, &h));
+          !wui_tk_font_parse_hint_style(NULL, &h));
     check("an antialias name is not a hinting style",
-          !font_parse_hint_style("grayscale", &h));
+          !wui_tk_font_parse_hint_style("grayscale", &h));
     check("a hinting style is not an antialias name",
-          !font_parse_aa_mode("full", &aa));
+          !wui_tk_font_parse_aa_mode("full", &aa));
 
-    struct glyph hinted = {0}, mono = {0};
-    font_set_hint_style(FONT_HINT_SLIGHT);
-    bool ok = font_instance_render_glyph(cur(), 'A', 0, &hinted);
-    font_set_aa_mode(FONT_AA_MONO);
-    ok &= font_instance_render_glyph(cur(), 'A', 0, &mono);
+    wui_tk_glyph hinted = {0}, mono = {0};
+    wui_tk_font_global_set_hint_style(WUI_TK_FONT_HINT_SLIGHT);
+    bool ok = wui_tk_font_instance_render_glyph(cur(), 'A', 0, &hinted);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_MONO);
+    ok &= wui_tk_font_instance_render_glyph(cur(), 'A', 0, &mono);
     check("glyphs rasterize under both antialiased and monochrome modes", ok);
     check("hinting modes produce distinct rasters",
           memcmp(hinted.row_masks, mono.row_masks,
@@ -1376,61 +1372,61 @@ static void test_hinting(void)
             if (mono.alpha[y][x] != 0 && mono.alpha[y][x] != 255)
                 binary = false;
     check("monochrome mode emits only solid pixels", binary);
-    glyph_release(&hinted);
-    glyph_release(&mono);
+    wui_tk_glyph_release(&hinted);
+    wui_tk_glyph_release(&mono);
 
-    font_set_hint_style(FONT_HINT_FULL);
-    struct glyph still_mono = {0};
-    font_instance_render_glyph(cur(), 'A', 0, &still_mono);
+    wui_tk_font_global_set_hint_style(WUI_TK_FONT_HINT_FULL);
+    wui_tk_glyph still_mono = {0};
+    wui_tk_font_instance_render_glyph(cur(), 'A', 0, &still_mono);
     binary = still_mono.width > 0;
     for (int y = 0; y < cell_h() && binary; y++)
         for (int x = 0; x < still_mono.width; x++)
             if (still_mono.alpha[y][x] != 0 && still_mono.alpha[y][x] != 255)
                 binary = false;
     check("changing hinting strength keeps monochrome antialiasing", binary);
-    glyph_release(&still_mono);
+    wui_tk_glyph_release(&still_mono);
 
-    font_set_hint_style(FONT_HINT_NONE);
-    struct glyph unhinted_mono = {0};
-    font_instance_render_glyph(cur(), 'A', 0, &unhinted_mono);
+    wui_tk_font_global_set_hint_style(WUI_TK_FONT_HINT_NONE);
+    wui_tk_glyph unhinted_mono = {0};
+    wui_tk_font_instance_render_glyph(cur(), 'A', 0, &unhinted_mono);
     binary = unhinted_mono.width > 0;
     for (int y = 0; y < cell_h() && binary; y++)
         for (int x = 0; x < unhinted_mono.width; x++)
             if (unhinted_mono.alpha[y][x] != 0 && unhinted_mono.alpha[y][x] != 255)
                 binary = false;
     check("disabling hinting keeps monochrome antialiasing", binary);
-    glyph_release(&unhinted_mono);
+    wui_tk_glyph_release(&unhinted_mono);
 
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    struct glyph gray = {0};
-    font_instance_render_glyph(cur(), 'A', 0, &gray);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_glyph gray = {0};
+    wui_tk_font_instance_render_glyph(cur(), 'A', 0, &gray);
     bool smooth = false;
     for (int y = 0; y < cell_h(); y++)
         for (int x = 0; x < gray.width; x++)
             if (gray.alpha[y][x] != 0 && gray.alpha[y][x] != 255)
                 smooth = true;
     check("switching antialiasing mode keeps the hinting strength", smooth);
-    glyph_release(&gray);
+    wui_tk_glyph_release(&gray);
 
-    font_set_aa_mode(FONT_AA_RGB);
-    struct glyph subpx_g = {0};
-    font_instance_render_glyph(cur(), 'A', 0, &subpx_g);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_RGB);
+    wui_tk_glyph subpx_g = {0};
+    wui_tk_font_instance_render_glyph(cur(), 'A', 0, &subpx_g);
     check("subpixel RGB mode sets has_subpx_ink", subpx_g.has_subpx_ink && subpx_g.subpx != NULL);
     bool has_distinct_rgb = false;
     for (int y = 0; y < cell_h(); y++) {
         for (int x = 0; x < subpx_g.width; x++) {
-            const uint8_t *rgb = glyph_subpx_at(&subpx_g, y, x);
+            const uint8_t *rgb = wui_tk_glyph_subpx_at(&subpx_g, y, x);
             if (rgb[0] != rgb[1] || rgb[1] != rgb[2])
                 has_distinct_rgb = true;
         }
     }
     check("subpixel RGB mode produces distinct per-channel coverages", has_distinct_rgb);
-    glyph_release(&subpx_g);
+    wui_tk_glyph_release(&subpx_g);
 
     use_reference_rendering();
 }
 
-static uint64_t glyph_ink_hash(const struct glyph *g)
+static uint64_t glyph_ink_hash(const wui_tk_glyph *g)
 {
     uint64_t h = UINT64_C(1469598103934665603);
     h = (h ^ (unsigned)g->width) * UINT64_C(1099511628211);
@@ -1439,14 +1435,14 @@ static uint64_t glyph_ink_hash(const struct glyph *g)
     for (int y = 0; y < cell_h(); y++) {
         h = row_hash(h, g, y);
         for (int x = 0; x < g->width; x++)
-            h = (h ^ (g->has_color ? *glyph_color_at(g, y, x) : g->alpha[y][x])) *
+            h = (h ^ (g->has_color ? *wui_tk_glyph_color_at(g, y, x) : g->alpha[y][x])) *
                 UINT64_C(1099511628211);
     }
     return h;
 }
 
 struct live_font_worker {
-    struct font_instance *font;
+    wui_tk_font_instance *font;
     int ready[2], resume[2];
     uint64_t ink;
 };
@@ -1454,24 +1450,24 @@ struct live_font_worker {
 static void *render_live_font(void *arg)
 {
     struct live_font_worker *w = arg;
-    struct glyph g = {0};
-    font_thread_attach();
-    font_instance_render_glyph(w->font, 'M', 0, &g);
+    wui_tk_glyph g = {0};
+    wui_tk_font_thread_attach();
+    wui_tk_font_instance_render_glyph(w->font, 'M', 0, &g);
     char token = 1;
     assert(write(w->ready[1], &token, 1) == 1);
     assert(read(w->resume[0], &token, 1) == 1);
-    font_thread_attach();
-    if (font_instance_render_glyph(w->font, 'M', 0, &g))
+    wui_tk_font_thread_attach();
+    if (wui_tk_font_instance_render_glyph(w->font, 'M', 0, &g))
         w->ink = glyph_ink_hash(&g);
-    glyph_release(&g);
-    font_thread_detach();
+    wui_tk_glyph_release(&g);
+    wui_tk_font_thread_detach();
     return NULL;
 }
 
 static void test_live_font_family(void)
 {
     size_t count = 0;
-    char **families = font_list_families(&count);
+    char **families = wui_tk_font_list_families(&count);
     bool available = false;
     for (size_t i = 0; i < count; i++) {
         available |= strcmp(families[i], "DejaVu Sans Mono") == 0;
@@ -1483,22 +1479,22 @@ static void test_live_font_family(void)
         return;
     }
     char saved[256];
-    snprintf(saved, sizeof(saved), "%s", font_get_family());
-    struct glyph g = {0};
-    font_instance_render_glyph(cur(), 'M', 0, &g);
+    snprintf(saved, sizeof(saved), "%s", wui_tk_font_get_family());
+    wui_tk_glyph g = {0};
+    wui_tk_font_instance_render_glyph(cur(), 'M', 0, &g);
     uint64_t original = glyph_ink_hash(&g);
 
-    struct live_font_worker worker = { .font = font_instance_default() };
+    struct live_font_worker worker = { .font = wui_tk_font_instance_default() };
     assert(pipe(worker.ready) == 0 && pipe(worker.resume) == 0);
     pthread_t thread;
     assert(pthread_create(&thread, NULL, render_live_font, &worker) == 0);
     char token;
     assert(read(worker.ready[0], &token, 1) == 1);
 
-    font_set_family("DejaVu Sans Mono");
-    struct font_instance *fi = font_instance_default();
+    wui_tk_font_set_family("DejaVu Sans Mono");
+    wui_tk_font_instance *fi = wui_tk_font_instance_default();
     check("a font family change renders without font reinitialization",
-          font_instance_render_glyph(fi, 'M', 0, &g) && glyph_ink_hash(&g) != original);
+          wui_tk_font_instance_render_glyph(fi, 'M', 0, &g) && glyph_ink_hash(&g) != original);
     uint64_t changed = glyph_ink_hash(&g);
     assert(write(worker.resume[1], &token, 1) == 1);
     pthread_join(thread, NULL);
@@ -1508,11 +1504,11 @@ static void test_live_font_family(void)
         close(worker.resume[i]);
     }
 
-    font_set_family(saved);
-    fi = font_instance_default();
+    wui_tk_font_set_family(saved);
+    fi = wui_tk_font_instance_default();
     check("restoring a font family restores its glyphs",
-          font_instance_render_glyph(fi, 'M', 0, &g) && glyph_ink_hash(&g) == original);
-    glyph_release(&g);
+          wui_tk_font_instance_render_glyph(fi, 'M', 0, &g) && glyph_ink_hash(&g) == original);
+    wui_tk_glyph_release(&g);
 }
 
 static void test_fallback_reuse(void)
@@ -1521,15 +1517,15 @@ static void test_fallback_reuse(void)
         'A', 0x0633, 0x4E2D, 0x1F0A1, 0x1D11E, 0x1F642, 0x10FFFF,
     };
     static const uint16_t styles[] = {
-        0, FONT_STYLE_ITALIC, FONT_STYLE_TEXT, FONT_STYLE_EMOJI | FONT_STYLE_WIDE,
+        0, WUI_TK_FONT_STYLE_ITALIC, WUI_TK_FONT_STYLE_TEXT, WUI_TK_FONT_STYLE_EMOJI | WUI_TK_FONT_STYLE_WIDE,
     };
     uint64_t expected[sizeof(samples) / sizeof(samples[0])]
                      [sizeof(styles) / sizeof(styles[0])];
-    struct glyph g = {0};
+    wui_tk_glyph g = {0};
     set_scale(180);
     for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
         for (unsigned j = 0; j < sizeof(styles) / sizeof(styles[0]); j++) {
-            font_instance_render_glyph(cur(), samples[i], styles[j], &g);
+            wui_tk_font_instance_render_glyph(cur(), samples[i], styles[j], &g);
             expected[i][j] = glyph_ink_hash(&g);
         }
     }
@@ -1537,24 +1533,24 @@ static void test_fallback_reuse(void)
     for (unsigned i = 0; i < 4096; i++) {
         uint32_t cp = 0x800 + ((i * 7919u) % 0x108000);
         if (cp < 0xd800 || cp > 0xdfff)
-            font_instance_render_glyph(cur(), cp, 0, &g);
+            wui_tk_font_instance_render_glyph(cur(), cp, 0, &g);
     }
     for (int pass = 0; pass < 2; pass++) {
         if (pass) {
-            font_backend_shutdown();
+            wui_tk_font_backend_shutdown();
             check("fonts reinitialize after varied Unicode rendering", init_fonts());
         }
         bool same = true;
         for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
             for (unsigned j = 0; j < sizeof(styles) / sizeof(styles[0]); j++) {
-                font_instance_render_glyph(cur(), samples[i], styles[j], &g);
+                wui_tk_font_instance_render_glyph(cur(), samples[i], styles[j], &g);
                 same &= expected[i][j] == glyph_ink_hash(&g);
             }
         }
         check(pass ? "styled glyphs survive font reinitialization at scale"
                    : "styled glyphs remain identical after varied Unicode rendering", same);
     }
-    glyph_release(&g);
+    wui_tk_glyph_release(&g);
     set_scale(120);
 }
 
@@ -1572,26 +1568,26 @@ static void test_playing_cards(void)
         uint32_t cp = cards[i];
         char label[96];
         snprintf(label, sizeof(label), "U+%05X renders", cp);
-        struct glyph g = {0};
-        bool ok = font_instance_render_glyph(cur(), cp, 0, &g) && !is_unknown(&g);
+        wui_tk_glyph g = {0};
+        bool ok = wui_tk_font_instance_render_glyph(cur(), cp, 0, &g) && !is_unknown(&g);
         check(label, ok);
         if (ok) {
             bool ink = false;
             for (int y = 0; y < cell_h(); y++)
-                ink |= glyph_row_inked(&g, y);
+                ink |= wui_tk_glyph_row_inked(&g, y);
             snprintf(label, sizeof(label),
                      "U+%05X draws monochrome ink", cp);
             check(label, ink && !g.has_color);
         }
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
 
     uint64_t seen[14];
     for (uint32_t i = 0; i < 14; i++) {
-        struct glyph g = {0};
-        font_instance_render_glyph(cur(), 0x1F0B1 + i, 0, &g);
+        wui_tk_glyph g = {0};
+        wui_tk_font_instance_render_glyph(cur(), 0x1F0B1 + i, 0, &g);
         seen[i] = glyph_ink_hash(&g);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
     bool distinct = true;
     for (int i = 0; i < 14; i++)
@@ -1607,11 +1603,11 @@ static void test_playing_cards(void)
     }
 
     int cw, ch;
-    struct glyph ace = {0};
-    font_instance_render_glyph(cur(), 0x1F0B1, 0, &ace);
+    wui_tk_glyph ace = {0};
+    wui_tk_font_instance_render_glyph(cur(), 0x1F0B1, 0, &ace);
     ink_box(&ace, &cw, &ch);
     check("a card's ink is taller than wide", ch > cw);
-    glyph_release(&ace);
+    wui_tk_glyph_release(&ace);
 }
 
 static const char *find_cardless_font(void)
@@ -1675,15 +1671,15 @@ static void test_playing_cards_embedded(void)
         const char *saved_env = getenv("FONTCONFIG_FILE");
         char *saved = saved_env ? strdup(saved_env) : NULL;
         setenv("FONTCONFIG_FILE", conffile, 1);
-        font_backend_shutdown();
+        wui_tk_font_backend_shutdown();
         if (init_fonts()) {
-            struct glyph card = {0}, letter = {0};
-            font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
-            ok = font_instance_render_glyph(cur(), 0x1F0B1, 0, &card) && !is_unknown(&card);
-            text_ok = font_instance_render_glyph(cur(), 'A', 0, &letter) &&
+            wui_tk_glyph card = {0}, letter = {0};
+            wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+            ok = wui_tk_font_instance_render_glyph(cur(), 0x1F0B1, 0, &card) && !is_unknown(&card);
+            text_ok = wui_tk_font_instance_render_glyph(cur(), 'A', 0, &letter) &&
                     !is_unknown(&letter);
-            glyph_release(&card);
-            glyph_release(&letter);
+            wui_tk_glyph_release(&card);
+            wui_tk_glyph_release(&letter);
         }
         if (saved) {
             setenv("FONTCONFIG_FILE", saved, 1);
@@ -1691,9 +1687,9 @@ static void test_playing_cards_embedded(void)
         } else {
             unsetenv("FONTCONFIG_FILE");
         }
-        font_backend_shutdown();
+        wui_tk_font_backend_shutdown();
         init_fonts();
-        font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+        wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 
         check("the isolation fontconfig still renders text", text_ok);
         check("cards render without any installed card font", ok);
@@ -1802,7 +1798,7 @@ static bool family_listed(char **names, size_t count, const char *family)
 static void test_family_discovery(void)
 {
     size_t count = 0;
-    char **names = font_list_families(&count);
+    char **names = wui_tk_font_list_families(&count);
     if (!names || !count) {
         printf("SKIP  no font families are installed\n");
         return;
@@ -1962,14 +1958,14 @@ struct bold_worker_result {
 static void *render_bold_on_worker(void *arg)
 {
     struct bold_worker_result *r = arg;
-    struct glyph g = {0};
-    r->ok = font_thread_attach();
-    r->ok = r->ok && font_instance_render_glyph(font_instance_default(), 'e', FONT_STYLE_BOLD,
+    wui_tk_glyph g = {0};
+    r->ok = wui_tk_font_thread_attach();
+    r->ok = r->ok && wui_tk_font_instance_render_glyph(wui_tk_font_instance_default(), 'e', WUI_TK_FONT_STYLE_BOLD,
                                                 &g);
     if (r->ok)
         r->ink = glyph_ink_hash(&g);
-    glyph_release(&g);
-    font_thread_detach();
+    wui_tk_glyph_release(&g);
+    wui_tk_font_thread_detach();
     return NULL;
 }
 
@@ -2046,40 +2042,40 @@ static void test_deferred_face_retry(void)
         return;
     }
     setenv("FONTCONFIG_FILE", sandbox_conf, 1);
-    font_set_family(plain);
-    font_backend_shutdown();
+    wui_tk_font_set_family(plain);
+    wui_tk_font_backend_shutdown();
     bool initialized = init_fonts();
     if (initialized)
-        font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+        wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
     unlink(sandbox_links[1]);
 
-    struct glyph first = {0}, retry = {0};
+    wui_tk_glyph first = {0}, retry = {0};
     bool first_missing = initialized &&
-        font_instance_render_glyph(cur(), 0x1F600, FONT_STYLE_WIDE | FONT_STYLE_EMOJI, &first) &&
+        wui_tk_font_instance_render_glyph(cur(), 0x1F600, WUI_TK_FONT_STYLE_WIDE | WUI_TK_FONT_STYLE_EMOJI, &first) &&
         is_unknown(&first);
     bool restored = copy_file(emoji, sandbox_links[1]);
     bool retry_ok = restored &&
-        font_instance_render_glyph(cur(), 0x1F44D, FONT_STYLE_WIDE | FONT_STYLE_EMOJI, &retry) &&
+        wui_tk_font_instance_render_glyph(cur(), 0x1F44D, WUI_TK_FONT_STYLE_WIDE | WUI_TK_FONT_STYLE_EMOJI, &retry) &&
         !is_unknown(&retry) && retry.has_color;
     check("a deferred face can fail while its file is unavailable", first_missing);
     check("a deferred face retries after its file becomes available", retry_ok);
-    glyph_release(&first);
-    glyph_release(&retry);
+    wui_tk_glyph_release(&first);
+    wui_tk_glyph_release(&retry);
 
     remove_font_sandbox();
     restore_env("FONTCONFIG_FILE", saved_fc);
-    font_set_family(NULL);
-    font_backend_shutdown();
+    wui_tk_font_set_family(NULL);
+    wui_tk_font_backend_shutdown();
     init_fonts();
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 }
 
 struct segment_ink {
-    bool shaped[FONT_RUN_MAX];
-    uint64_t ink[FONT_RUN_MAX];
+    bool shaped[WUI_TK_FONT_RUN_MAX];
+    uint64_t ink[WUI_TK_FONT_RUN_MAX];
 };
 
-static void collect_span_ink(void *ctx, const struct glyph_span *span)
+static void collect_span_ink(void *ctx, const wui_tk_glyph_span *span)
 {
     struct segment_ink *s = ctx;
     for (int i = 0; i < span->count; i++) {
@@ -2091,9 +2087,9 @@ static void collect_span_ink(void *ctx, const struct glyph_span *span)
 static struct segment_ink segment_ink(const uint32_t *cps, int n, uint16_t style)
 {
     struct segment_ink s = {0};
-    glyph_cache_shape_segment(cur(), cps, n, style, collect_span_ink, &s);
+    wui_tk_glyph_cache_shape_segment(cur(), cps, n, style, collect_span_ink, &s);
     for (int i = 0; i < n; i++) {
-        const struct glyph *g = s.shaped[i] ? NULL : glyph_cache_fetch(cur(), cps[i], style);
+        const wui_tk_glyph *g = s.shaped[i] ? NULL : wui_tk_glyph_cache_fetch(cur(), cps[i], style);
         if (g)
             s.ink[i] = glyph_ink_hash(g);
     }
@@ -2113,21 +2109,21 @@ static void test_bold_face(void)
     const char *one[] = { styled[0] };
     if (make_font_sandbox(one, 1)) {
         setenv("FONTCONFIG_FILE", sandbox_conf, 1);
-        font_set_family(styled[0]);
-        font_backend_shutdown();
+        wui_tk_font_set_family(styled[0]);
+        wui_tk_font_backend_shutdown();
         if (init_fonts()) {
-            font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
-            struct glyph r = {0}, b = {0};
-            bool ok = font_instance_render_glyph(cur(), 'e', 0, &r) &&
+            wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+            wui_tk_glyph r = {0}, b = {0};
+            bool ok = wui_tk_font_instance_render_glyph(cur(), 'e', 0, &r) &&
                       !is_unknown(&r) &&
-                      font_instance_render_glyph(cur(), 'e', FONT_STYLE_BOLD, &b) &&
+                      wui_tk_font_instance_render_glyph(cur(), 'e', WUI_TK_FONT_STYLE_BOLD, &b) &&
                       !is_unknown(&b);
             plain_ink = glyph_ink_hash(&r);
             fake_ink = glyph_ink_hash(&b);
             check("bold synthesis still renders without a bold sibling",
                   ok && fake_ink != plain_ink);
-            glyph_release(&r);
-            glyph_release(&b);
+            wui_tk_glyph_release(&r);
+            wui_tk_glyph_release(&b);
         }
         remove_font_sandbox();
     }
@@ -2136,21 +2132,21 @@ static void test_bold_face(void)
     const char *two[] = { styled[0], styled[1] };
     if (make_font_sandbox(two, 2)) {
         setenv("FONTCONFIG_FILE", sandbox_conf, 1);
-        font_set_family(styled[0]);
-        font_backend_shutdown();
+        wui_tk_font_set_family(styled[0]);
+        wui_tk_font_backend_shutdown();
         if (init_fonts()) {
-            font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
-            struct glyph b = {0};
+            wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+            wui_tk_glyph b = {0};
             check("bold text renders with a real bold face",
-                  font_instance_render_glyph(cur(), 'e', FONT_STYLE_BOLD, &b) &&
+                  wui_tk_font_instance_render_glyph(cur(), 'e', WUI_TK_FONT_STYLE_BOLD, &b) &&
                   !is_unknown(&b));
             uint64_t real_ink = glyph_ink_hash(&b);
-            glyph_release(&b);
+            wui_tk_glyph_release(&b);
             check("the real bold face outranks synthesis",
                   real_ink != plain_ink && real_ink != fake_ink);
 
             const uint32_t run[] = { 'e', 'e' };
-            struct segment_ink shown = segment_ink(run, 2, FONT_STYLE_BOLD);
+            struct segment_ink shown = segment_ink(run, 2, WUI_TK_FONT_STYLE_BOLD);
             check("a bold cell run shows the real bold face",
                   shown.ink[0] == real_ink && shown.ink[1] == real_ink);
 
@@ -2164,13 +2160,13 @@ static void test_bold_face(void)
     }
 
     restore_env("FONTCONFIG_FILE", saved_fc);
-    font_set_family(NULL);
-    font_backend_shutdown();
+    wui_tk_font_set_family(NULL);
+    wui_tk_font_backend_shutdown();
     init_fonts();
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 }
 
-static uint64_t golden_ink_hash(const struct glyph *g)
+static uint64_t golden_ink_hash(const wui_tk_glyph *g)
 {
     uint64_t h = UINT64_C(14695981039346656037);
     const uint8_t *b;
@@ -2181,11 +2177,11 @@ static uint64_t golden_ink_hash(const struct glyph *g)
     b = (const uint8_t *)&color;
     for (size_t i = 0; i < sizeof(color); i++)
         h = (h ^ b[i]) * UINT64_C(0x100000001b3);
-    for (int y = 0; y < font_instance_metrics(cur())->cell_h; y++) {
+    for (int y = 0; y < wui_tk_font_instance_metrics(cur())->cell_h; y++) {
         if (!g->has_color && g->alpha && g->alpha[y])
             for (int x = 0; x < width; x++)
                 h = (h ^ g->alpha[y][x]) * UINT64_C(0x100000001b3);
-        b = (const uint8_t *)glyph_mask(g, y);
+        b = (const uint8_t *)wui_tk_glyph_mask(g, y);
         for (size_t i = 0; i < g->mask_words * sizeof(uint64_t); i++)
             h = (h ^ b[i]) * UINT64_C(0x100000001b3);
     }
@@ -2196,22 +2192,22 @@ static void test_variant_golden(void)
 {
     static const struct { uint32_t cp; uint16_t style; uint64_t hash; } golden[] = {
         { 'A', 0, UINT64_C(0xd2f4d6bb3c859393) },
-        { 'A', FONT_STYLE_BOLD, UINT64_C(0x1491aa51bda13865) },
-        { 'A', FONT_STYLE_ITALIC, UINT64_C(0x5da368bd8a138efe) },
-        { 'A', FONT_STYLE_BOLD | FONT_STYLE_ITALIC, UINT64_C(0x8dba048f3714d23f) },
+        { 'A', WUI_TK_FONT_STYLE_BOLD, UINT64_C(0x1491aa51bda13865) },
+        { 'A', WUI_TK_FONT_STYLE_ITALIC, UINT64_C(0x5da368bd8a138efe) },
+        { 'A', WUI_TK_FONT_STYLE_BOLD | WUI_TK_FONT_STYLE_ITALIC, UINT64_C(0x8dba048f3714d23f) },
         { 'g', 0, UINT64_C(0xb6acfc125d472eb2) },
-        { 'g', FONT_STYLE_BOLD, UINT64_C(0x745788716ad8c940) },
-        { 'g', FONT_STYLE_ITALIC, UINT64_C(0xacb7092e93158a78) },
-        { 'g', FONT_STYLE_BOLD | FONT_STYLE_ITALIC, UINT64_C(0x2a94c628ee375d2d) },
+        { 'g', WUI_TK_FONT_STYLE_BOLD, UINT64_C(0x745788716ad8c940) },
+        { 'g', WUI_TK_FONT_STYLE_ITALIC, UINT64_C(0xacb7092e93158a78) },
+        { 'g', WUI_TK_FONT_STYLE_BOLD | WUI_TK_FONT_STYLE_ITALIC, UINT64_C(0x2a94c628ee375d2d) },
     };
     enum { N = sizeof(golden) / sizeof(golden[0]) };
     uint64_t ink[N];
     bool rendered = true;
     for (int i = 0; i < N; i++) {
-        struct glyph g = {0};
-        rendered &= font_instance_render_glyph(cur(), golden[i].cp, golden[i].style, &g);
+        wui_tk_glyph g = {0};
+        rendered &= wui_tk_font_instance_render_glyph(cur(), golden[i].cp, golden[i].style, &g);
         ink[i] = golden_ink_hash(&g);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
     if (!rendered || ink[0] != golden[0].hash) {
         printf("SKIP  the default family differs from the reference machine\n");
@@ -2226,21 +2222,21 @@ static void test_variant_golden(void)
 static bool sandbox_variant_ink(const char *const *files, int n, uint64_t ink[4])
 {
     static const uint16_t styles[4] = {
-        0, FONT_STYLE_BOLD, FONT_STYLE_ITALIC, FONT_STYLE_BOLD | FONT_STYLE_ITALIC,
+        0, WUI_TK_FONT_STYLE_BOLD, WUI_TK_FONT_STYLE_ITALIC, WUI_TK_FONT_STYLE_BOLD | WUI_TK_FONT_STYLE_ITALIC,
     };
     if (!make_font_sandbox(files, n))
         return false;
     setenv("FONTCONFIG_FILE", sandbox_conf, 1);
-    font_set_family(files[0]);
-    font_backend_shutdown();
+    wui_tk_font_set_family(files[0]);
+    wui_tk_font_backend_shutdown();
     bool ok = init_fonts();
     if (ok)
-        font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+        wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
     for (int i = 0; ok && i < 4; i++) {
-        struct glyph g = {0};
-        ok = font_instance_render_glyph(cur(), 'e', styles[i], &g) && !is_unknown(&g);
+        wui_tk_glyph g = {0};
+        ok = wui_tk_font_instance_render_glyph(cur(), 'e', styles[i], &g) && !is_unknown(&g);
         ink[i] = glyph_ink_hash(&g);
-        glyph_release(&g);
+        wui_tk_glyph_release(&g);
     }
     remove_font_sandbox();
     return ok;
@@ -2296,10 +2292,10 @@ static void test_variant_preference(void)
           ink_no_bi[BOLD_ITALIC] != ink_italic[BOLD_ITALIC]);
 
     restore_env("FONTCONFIG_FILE", saved_fc);
-    font_set_family(NULL);
-    font_backend_shutdown();
+    wui_tk_font_set_family(NULL);
+    wui_tk_font_backend_shutdown();
     init_fonts();
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 }
 
 struct bold_only {
@@ -2342,35 +2338,38 @@ static void test_bold_only_coverage(void)
     const char *two[] = { b.paths[0], b.paths[1] };
     if (make_font_sandbox(two, 2)) {
         setenv("FONTCONFIG_FILE", sandbox_conf, 1);
-        font_set_family(b.paths[0]);
-        font_backend_shutdown();
+        wui_tk_font_set_family(b.paths[0]);
+        wui_tk_font_backend_shutdown();
         if (init_fonts()) {
-            font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
-            struct glyph g = {0};
+            wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+            wui_tk_glyph g = {0};
             check("bold text draws a code point only the bold face covers",
-                  font_instance_render_glyph(cur(), b.cp, FONT_STYLE_BOLD, &g) &&
+                  wui_tk_font_instance_render_glyph(cur(), b.cp, WUI_TK_FONT_STYLE_BOLD, &g) &&
                   !is_unknown(&g));
-            glyph_release(&g);
+            wui_tk_glyph_release(&g);
         }
         remove_font_sandbox();
     }
 
     restore_env("FONTCONFIG_FILE", saved_fc);
-    font_set_family(NULL);
-    font_backend_shutdown();
+    wui_tk_font_set_family(NULL);
+    wui_tk_font_backend_shutdown();
     init_fonts();
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 }
 
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    if (!font_system_init()) {
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    if (!wui_tk_cell_font_init()) {
         fprintf(stderr, "FAIL: font initialization\n");
         return 1;
     }
     use_reference_rendering();
-    font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
+    wui_tk_font_instance_render_glyph(cur(), 0x10FFFF, 0, &unknown);
 
     test_variant_golden();
     test_family_discovery();
@@ -2414,7 +2413,7 @@ int main(int argc, char **argv)
     test_render_binds_own_instance();
     test_hinting();
 
-    font_set_aa_mode(FONT_AA_RGB);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_RGB);
     test_raster_invariants();
     use_reference_rendering();
 
@@ -2423,9 +2422,9 @@ int main(int argc, char **argv)
     test_raster_invariants();
     test_ink_centering();
     set_scale(120);
-    font_instance_unref(scaled);
+    wui_tk_font_instance_unref(scaled);
 
-    font_system_shutdown();
+    wui_tk_cell_font_shutdown();
     printf("PASS: %d font checks\n", checks - failures);
     if (failures)
         printf("FAIL: %d font checks\n", failures);

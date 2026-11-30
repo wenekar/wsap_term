@@ -15,12 +15,10 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "ui/yasl/internal.h"
-#include "ui/yasl/gpu_surface.h"
-#include "ui/yasl/stats.h"
-#include "ui/yasl/window.h"
-#include "util/damage.h"
-#include "yasl/yasl.h"
+#include <wui_tk/damage.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <yasl/yasl.h>
 
 @interface NSView (YaslPacingTest)
 - (void)displayLinkFired:(id)link;
@@ -28,9 +26,9 @@
 
 struct probe {
     struct yasl_loop *loop;
-    struct window_host host;
-    struct window_config config;
-    struct window *w;
+    wui_tk_yasl_host host;
+    wui_tk_yasl_config config;
+    wui_tk_yasl_window *w;
     /* Frames that the composer drew. */
     int frames;
     /* What the last frame reported when it presented. */
@@ -42,19 +40,19 @@ struct probe {
     id<MTLCommandQueue> queue;
 };
 
-static void compose(struct window *w, struct window_frame *frame, void *ud)
+static void compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
 {
     struct probe *p = ud;
-    struct damage_list damage = {0};
-    damage_add_all(&damage);
+    wui_tk_damage damage = {0};
+    wui_tk_damage_add_all(&damage);
     p->presented = !p->fail_next;
     p->fail_next = false;
     p->frames++;
-    (void)window_present(w, frame, &damage, p->presented);
+    (void)wui_tk_yasl_window_present(w, frame, &damage, p->presented);
 }
 
 /* Draws a clear and presents it, so the display reports the frame. */
-static void presenting_compose(struct window *w, struct window_frame *frame, void *ud)
+static void presenting_compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
 {
     struct probe *p = ud;
     id<CAMetalDrawable> drawable = frame->target.acquire
@@ -73,13 +71,13 @@ static void presenting_compose(struct window *w, struct window_frame *frame, voi
         [cb commit];
     }
     p->frames++;
-    (void)window_present(w, frame, NULL, drawable != nil);
+    (void)wui_tk_yasl_window_present(w, frame, NULL, drawable != nil);
 }
 
 /* The display period of the window, in nanoseconds. */
 static uint64_t interval_ns(struct probe *p)
 {
-    return yasl_surface_frame_interval_ns(window_surface(p->w));
+    return yasl_surface_frame_interval_ns(wui_tk_yasl_window_surface(p->w));
 }
 
 /* Steps the loop without a display tick. */
@@ -93,7 +91,7 @@ static void steps(struct probe *p, int count)
 static void tick(struct probe *p)
 {
     struct yasl_native native = {0};
-    assert(yasl_surface_get_native(window_surface(p->w), &native) == 0);
+    assert(yasl_surface_get_native(wui_tk_yasl_window_surface(p->w), &native) == 0);
     assert(native.ns_view);
     [(NSView *)native.ns_view displayLinkFired:nil];
 }
@@ -110,26 +108,26 @@ static void open_window(struct probe *p, bool tearing, void *device)
 {
     p->loop = yasl_loop_create();
     assert(p->loop);
-    p->config = (struct window_config){
+    p->config = (wui_tk_yasl_config){
         .size = { .x = 360, .y = 220 },
         .tearing = tearing,
     };
-    window_host_init(&p->host, p->loop, &p->config, NULL);
+    wui_tk_yasl_host_init(&p->host, p->loop, &p->config, NULL);
     if (p->own_drawable)
         p->queue = [(id<MTLDevice>)device newCommandQueue];
-    p->w = window_open(&p->host, &(struct window_spec){
+    p->w = wui_tk_yasl_window_open(&p->host, &(wui_tk_yasl_open_spec){
         .title = "pacing test",
         .graphics_device = device,
         .compose = p->own_drawable ? presenting_compose : compose,
         .compose_ud = p,
         .size = { .x = 360, .y = 220 },
     });
-    assert(p->w && window_surface(p->w));
+    assert(p->w && wui_tk_yasl_window_surface(p->w));
 }
 
 static void close_window(struct probe *p)
 {
-    window_host_destroy(&p->host);
+    wui_tk_yasl_host_destroy(&p->host);
     assert(yasl_loop_destroy(p->loop) == 0);
     [p->queue release];
 }
@@ -155,7 +153,8 @@ static void test_tearing_wiring(void *device)
     for (size_t i = 0; i < sizeof tearing / sizeof tearing[0]; i++) {
         struct probe p = {0};
         open_window(&p, tearing[i], device);
-        CAMetalLayer *layer = (CAMetalLayer *)yasl_metal_get_layer(window_surface(p.w));
+        CAMetalLayer *layer = (CAMetalLayer *)yasl_metal_get_layer(
+            wui_tk_yasl_window_surface(p.w));
         assert(layer);
         assert(layer.displaySyncEnabled == (tearing[i] ? NO : YES));
         close_window(&p);
@@ -174,7 +173,7 @@ static void test_link_delivery(void *device)
     /* The display period of the window is usable for a timer. */
     uint64_t interval = interval_ns(&p);
     assert(interval >= 1000000ull && interval <= 1000000000ull);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     if (!wait_first_frame(&p)) {
         printf("window: no drawable in this session; the cadence checks are skipped\n");
         close_window(&p);
@@ -183,16 +182,16 @@ static void test_link_delivery(void *device)
     steps(&p, 4);
     int base = p.frames;
     /* One request, one tick, one frame. */
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     tick(&p);
     assert(frames_reach(&p, base + 1));
     steps(&p, 4);
     assert(p.frames == base + 1);
     /* Three requests between two ticks still make one frame. */
     base = p.frames;
-    window_redraw(p.w);
-    window_redraw(p.w);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     tick(&p);
     assert(frames_reach(&p, base + 1));
     steps(&p, 4);
@@ -212,7 +211,7 @@ static void test_dropped_frame_retry(void *device)
 {
     struct probe p = {0};
     open_window(&p, false, device);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     if (!wait_first_frame(&p)) {
         printf("window: no drawable in this session; the retry check is skipped\n");
         close_window(&p);
@@ -220,24 +219,24 @@ static void test_dropped_frame_retry(void *device)
     }
     steps(&p, 4);
     int base = p.frames;
-    uint64_t submitted = window_stats(p.w)->frames_submitted;
-    uint64_t dropped = window_stats(p.w)->frames_dropped;
-    uint64_t presented = window_stats(p.w)->frames_presented;
+    uint64_t submitted = wui_tk_yasl_window_stats(p.w)->frames_submitted;
+    uint64_t dropped = wui_tk_yasl_window_stats(p.w)->frames_dropped;
+    uint64_t presented = wui_tk_yasl_window_stats(p.w)->frames_presented;
     p.fail_next = true;
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     tick(&p);
     assert(frames_reach(&p, base + 1));
     assert(!p.presented);
-    assert(window_stats(p.w)->frames_dropped == dropped + 1);
-    assert(window_stats(p.w)->frames_submitted == submitted);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_dropped == dropped + 1);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_submitted == submitted);
     /* No drawable reached the display here, so no frame is a presentation. */
-    assert(window_stats(p.w)->frames_presented == presented);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_presented == presented);
     /* No new request from the test: the retry drives the next frame. */
     tick(&p);
     assert(frames_reach(&p, base + 2));
     assert(p.presented);
-    assert(window_stats(p.w)->frames_submitted == submitted + 1);
-    assert(window_stats(p.w)->frames_presented == presented);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_submitted == submitted + 1);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_presented == presented);
     steps(&p, 4);
     assert(p.frames == base + 2);
     close_window(&p);
@@ -248,7 +247,7 @@ static void test_unpaced_draw(void *device)
 {
     struct probe p = {0};
     open_window(&p, true, device);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     if (!wait_first_frame(&p)) {
         printf("window: no drawable in this session; the unpaced checks are skipped\n");
         close_window(&p);
@@ -256,14 +255,14 @@ static void test_unpaced_draw(void *device)
     }
     steps(&p, 4);
     int base = p.frames;
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     assert(frames_reach(&p, base + 1));
     steps(&p, 4);
     assert(p.frames == base + 1);
     /* A retry of an unpaced window still waits for the display. */
     base = p.frames;
     p.fail_next = true;
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     assert(frames_reach(&p, base + 1));
     assert(!p.presented);
     tick(&p);
@@ -277,10 +276,10 @@ static void test_unpaced_draw(void *device)
 static bool wait_presented(struct probe *p)
 {
     for (int i = 0; i < 60; i++) {
-        window_redraw(p->w);
+        wui_tk_yasl_window_redraw(p->w);
         tick(p);
         steps(p, 2);
-        if (window_stats(p->w)->frames_presented)
+        if (wui_tk_yasl_window_stats(p->w)->frames_presented)
             return true;
         [NSThread sleepForTimeInterval:0.005];
     }
@@ -293,14 +292,14 @@ static void test_presentation_report(void *device)
 {
     struct probe p = { .own_drawable = true };
     open_window(&p, false, device);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     if (!wait_first_frame(&p)) {
         printf("window: no drawable in this session; the presentation check is skipped\n");
         close_window(&p);
         return;
     }
     steps(&p, 4);
-    assert(window_stats(p.w)->frames_submitted > 0);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_submitted > 0);
     if (!wait_presented(&p)) {
         printf("session: no display reports a presentation; the presentation check is skipped\n");
         close_window(&p);
@@ -308,7 +307,8 @@ static void test_presentation_report(void *device)
     }
     /* A presentation follows a submission of the same window, and a submitted
      * frame alone is not a presentation. */
-    assert(window_stats(p.w)->frames_presented <= window_stats(p.w)->frames_submitted);
+    assert(wui_tk_yasl_window_stats(p.w)->frames_presented <=
+           wui_tk_yasl_window_stats(p.w)->frames_submitted);
     close_window(&p);
 }
 
@@ -327,7 +327,7 @@ struct drawn_frame {
     bool usable_after_pool;
 };
 
-static void dropping_compose(const struct window_gpu_frame *frame, void *ud)
+static void dropping_compose(const wui_tk_yasl_gpu_frame *frame, void *ud)
 {
     struct drawn_frame *f = ud;
     @autoreleasepool {
@@ -354,11 +354,13 @@ static void test_drawable_lifetime(void *device)
 {
     struct probe p = {0};
     open_window(&p, false, device);
-    CAMetalLayer *layer = (CAMetalLayer *)yasl_metal_get_layer(window_surface(p.w));
+    CAMetalLayer *layer = (CAMetalLayer *)yasl_metal_get_layer(
+        wui_tk_yasl_window_surface(p.w));
     assert(layer);
     struct drawn_frame f = {0};
-    if (!window_gpu_draw(layer, window_surface(p.w),
-                         (struct window_gpu_watch){0}, false, dropping_compose, &f)) {
+    if (!wui_tk_yasl_gpu_draw(layer, wui_tk_yasl_window_surface(p.w),
+                              (wui_tk_yasl_gpu_watch){0}, false,
+                              dropping_compose, &f)) {
         printf("window: no drawable in this session; the drawable check is skipped\n");
         close_window(&p);
         return;
@@ -373,7 +375,7 @@ static void test_drawable_lifetime(void *device)
     close_window(&p);
 }
 
-static void acquire_without_presenting(const struct window_gpu_frame *frame, void *ud)
+static void acquire_without_presenting(const wui_tk_yasl_gpu_frame *frame, void *ud)
 {
     bool *acquired = ud;
     *acquired = frame->acquire && frame->acquire(frame->acquire_ud);
@@ -385,13 +387,14 @@ static void test_drawable_available_after_drops(void *device)
 {
     struct probe p = {0};
     open_window(&p, false, device);
-    yasl_surface *surface = window_surface(p.w);
+    yasl_surface *surface = wui_tk_yasl_window_surface(p.w);
     CAMetalLayer *layer = (CAMetalLayer *)yasl_metal_get_layer(surface);
     assert(layer);
     for (NSUInteger i = 0; i <= layer.maximumDrawableCount; i++) {
         bool acquired = false;
-        bool drew = window_gpu_draw(layer, surface, (struct window_gpu_watch){0}, false,
-                                    acquire_without_presenting, &acquired);
+        bool drew = wui_tk_yasl_gpu_draw(layer, surface,
+                                         (wui_tk_yasl_gpu_watch){0}, false,
+                                         acquire_without_presenting, &acquired);
         if (i == 0 && (!drew || !acquired)) {
             printf("window: no drawable in this session; the drop check is skipped\n");
             break;
@@ -401,12 +404,14 @@ static void test_drawable_available_after_drops(void *device)
     close_window(&p);
 }
 
-/* The native surface of the window that owns the display feedback. */
-static struct window_native *main_native(struct window *w)
+/* The present watch of the window surface that owns the display feedback. */
+static wui_tk_yasl_present_watch *main_watch(wui_tk_yasl_window *w)
 {
-    for (int i = 0; i < w->native_count; i++)
-        if (w->natives[i].surface == window_surface(w))
-            return &w->natives[i];
+    int count = wui_tk_yasl_window_native_count(w);
+    struct yasl_surface *main_surface = wui_tk_yasl_window_surface(w);
+    for (int i = 0; i < count; i++)
+        if (wui_tk_yasl_window_native_surface_at(w, i) == main_surface)
+            return wui_tk_yasl_window_native_watch(w, i);
     return NULL;
 }
 
@@ -420,12 +425,12 @@ static void test_idle_presentation_stats(void *device)
      * during the wait is repeated instead of counted. */
     struct probe p = { .own_drawable = true };
     open_window(&p, false, device);
-    window_redraw(p.w);
+    wui_tk_yasl_window_redraw(p.w);
     if (wait_first_frame(&p)) {
         bool seen = false;
         for (int attempt = 0; attempt < 8 && !seen; attempt++) {
             int want = p.frames + 1;
-            window_redraw(p.w);
+            wui_tk_yasl_window_redraw(p.w);
             if (!frames_reach(&p, want)) {
                 tick(&p);
                 steps(&p, 2);
@@ -433,13 +438,13 @@ static void test_idle_presentation_stats(void *device)
             if (p.frames != want)
                 continue;
             int drew = p.frames;
-            uint64_t presented = window_stats(p.w)->frames_presented;
+            uint64_t presented = wui_tk_yasl_window_stats(p.w)->frames_presented;
             for (int i = 0; i < 40 && !seen; i++) {
                 [NSThread sleepForTimeInterval:0.005];
                 steps(&p, 1);
                 if (p.frames != drew)
                     break;
-                seen = window_stats(p.w)->frames_presented > presented;
+                seen = wui_tk_yasl_window_stats(p.w)->frames_presented > presented;
             }
         }
         if (!seen)
@@ -453,19 +458,19 @@ static void test_idle_presentation_stats(void *device)
     open_window(&q, false, device);
     /* One frame, so the window owns the counter that the display reports into.
      * This composer takes no drawable, so no display reports a presentation. */
-    window_redraw(q.w);
+    wui_tk_yasl_window_redraw(q.w);
     if (!wait_first_frame(&q)) {
         printf("window: no drawable in this session; the idle count check is skipped\n");
         close_window(&q);
         return;
     }
     steps(&q, 4);
-    struct window_native *n = main_native(q.w);
-    assert(n && n->watch);
+    wui_tk_yasl_present_watch *watch = main_watch(q.w);
+    assert(watch);
     int drew = q.frames;
-    uint64_t presented = window_stats(q.w)->frames_presented;
-    present_watch_note_presented(n->watch);
-    assert(window_stats(q.w)->frames_presented == presented + 1);
+    uint64_t presented = wui_tk_yasl_window_stats(q.w)->frames_presented;
+    wui_tk_yasl_present_watch_note_presented(watch);
+    assert(wui_tk_yasl_window_stats(q.w)->frames_presented == presented + 1);
     assert(q.frames == drew);
     close_window(&q);
 }

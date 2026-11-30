@@ -1,5 +1,4 @@
-# The framework benchmarks live in the `wsap-framework` subproject. This list
-# holds the terminal and app cases only.
+# These cases cover the terminal and app benchmarks.
 bench_cases = [
     ['input-queue-bench', files('input_queue_bench.c'), [app_lib], deps],
     ['ui-bench', files('ui_bench.c'), [app_lib], deps + [m_dep]],
@@ -15,7 +14,7 @@ if system == 'linux'
 endif
 
 if system == 'linux' or system == 'darwin'
-    latency_deps = [wsap_base_dep, yasl_dep, thread_dep]
+    latency_deps = [wui_tk_base_dep, yasl_dep, thread_dep]
     latency_src = files('input_latency_bench.c')
     latency_args = ['-D_POSIX_C_SOURCE=200809L']
     if system == 'darwin'

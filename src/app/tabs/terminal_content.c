@@ -4,13 +4,13 @@
 
 #include "app/tabs/internal.h"
 #include "app/tabs/terminal_content.h"
-#include "font/font.h"
+#include <wui_tk/css.h>
+#include <wui_tk/font.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/view.h>
 #include "session/session.h"
 #include "terminal/drop.h"
 #include "terminal/terminal.h"
-#include "ui/css.h"
-#include "ui/surface.h"
-#include "ui/yasl/window.h"
 
 /* The terminal content of a tab. The content pointer of the tab model is
  * the terminal itself, so the app keeps its terminal API. The adapter state
@@ -20,7 +20,7 @@ enum { THUMB_MIN_DP = 24 };
 
 struct terminal_content_state {
     struct app_tab_model *model;
-    struct window *window;
+    wui_tk_yasl_window *window;
     struct app_terminal_content_spec spec;
 };
 
@@ -62,9 +62,9 @@ static struct terminal_held_keys *content_held_keys(void *ud,
     return tabs ? &tabs->held_keys : NULL;
 }
 
-void *app_terminal_content_create(struct window *window,
+void *app_terminal_content_create(wui_tk_yasl_window *window,
                                   struct app_tab_model *model, const char *cwd,
-                                  struct vector2i content_size, int font_size,
+                                  wui_tk_vec2i content_size, int font_size,
                                   const struct app_terminal_content_spec *spec)
 {
     if (!window || !model || !spec || !spec->config)
@@ -108,19 +108,19 @@ static void content_destroy(void *content)
     terminal_destroy(t);
 }
 
-static void content_set_window(void *content, struct window *window)
+static void content_set_window(void *content, wui_tk_yasl_window *window)
 {
     struct terminal *t = content;
     state_of(content)->window = window;
     terminal_set_window(t, window);
 }
 
-static struct ui_widget *content_widget(void *content)
+static wui_tk_widget *content_widget(void *content)
 {
     return terminal_widget(content);
 }
 
-static struct ui_widget *content_input(void *content)
+static wui_tk_widget *content_input(void *content)
 {
     return terminal_input_widget(content);
 }
@@ -191,11 +191,11 @@ static void content_drop_hover(void *content, bool over)
     terminal_set_drop_hover(content, over);
 }
 
-static bool content_shortcut(void *content, input_command_id sc)
+static bool content_shortcut(void *content, wui_tk_command_id sc)
 {
     terminal_handle_shortcut(content, sc);
-    return sc == INPUT_COMMAND_FONT_LARGER ||
-           sc == INPUT_COMMAND_FONT_SMALLER;
+    return sc == WUI_TK_COMMAND_FONT_LARGER ||
+           sc == WUI_TK_COMMAND_FONT_SMALLER;
 }
 
 static void content_scroll_bottom(void *content)
@@ -213,25 +213,25 @@ static bool content_cwd(void *content, char *out, size_t size)
 
 /* Caps the thumbnail width to the window. It keeps the cell aspect ratio of
  * the terminal. Returns 0 when the thumbnail cannot show. */
-static int fit_width(struct window *w, const struct font_instance *font,
+static int fit_width(wui_tk_yasl_window *w, const wui_tk_font_instance *font,
                      const struct wsap_vtcore *term, int width, int max_height)
 {
-    const struct ui_surface *surface = window_ui_surface(w);
-    float dpi = (!window_surface(w) && surface)
-        ? ui_surface_scale(surface).dpi_scale
-        : window_ui_scale(w).dpi_scale;
-    int min_px = ui_px(dpi, THUMB_MIN_DP);
+    const wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+    float dpi = (!wui_tk_yasl_window_surface(w) && surface)
+        ? wui_tk_surface_scale(surface).dpi_scale
+        : wui_tk_yasl_ui_scale(w).dpi_scale;
+    int min_px = wui_tk_px(dpi, THUMB_MIN_DP);
     if (min_px < 1)
         min_px = 1;
-    int available = window_size(w).x;
-    if (available <= 0 && !window_surface(w) && surface)
-        available = ui_surface_viewport(surface).x;
+    int available = wui_tk_yasl_window_size(w).x;
+    if (available <= 0 && !wui_tk_yasl_window_surface(w) && surface)
+        available = wui_tk_surface_viewport(surface).x;
     if (width > available)
         width = available;
     if (width < min_px || max_height < min_px)
         return 0;
     struct wsap_vtcore_vector2i cells = wsap_vtcore_size(term);
-    const struct font_metrics *metrics = font_instance_metrics(font);
+    const wui_tk_cell_metrics *metrics = wui_tk_font_instance_metrics(font);
     if (!metrics || cells.x <= 0 || cells.y <= 0 ||
         metrics->cell_w <= 0 || metrics->cell_h <= 0)
         return 0;
@@ -251,15 +251,15 @@ static int fit_width(struct window *w, const struct font_instance *font,
     return width;
 }
 
-static bool content_thumbnail(void *content, struct vector2i max_size,
-                              void **state, struct ui_image *image)
+static bool content_thumbnail(void *content, wui_tk_vec2i max_size,
+                              void **state, wui_tk_image_ref *image)
 {
     struct terminal_content_state *st = state_of(content);
-    struct window *w = st->window;
-    if (!w || window_closed(w) || !st->spec.preview_capture)
+    wui_tk_yasl_window *w = st->window;
+    if (!w || wui_tk_yasl_window_closed(w) || !st->spec.preview_capture)
         return false;
     struct session *session = terminal_session(content);
-    struct font_instance *font = terminal_font(content);
+    wui_tk_font_instance *font = terminal_font(content);
     if (!session || !session->term || !font)
         return false;
     int fit_w = fit_width(w, font, session->term, max_size.x, max_size.y);

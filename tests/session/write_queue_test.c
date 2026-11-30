@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include <poll.h>
-#include "util/text_limit.h"
+#include <wui_tk/platform.h>
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -11,9 +11,10 @@
 #include <unistd.h>
 
 #include "yasl/yasl.h"
-#include "util/time.h"
 #include "session/write_queue.h"
-#include "input/input.h"
+#include <wui_tk/input.h>
+
+#include <wui_tk/types.h>
 
 static int pipe_nonblocking_cloexec(int fds[2])
 {
@@ -91,7 +92,7 @@ static void check_paste(const char *text, size_t len, bool bracketed,
         assert(session_write_queue_push_bytes(queue, suffix, strlen(suffix)));
     struct receiver receiver = { .loop = loop, .expected = expected, .length = expected_len };
     assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(2000), timeout, NULL) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(2000), timeout, NULL) != 0);
     assert(yasl_loop_run(loop) == 0);
     assert(receiver.received == expected_len);
     session_write_queue_destroy(queue);
@@ -151,7 +152,7 @@ static void check_reuse_and_atomic_rejection(void)
     struct session_write_queue queue = {0};
     assert(session_write_queue_bind(&queue, loop, fds[1]));
     const size_t suffix = 1024 * 1024;
-    size_t len = INPUT_TEXT_MAX + suffix;
+    size_t len = WUI_TK_TEXT_LIMIT_INPUT + suffix;
     char *text = malloc(len);
     assert(text);
     for (size_t i = 0; i < len; i++) text[i] = (char)(i % 251);
@@ -159,15 +160,15 @@ static void check_reuse_and_atomic_rejection(void)
     assert(!session_write_queue_push_bytes(&queue, text, len));
     char byte;
     assert(read(fds[0], &byte, 1) < 0 && errno == EAGAIN);
-    assert(session_write_queue_push_bytes(&queue, text, INPUT_TEXT_MAX));
+    assert(session_write_queue_push_bytes(&queue, text, WUI_TK_TEXT_LIMIT_INPUT));
     assert(!session_write_queue_push_bytes(&queue, text, suffix));
     assert(!session_write_queue_bind(&queue, loop, -1));
     struct receiver receiver = {
         .loop = loop, .expected = text, .length = len, .queue = &queue,
-        .append_after = INPUT_TEXT_MAX / 2, .suffix_len = suffix,
+        .append_after = WUI_TK_TEXT_LIMIT_INPUT / 2, .suffix_len = suffix,
     };
     assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(5000), timeout, NULL) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000), timeout, NULL) != 0);
     assert(yasl_loop_run(loop) == 0);
     assert(receiver.appended && receiver.received == len);
     session_write_queue_destroy(&queue);
@@ -209,15 +210,15 @@ static void check_failure_recovery(void)
 
 static void check_maximum_paste(void)
 {
-    char *text = malloc(INPUT_TEXT_MAX);
-    char *expected = malloc(INPUT_TEXT_MAX + 12);
+    char *text = malloc(WUI_TK_TEXT_LIMIT_INPUT);
+    char *expected = malloc(WUI_TK_TEXT_LIMIT_INPUT + 12);
     assert(text && expected);
-    memset(text, 'x', INPUT_TEXT_MAX);
+    memset(text, 'x', WUI_TK_TEXT_LIMIT_INPUT);
     memcpy(expected, "\033[200~", 6);
-    memcpy(expected + 6, text, INPUT_TEXT_MAX);
-    memcpy(expected + 6 + INPUT_TEXT_MAX, "\033[201~", 6);
-    check_paste(text, INPUT_TEXT_MAX, true, NULL,
-                expected, INPUT_TEXT_MAX + 12, false);
+    memcpy(expected + 6, text, WUI_TK_TEXT_LIMIT_INPUT);
+    memcpy(expected + 6 + WUI_TK_TEXT_LIMIT_INPUT, "\033[201~", 6);
+    check_paste(text, WUI_TK_TEXT_LIMIT_INPUT, true, NULL,
+                expected, WUI_TK_TEXT_LIMIT_INPUT + 12, false);
     free(expected);
     free(text);
 }
@@ -233,14 +234,14 @@ static void check_whole_event(void)
     memcpy(expected + 6, text, 8192);
     memcpy(expected + 6 + 8192, text + 8193, sizeof(text) - 8193);
     memcpy(expected + 6 + sizeof(text) - 1, "\033[201~", 6);
-    struct input_queue input = {0};
-    assert(input_queue_push_paste(&input, text, sizeof(text)) == sizeof(text));
-    struct input_event ev;
-    assert(input_queue_take(&input, &ev));
+    wui_tk_input_queue input = {0};
+    assert(wui_tk_input_queue_push_paste(&input, text, sizeof(text)) == sizeof(text));
+    wui_tk_input_event ev;
+    assert(wui_tk_input_queue_take(&input, &ev));
     check_paste(ev.paste.data, ev.paste.len, true, NULL,
                 expected, sizeof(text) + 11, false);
-    input_event_release(&ev);
-    assert(!input_queue_take(&input, &ev));
+    wui_tk_input_event_release(&ev);
+    assert(!wui_tk_input_queue_take(&input, &ev));
 }
 
 /* A push from another thread writes what the pty accepts and leaves the rest
@@ -287,7 +288,7 @@ static void check_push_from_another_thread(void)
 
     struct receiver receiver = { .loop = loop, .expected = "hello", .length = 5 };
     assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(2000), timeout, NULL) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(2000), timeout, NULL) != 0);
     assert(yasl_loop_run(loop) == 0);
     assert(receiver.received == 5);
 

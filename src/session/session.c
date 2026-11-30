@@ -7,15 +7,14 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include "loop/latency_probe.h"
 #include "yasl/yasl.h"
-#include "platform/platform.h"
 #include "session/session.h"
 
 #include "pty/shell.h"
 #include "wsap_vtcore/unicode/unicode.h"
-#include "util/proc.h"
-#include "util/time.h"
+
+#include <wui_tk/platform.h>
+#include <wui_tk/types.h>
 
 /* The terminal write lock is released between feed calls, so the loop thread
  * can snapshot a flood without a long wait. */
@@ -110,10 +109,10 @@ static void host_event_apply(struct session *s, struct session_host_event *event
             s->host->clipboard(s->host_ud, event->text);
         break;
     case SESSION_HOST_NOTIFY:
-        platform_notify(event->text, event->body);
+        wui_tk_platform_notify(event->text, event->body);
         break;
     case SESSION_HOST_BELL:
-        platform_bell();
+        wui_tk_platform_bell();
         if (s->host && s->host->bell)
             s->host->bell(s->host_ud);
         break;
@@ -236,7 +235,7 @@ static void on_ring_data(void *ud, int fd, const char *buf, size_t len)
         s->newline_fd = fd;
     }
     session_feed(s, buf, len);
-    latency_probe_scan_output(buf, len);
+    wui_tk_latency_probe_scan_output(buf, len);
 }
 
 /* Runs on the loop thread: it applies the queued host events and asks for a
@@ -308,7 +307,7 @@ bool session_init(struct session *s, struct yasl_loop *loop,
         return false;
     s->host_lock_ready = true;
 
-    struct vector2i grid_size = vector2i_max(spec->grid, vector2i_splat(1));
+    wui_tk_vec2i grid_size = wui_tk_vec2i_max(spec->grid, wui_tk_vec2i_splat(1));
     s->term = wsap_vtcore_new(&(struct wsap_vtcore_options){
         .size = { .x = grid_size.x, .y = grid_size.y },
         .scrollback = spec->scrollback,
@@ -377,11 +376,11 @@ void session_set_host(struct session *s, const struct session_host *host, void *
 /* The shortest time between two winsize changes that the shell sees. */
 #define PTY_RESIZE_INTERVAL_MS 40
 
-static void send_pty_size(struct session *s, struct vector2i grid)
+static void send_pty_size(struct session *s, wui_tk_vec2i grid)
 {
     pty_resize(&s->pty, grid, s->cell_pixels);
     s->pty_resize_ns = yasl_time_ns();
-    s->pty_pending = (struct vector2i){0};
+    s->pty_pending = (wui_tk_vec2i){0};
 }
 
 static uint64_t on_pty_resize_timer(void *ud, uint64_t id, uint64_t delay_ns)
@@ -395,12 +394,12 @@ static uint64_t on_pty_resize_timer(void *ud, uint64_t id, uint64_t delay_ns)
     return 0;
 }
 
-static void schedule_pty_size(struct session *s, struct vector2i grid)
+static void schedule_pty_size(struct session *s, wui_tk_vec2i grid)
 {
     if (pty_master_fd(&s->pty) < 0)
         return;
     uint64_t now = yasl_time_ns();
-    uint64_t interval = MS_TO_NS(PTY_RESIZE_INTERVAL_MS);
+    uint64_t interval = WUI_TK_MS_TO_NS(PTY_RESIZE_INTERVAL_MS);
     uint64_t age = now - s->pty_resize_ns;
     if (!s->pty_resize_ns || age >= interval) {
         send_pty_size(s, grid);
@@ -414,7 +413,7 @@ static void schedule_pty_size(struct session *s, struct vector2i grid)
         send_pty_size(s, grid);
 }
 
-void session_resize(struct session *s, struct vector2i grid)
+void session_resize(struct session *s, wui_tk_vec2i grid)
 {
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(s->term);
     if (grid.x == size.x && grid.y == size.y)
@@ -423,16 +422,16 @@ void session_resize(struct session *s, struct vector2i grid)
         schedule_pty_size(s, grid);
 }
 
-void session_set_cell_pixels(struct session *s, struct vector2i cell)
+void session_set_cell_pixels(struct session *s, wui_tk_vec2i cell)
 {
     if (cell.x <= 0 || cell.y <= 0)
-        cell = (struct vector2i){0};
-    if (vector2i_eq(cell, s->cell_pixels))
+        cell = (wui_tk_vec2i){0};
+    if (wui_tk_vec2i_eq(cell, s->cell_pixels))
         return;
     s->cell_pixels = cell;
     wsap_vtcore_set_cell_pixels(s->term, (struct wsap_vtcore_vector2i){cell.x, cell.y});
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(s->term);
-    schedule_pty_size(s, (struct vector2i){.x = size.x, .y = size.y});
+    schedule_pty_size(s, (wui_tk_vec2i){.x = size.x, .y = size.y});
 }
 
 bool session_write_bytes(struct session *s, const char *data, size_t len)
@@ -443,7 +442,7 @@ bool session_write_bytes(struct session *s, const char *data, size_t len)
         fprintf(stderr, "[%s] failed to queue terminal input\n", s->app_id ? s->app_id : "");
         return false;
     }
-    latency_probe_stage(LATENCY_STAGE_PTY_WRITTEN);
+    wui_tk_latency_probe_stage(WUI_TK_LATENCY_STAGE_PTY_WRITTEN);
     return true;
 }
 

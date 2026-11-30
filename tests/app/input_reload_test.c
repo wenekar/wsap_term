@@ -10,13 +10,13 @@
 
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
-#include "input/keybind.h"
 #include "session/session.h"
 #include "terminal/internal.h"
-#include "ui/yasl/internal.h"
-#include "ui/yasl/native_input.h"
-#include "ui/yasl/testing.h"
-#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/input.h>
+#include <yasl/yasl.h>
 
 static void write_file(const char *path, const char *content)
 {
@@ -27,10 +27,10 @@ static void write_file(const char *path, const char *content)
     assert(written >= 0 && closed == 0);
 }
 
-static input_command_id lookup(struct window *w, uint32_t codepoint)
+static wui_tk_command_id lookup(wui_tk_yasl_window *w, uint32_t codepoint)
 {
-    struct input_key_event ev = { .codepoint = codepoint, .mods = INPUT_MOD_CTRL };
-    return input_keymap_lookup(window_keymap(w), &ev);
+    wui_tk_input_key_event ev = { .codepoint = codepoint, .mods = WUI_TK_INPUT_MOD_CTRL };
+    return wui_tk_keymap_lookup(wui_tk_yasl_window_keymap(w), &ev);
 }
 
 /* SIGUSR1 loads input.conf again in every open window. All windows then
@@ -43,23 +43,23 @@ static void test_reload_reaches_open_windows(const char *dir)
     snprintf(path, sizeof(path), "%s/input.conf", dir);
     write_file(path, "ctrl+k = new_tab\n");
     assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
-    input_config_init(NULL);
+    wui_tk_input_config_init(NULL);
 
     struct test_app t;
-    test_app_init(&t, "/bin/cat", (struct vector2i){ .x = 640, .y = 400 });
-    struct window *one = test_terminal_window(t.app);
-    struct window *two = test_terminal_window(t.app);
+    test_app_init(&t, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
+    wui_tk_yasl_window *one = test_terminal_window(t.app);
+    wui_tk_yasl_window *two = test_terminal_window(t.app);
     assert(one && two);
-    assert(lookup(one, 'k') == INPUT_COMMAND_NEW_TAB);
-    assert(lookup(two, 'k') == INPUT_COMMAND_NEW_TAB);
+    assert(lookup(one, 'k') == WUI_TK_COMMAND_NEW_TAB);
+    assert(lookup(two, 'k') == WUI_TK_COMMAND_NEW_TAB);
 
     /* The file changes, and no reload runs yet. A new window gets the same
      * keymap as the open windows. */
     write_file(path, "ctrl+j = new_tab\n");
-    struct window *three = test_terminal_window(t.app);
+    wui_tk_yasl_window *three = test_terminal_window(t.app);
     assert(three);
-    if (lookup(three, 'k') != INPUT_COMMAND_NEW_TAB ||
-        lookup(three, 'j') != INPUT_COMMAND_NONE) {
+    if (lookup(three, 'k') != WUI_TK_COMMAND_NEW_TAB ||
+        lookup(three, 'j') != WUI_TK_COMMAND_NONE) {
         fprintf(stderr, "FAIL: a window that opens before the reload has "
                         "ctrl+j=%u ctrl+k=%u; the open windows have ctrl+k\n",
                 lookup(three, 'j'), lookup(three, 'k'));
@@ -69,15 +69,16 @@ static void test_reload_reaches_open_windows(const char *dir)
     assert(app_watch_signals(t.app));
     raise(SIGUSR1);
     uint64_t deadline = yasl_time_ns() + 2000000000ull;
-    while (lookup(one, 'j') != INPUT_COMMAND_NEW_TAB &&
+    while (lookup(one, 'j') != WUI_TK_COMMAND_NEW_TAB &&
            yasl_time_ns() < deadline)
         assert(yasl_loop_step(t.app->loop, 20) >= 0);
 
-    struct window *windows[] = { one, two, three };
+    wui_tk_yasl_window *windows[] = { one, two, three };
     for (int i = 0; i < 3; i++) {
-        if (lookup(windows[i], 'j') != INPUT_COMMAND_NEW_TAB ||
-            lookup(windows[i], 'k') != INPUT_COMMAND_NONE ||
-            window_keymap(windows[i])->n != window_keymap(one)->n) {
+        if (lookup(windows[i], 'j') != WUI_TK_COMMAND_NEW_TAB ||
+            lookup(windows[i], 'k') != WUI_TK_COMMAND_NONE ||
+            wui_tk_yasl_window_keymap(windows[i])->n !=
+                wui_tk_yasl_window_keymap(one)->n) {
             fprintf(stderr, "FAIL: after SIGUSR1 window %d has ctrl+j=%u "
                             "ctrl+k=%u; the file binds only ctrl+j\n",
                     i + 1, lookup(windows[i], 'j'), lookup(windows[i], 'k'));
@@ -85,39 +86,41 @@ static void test_reload_reaches_open_windows(const char *dir)
         }
     }
     /* A window that opens after the reload has the same app keymap. */
-    struct window *four = test_terminal_window(t.app);
+    wui_tk_yasl_window *four = test_terminal_window(t.app);
     assert(four);
-    assert(window_keymap(four)->n == window_keymap(one)->n);
-    assert(lookup(four, 'j') == INPUT_COMMAND_NEW_TAB);
+    assert(wui_tk_yasl_window_keymap(four)->n ==
+           wui_tk_yasl_window_keymap(one)->n);
+    assert(lookup(four, 'j') == WUI_TK_COMMAND_NEW_TAB);
 
-    window_close(four);
-    window_close(three);
-    window_close(two);
-    window_close(one);
+    wui_tk_yasl_window_close(four);
+    wui_tk_yasl_window_close(three);
+    wui_tk_yasl_window_close(two);
+    wui_tk_yasl_window_close(one);
     test_app_fini(&t);
     unsetenv("WSAP_INPUT_CONFIG");
 }
 
 /* Routes the queued input of `w`. Returns the number of shortcut events for
  * command `id`. */
-static int drain(struct window *w, input_command_id id)
+static int drain(wui_tk_yasl_window *w, wui_tk_command_id id)
 {
     int runs = 0;
-    struct input_event input;
-    while (input_queue_take(&w->input, &input)) {
-        if (input.kind == INPUT_SHORTCUT && input.shortcut.action == id)
+    wui_tk_input_event input;
+    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
+    while (wui_tk_input_queue_take(q, &input)) {
+        if (input.kind == WUI_TK_INPUT_KIND_SHORTCUT && input.shortcut.action == id)
             runs++;
-        window_ui_test_route(w, &input);
-        input_event_release(&input);
+        wui_tk_yasl_ui_test_route(w, &input);
+        wui_tk_input_event_release(&input);
     }
     return runs;
 }
 
 /* Sends one key event. A non-NULL `text` is the committed text of the key,
  * as a layout that types a symbol with Alt gives it. */
-static int send_key(struct window *w, enum yasl_key code, unsigned mods,
+static int send_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                     uint32_t label, const char *text, unsigned action,
-                    input_command_id id)
+                    wui_tk_command_id id)
 {
     static uint64_t text_id;
     struct yasl_event event = {
@@ -129,9 +132,9 @@ static int send_key(struct window *w, enum yasl_key code, unsigned mods,
             .consumed_mods = text ? mods & YASL_MOD_ALT : 0,
         },
     };
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     if (text)
-        window_native_input(w, &(struct yasl_event){
+        wui_tk_yasl_window_native_input(w, &(struct yasl_event){
             .type = YASL_EVENT_TEXT, .text = text, .length = strlen(text),
             .ime = { .key_id = event.key.text_id },
         });
@@ -140,8 +143,8 @@ static int send_key(struct window *w, enum yasl_key code, unsigned mods,
 
 /* Sends SIGUSR1 and runs the loop until window `w` binds ctrl+`cp` to
  * command `id`, or two seconds pass. */
-static void reload_until(struct app *a, struct window *w, uint32_t cp,
-                         input_command_id id)
+static void reload_until(struct app *a, wui_tk_yasl_window *w, uint32_t cp,
+                         wui_tk_command_id id)
 {
     raise(SIGUSR1);
     uint64_t deadline = yasl_time_ns() + 2000000000ull;
@@ -174,12 +177,12 @@ static void test_held_chord_across_reload(const char *dir)
     snprintf(path, sizeof(path), "%s/held.conf", dir);
     write_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+k = new_tab\n");
     assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
-    input_config_init(NULL);
+    wui_tk_input_config_init(NULL);
 
     struct test_app t;
-    test_app_init(&t, "/bin/cat", (struct vector2i){ .x = 640, .y = 400 });
+    test_app_init(&t, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
     assert(app_watch_signals(t.app));
-    struct window *w = test_terminal_window(t.app);
+    wui_tk_yasl_window *w = test_terminal_window(t.app);
     assert(w && app_tabs_new(w));
     struct session *session = terminal_session(app_tabs_active(w));
     int fds[2];
@@ -190,13 +193,13 @@ static void test_held_chord_across_reload(const char *dir)
 
     /* The text chord alt+8 types '[' on a TR-Q layout. */
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_PRESS,
-                    INPUT_COMMAND_SCROLL_DOWN) == 1);
+                    WUI_TK_COMMAND_SCROLL_DOWN) == 1);
     write_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+j = new_tab\n");
-    reload_until(t.app, w, 'j', INPUT_COMMAND_NEW_TAB);
+    reload_until(t.app, w, 'j', WUI_TK_COMMAND_NEW_TAB);
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_REPEAT,
-                    INPUT_COMMAND_SCROLL_DOWN) == 1);
+                    WUI_TK_COMMAND_SCROLL_DOWN) == 1);
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_REPEAT,
-                    INPUT_COMMAND_SCROLL_DOWN) == 1);
+                    WUI_TK_COMMAND_SCROLL_DOWN) == 1);
     send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', NULL, YASL_KEY_RELEASE, 0);
     expect_nothing(fds[0]);
 
@@ -205,35 +208,37 @@ static void test_held_chord_across_reload(const char *dir)
      * release of the key. */
     assert(wsap_vtcore_feed(session->term, "\033[>2u", 5, 0));
     assert(send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_PRESS,
-                    INPUT_COMMAND_SCROLL_UP) == 1);
+                    WUI_TK_COMMAND_SCROLL_UP) == 1);
     write_file(path, "ctrl+k = new_tab\n");
-    reload_until(t.app, w, 'k', INPUT_COMMAND_NEW_TAB);
+    reload_until(t.app, w, 'k', WUI_TK_COMMAND_NEW_TAB);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_REPEAT, 0);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_RELEASE, 0);
     expect_nothing(fds[0]);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&t);
     close(fds[0]);
     unsetenv("WSAP_INPUT_CONFIG");
 }
 
-static bool f7_bound(struct window *w)
+static bool f7_bound(wui_tk_yasl_window *w)
 {
-    struct input_key_event ev = { .key = INPUT_KEY_F7 };
-    return input_keymap_lookup(window_keymap(w), &ev) != INPUT_COMMAND_NONE;
+    wui_tk_input_key_event ev = { .key = WUI_TK_INPUT_KEY_F7 };
+    return wui_tk_keymap_lookup(wui_tk_yasl_window_keymap(w), &ev) !=
+           WUI_TK_COMMAND_NONE;
 }
 
-static void f7(struct window *w, unsigned action)
+static void f7(wui_tk_yasl_window *w, unsigned action)
 {
-    window_native_input(w, &(struct yasl_event){
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = YASL_EVENT_KEY, .action = action,
         .key = { .key = YASL_KEY_F7, .text_input = YASL_KEY_TEXT_NONE },
     });
-    struct input_event input;
-    while (input_queue_take(&w->input, &input)) {
-        window_ui_test_route(w, &input);
-        input_event_release(&input);
+    wui_tk_input_event input;
+    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
+    while (wui_tk_input_queue_take(q, &input)) {
+        wui_tk_yasl_ui_test_route(w, &input);
+        wui_tk_input_event_release(&input);
     }
 }
 
@@ -261,11 +266,11 @@ static void test_reload_keeps_held_key(const char *dir)
     snprintf(path, sizeof(path), "%s/input.conf", dir);
     write_file(path, "ctrl+k = new_tab\n");
     assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
-    input_config_init(NULL);
+    wui_tk_input_config_init(NULL);
 
     struct test_app t;
-    test_app_init(&t, "/bin/cat", (struct vector2i){ .x = 640, .y = 400 });
-    struct window *w = test_terminal_window(t.app);
+    test_app_init(&t, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
+    wui_tk_yasl_window *w = test_terminal_window(t.app);
     assert(w && app_tabs_new(w));
     struct session *s = terminal_session(app_tabs_active(w));
     int fds[2];
@@ -294,7 +299,7 @@ static void test_reload_keeps_held_key(const char *dir)
     f7(w, YASL_KEY_RELEASE);
     expect_bytes(fds[0], "", "a bound F7 sends nothing to the shell");
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&t);
     close(fds[0]);
     close(fds[1]);

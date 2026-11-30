@@ -11,32 +11,33 @@
 #include "app/style.h"
 #include "app/thumbnail.h"
 #include "runtime/runtime.h"
-#include "loop/latency_probe.h"
 #include "yasl/yasl.h"
-#include "loop/signals.h"
-#include "theme/look.h"
-#include "paint/scene.h"
-#include "render/render.h"
+#include <wui_tk/color.h>
+#include <wui_tk/damage.h>
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_inspector.h>
+#include <wui_tk/look.h>
+#include <wui_tk/platform.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
+#include <wui_tk/str.h>
+#include <wui_tk/view.h>
 #include "terminal/render/term_frame.h"
-#include "util/damage.h"
 #include "session/session.h"
 #include "app/tabs/tabs.h"
 #include "app/tabs/terminal_content.h"
 #include "terminal/terminal.h"
 #include "terminal/render/term_render.h"
-#include "util/app_identity.h"
 #include "app/identity.h"
 
 const char *app_name(void)
 {
-    const struct app_identity *identity = app_identity_current();
+    const wui_tk_app_identity *identity = wui_tk_app_identity_current();
     return identity ? identity->id : "";
 }
-
-#include "ui/surface.h"
-#include "ui/widget.h"
-#include "ui/yasl/inspector.h"
-#include "ui/yasl/client.h"
 
 static void app_stop(struct app *a);
 static int run_loop(struct app *a);
@@ -53,20 +54,20 @@ static bool cursor_pixels_fit(struct app *a, size_t need_px)
     return true;
 }
 
-static void update_cursor_overlay(struct app *a, struct window *w,
+static void update_cursor_overlay(struct app *a, wui_tk_yasl_window *w,
                                   struct terminal *content,
                                   const struct terminal_frame_source *source,
-                                  const struct window_ui_frame *ui,
-                                  struct vector2i canvas_size, uint64_t now_ms,
+                                  const wui_tk_yasl_ui_frame *ui,
+                                  wui_tk_vec2i canvas_size, uint64_t now_ms,
                                   struct terminal_frame *grid)
 {
     struct terminal_cursor_overlay co = {0};
     bool ok = !ui->gpu_off && !ui->suspended && content &&
-              window_cursor_overlay_supported(w) &&
+              wui_tk_yasl_window_cursor_overlay_supported(w) &&
               terminal_cursor_overlay_prepare(content, source, canvas_size, now_ms, &co) &&
-              !ui_scene_intersects_rect(ui->scene, co.rect);
+              !wui_tk_scene_intersects_rect(ui->scene, co.rect);
     if (!ok) {
-        window_set_cursor_overlay(w, &(struct window_cursor_overlay){ .active = false });
+        wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
         terminal_frame_init(grid, source->snapshot, source->cursor_visible);
         return;
     }
@@ -82,14 +83,14 @@ static void update_cursor_overlay(struct app *a, struct window *w,
                                 co.span_begin, co.span_cols,
                                 a->cursor_px, a->cursor_px_cap, &bw, &bh) ||
             bw != co.rect.width || bh != co.rect.height) {
-            window_set_cursor_overlay(w, &(struct window_cursor_overlay){ .active = false });
+            wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
             terminal_frame_init(grid, source->snapshot, source->cursor_visible);
             return;
         }
         pixels = a->cursor_px;
     }
 
-    if (window_set_cursor_overlay(w, &(struct window_cursor_overlay){
+    if (wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){
             .active = true,
             .visible = co.visible,
             .rect = co.rect,
@@ -104,24 +105,24 @@ static void update_cursor_overlay(struct app *a, struct window *w,
     terminal_frame_init(grid, source->snapshot, source->cursor_visible);
 }
 
-static void app_compose_frame(struct window *w, struct window_frame *frame,
+static void app_compose_frame(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame,
                               void *ud)
 {
     struct app *a = ud;
-    uint64_t now_ms = window_frame_time_ms(w);
-    bool main = frame->surface == window_surface(w);
+    uint64_t now_ms = wui_tk_yasl_window_frame_time_ms(w);
+    bool main = frame->surface == wui_tk_yasl_window_surface(w);
     struct terminal *content = NULL;
-    struct rect2i content_bounds = {0};
+    wui_tk_rect2i content_bounds = {0};
     if (main) {
-        latency_probe_stage(LATENCY_STAGE_RENDER_START);
+        wui_tk_latency_probe_stage(WUI_TK_LATENCY_STAGE_RENDER_START);
         /* The service step of the host pass already applied the tab model,
          * with the time of this frame. The UI layout comes first, then the
          * content geometry, and only then the snapshot. Nothing in a frame
          * closes a window or changes the tab model. */
         /* Settle pending stylesheet or root invalidations before taking UI
          * frame requests so initial styling does not schedule a second pass. */
-        window_ui_prepare_frame(w, now_ms);
-        ui_surface_prepare(window_ui_surface(w));
+        wui_tk_yasl_ui_prepare_frame(w, now_ms);
+        wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
         content = app_tabs_active(w);
         if (content) {
             terminal_commit_geometry(content);
@@ -130,17 +131,17 @@ static void app_compose_frame(struct window *w, struct window_frame *frame,
         }
     }
 
-    struct window_ui_frame ui = {0};
-    if (!window_ui_build_frame(w, frame->surface, now_ms, &ui))
+    wui_tk_yasl_ui_frame ui = {0};
+    if (!wui_tk_yasl_ui_build_frame(w, frame->surface, now_ms, &ui))
         ui.repaint = true;
     /* Scene preparation can finish a deferred layout pass. Apply the new
      * content rectangle in this frame, so the snapshot matches the scene. */
     if (content) {
-        struct rect2i settled = terminal_input_widget(content)->bounds;
-        if (!rect2i_eq(content_bounds, settled)) {
+        wui_tk_rect2i settled = terminal_input_widget(content)->bounds;
+        if (!wui_tk_rect2i_eq(content_bounds, settled)) {
             terminal_commit_geometry(content);
             terminal_prepare(content, now_ms);
-            if (!window_ui_build_frame(w, frame->surface, now_ms, &ui))
+            if (!wui_tk_yasl_ui_build_frame(w, frame->surface, now_ms, &ui))
                 ui.repaint = true;
         }
     }
@@ -154,7 +155,7 @@ static void app_compose_frame(struct window *w, struct window_frame *frame,
     if (ui.suspended) {
         render.cpu_only = true;
         if (main)
-            window_set_cursor_overlay(w, &(struct window_cursor_overlay){ .active = false });
+            wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
     } else {
         render.ui = ui.scene;
         render.ui_damage = main ? &ui.damage : NULL;
@@ -164,7 +165,8 @@ static void app_compose_frame(struct window *w, struct window_frame *frame,
             /* The terminal theme has no selection colors, so the zero values
              * from terminal_frame_init select the built-in ones. */
             update_cursor_overlay(a, w, content, &source, &ui,
-                                  frame->target.size, now_ms, &grid);
+                                  frame->target.size,
+                                  now_ms, &grid);
             grid.blink_on = source.text_blink_on;
             render.graphics = source.graphics.above_text;
             render.behind_text = source.graphics.behind_text;
@@ -175,22 +177,22 @@ static void app_compose_frame(struct window *w, struct window_frame *frame,
                 .rect = source.rect,
             };
         } else if (main) {
-            window_set_cursor_overlay(w, &(struct window_cursor_overlay){ .active = false });
+            wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
         }
     }
-    struct render_result result = render_draw(a->renderer, &frame->target, &render);
+    wui_tk_grid_result result = render_draw(a->renderer, &frame->target, &render);
     if (result.presented && !render.cpu_only)
         app_runtime_note_gpu_draw(a->runtime, now_ms);
-    if (window_present(w, frame, &result.damage, result.presented) && main)
-        latency_probe_complete();
-    window_ui_frame_done(w, frame, now_ms);
+    if (wui_tk_yasl_window_present(w, frame, &result.damage, result.presented) && main)
+        wui_tk_latency_probe_complete();
+    wui_tk_yasl_ui_frame_done(w, frame, now_ms);
 
     if (main)
         app_runtime_note_first_frame(a->runtime);
 }
 
-bool app_thumbnail_capture(void *ud, void **state, struct font_instance *font,
-                           struct wsap_vtcore *term, int width, struct ui_image *image)
+bool app_thumbnail_capture(void *ud, void **state, wui_tk_font_instance *font,
+                           struct wsap_vtcore *term, int width, wui_tk_image_ref *image)
 {
     struct app *a = ud;
     return app_runtime_thumbnail_capture(a ? a->runtime : NULL, state, font,
@@ -202,12 +204,12 @@ void app_thumbnail_release(void *state)
     app_runtime_thumbnail_release(state);
 }
 
-static void style_window(struct app *a, struct window *w)
+static void style_window(struct app *a, wui_tk_yasl_window *w)
 {
     if (app_tabs_is(w))
         app_tabs_set_theme(w, &a->palette);
-    window_ui_set_style(w, app_style_sheet(), look_sheet(a->look),
-                        a->palette.bg);
+    wui_tk_yasl_ui_set_style(w, app_style_sheet(), wui_tk_look_sheet(&a->look),
+                             a->palette.bg);
 }
 
 /* The `ansi` keys of a theme data block. The theme module is generic and
@@ -223,7 +225,7 @@ static void refresh_palette(struct app *a)
 {
     struct wsap_vtcore_theme palette = a->config.palette;
     for (size_t i = 0; i < sizeof(ansi_keys) / sizeof(ansi_keys[0]); i++) {
-        const char *value = look_theme_value(a->look, "ansi", ansi_keys[i]);
+        const char *value = wui_tk_look_theme_value(&a->look, "ansi", ansi_keys[i]);
         if (value && !wsap_vtcore_theme_set_key(&palette, ansi_keys[i], value))
             fprintf(stderr, "[%s] theme: bad 'ansi' value for %s: %s\n",
                     app_name(), ansi_keys[i], value);
@@ -241,43 +243,45 @@ static void look_changed(void *ud)
 
 static int picker_count(void *ud)
 {
-    return look_theme_count(ud);
+    return (int)wui_tk_look_theme_count(ud);
 }
 
 static const char *picker_label(void *ud, int index)
 {
-    const struct look_theme *theme = look_theme_at(ud, index);
-    return theme ? theme->label : "";
+    wui_tk_look_theme theme = {0};
+    if (index < 0 || !wui_tk_look_theme_at(ud, (size_t)index, &theme))
+        return "";
+    return theme.label.data ? theme.label.data : "";
 }
 
 static bool picker_selected(void *ud, int index)
 {
-    return look_is_committed(ud, index);
+    return index >= 0 && wui_tk_look_is_committed(ud, (size_t)index);
 }
 
 static int picker_previewed(void *ud)
 {
-    return look_previewed(ud);
+    return wui_tk_look_previewed(ud);
 }
 
 static bool picker_preview(void *ud, int index)
 {
-    return look_preview(ud, index);
+    return index >= 0 && wui_tk_look_preview(ud, (size_t)index);
 }
 
 static void picker_commit(void *ud)
 {
-    look_commit(ud);
+    wui_tk_look_commit(ud);
 }
 
 static void picker_cancel(void *ud)
 {
-    look_cancel(ud);
+    wui_tk_look_cancel(ud);
 }
 
 static int picker_rescan(void *ud)
 {
-    return look_rescan(ud);
+    return (int)wui_tk_look_rescan(ud);
 }
 
 static struct terminal_theme_picker app_theme_picker(struct app *a)
@@ -291,12 +295,12 @@ static struct terminal_theme_picker app_theme_picker(struct app *a)
         .commit = picker_commit,
         .cancel = picker_cancel,
         .rescan = picker_rescan,
-        .ud = a->look,
+        .ud = &a->look,
     };
 }
 
-static struct window *open_window(void *ud, app_tab_id tab, const char *cwd,
-                                  struct vector2i size)
+static wui_tk_yasl_window *open_window(void *ud, app_tab_id tab, const char *cwd,
+                                       wui_tk_vec2i size)
 {
     return app_open_terminal(ud, tab, cwd, size);
 }
@@ -319,24 +323,26 @@ static void *app_acquire_device(void *ud)
     struct app *a = ud;
     if (app_wants_cpu(a))
         return NULL;
-    return renderer_device(a->renderer);
+    if (!wui_tk_renderer_native_gpu_device(a->renderer, &a->gpu_handles))
+        return NULL;
+    return &a->gpu_handles;
 }
 
-static void app_drop_unused_gpu(struct app *a, const struct window *w)
+static void app_drop_unused_gpu(struct app *a, const wui_tk_yasl_window *w)
 {
-    if (!w || window_has_gpu(w))
+    if (!w || wui_tk_yasl_window_has_gpu(w))
         return;
     for (int i = 0; i < a->host.count; i++)
-        if (window_has_gpu(a->host.windows[i]))
+        if (wui_tk_yasl_window_has_gpu(a->host.windows[i]))
             return;
-    renderer_drop_gpu(a->renderer);
+    wui_tk_renderer_drop_gpu(a->renderer);
 }
 
 /* Creates the terminal content of a new tab. The tab model owns the terminal,
  * and the terminal keeps the adapter state. */
-static void *app_create_terminal_content(void *ud, struct window *window,
+static void *app_create_terminal_content(void *ud, wui_tk_yasl_window *window,
                                          const char *cwd,
-                                         struct vector2i content_size,
+                                         wui_tk_vec2i content_size,
                                          int font_size)
 {
     struct app *a = ud;
@@ -350,13 +356,13 @@ static void *app_create_terminal_content(void *ud, struct window *window,
         });
 }
 
-struct window *app_open_terminal(struct app *a, app_tab_id tab,
-                                 const char *cwd, struct vector2i size)
+wui_tk_yasl_window *app_open_terminal(struct app *a, app_tab_id tab,
+                                      const char *cwd, wui_tk_vec2i size)
 {
     bool cpu_mode = app_wants_cpu(a);
     /* The tab bar and the title share the system title bar band where the
      * platform has an overlay title bar. */
-    struct window *w = window_open(&a->host, &(struct window_spec){
+    wui_tk_yasl_window *w = wui_tk_yasl_window_open(&a->host, &(wui_tk_yasl_open_spec){
         .size = size,
         .acquire_device = cpu_mode ? NULL : app_acquire_device, .device_ud = a,
         .compose = app_compose_frame, .compose_ud = a,
@@ -374,7 +380,7 @@ struct window *app_open_terminal(struct app *a, app_tab_id tab,
             .preview_release = app_thumbnail_release,
             .scene_paint = app_runtime_paint_scene, .scene_paint_ud = a->runtime,
             .open_window = open_window, .ud = a })) {
-        window_close(w);
+        wui_tk_yasl_window_close(w);
         return NULL;
     }
     style_window(a, w);
@@ -394,13 +400,13 @@ static bool settings_save(void *ud, const struct app_config *draft,
 
 static void open_settings(struct app *a)
 {
-    struct window *w = settings_find(&a->host);
+    wui_tk_yasl_window *w = settings_find(&a->host);
     if (w) {
-        window_redraw(w);
+        wui_tk_yasl_window_redraw(w);
         return;
     }
     bool cpu_mode = app_wants_cpu(a);
-    w = window_open(&a->host, &(struct window_spec){
+    w = wui_tk_yasl_window_open(&a->host, &(wui_tk_yasl_open_spec){
         .title = "Settings", .size = { .x = 980, .y = 740 },
         .windowed = true,
         .acquire_device = cpu_mode ? NULL : app_acquire_device, .device_ud = a,
@@ -409,20 +415,20 @@ static void open_settings(struct app *a)
     app_drop_unused_gpu(a, w);
     if (w && !settings_mount(w, &(struct settings_host){
             .config = &a->config, .config_path = a->config_path,
-            .look = a->look, .apply = settings_apply, .save = settings_save,
+            .look = &a->look, .apply = settings_apply, .save = settings_save,
             .ud = a,
         })) {
-        window_close(w);
+        wui_tk_yasl_window_close(w);
     } else if (w) {
         style_window(a, w);
     }
 }
 
-static bool host_command(void *ud, struct window *w, input_command_id action)
+static bool host_command(void *ud, wui_tk_yasl_window *w, wui_tk_command_id action)
 {
     (void)w;
     switch (action) {
-    case INPUT_COMMAND_SETTINGS:
+    case WUI_TK_COMMAND_SETTINGS:
         open_settings(ud);
         return true;
     default:
@@ -430,7 +436,7 @@ static bool host_command(void *ud, struct window *w, input_command_id action)
     }
 }
 
-static void host_empty(void *ud, struct window *last)
+static void host_empty(void *ud, wui_tk_yasl_window *last)
 {
     struct app *a = ud;
     app_stats_report_final(&a->stats, last);
@@ -454,20 +460,20 @@ static void host_service(void *ud, uint64_t now_ms, bool modal)
     app_tabs_service(&a->tabs, now_ms);
 }
 
-static bool host_wake_window(void *ud, struct window *w, uint64_t now_ms)
+static bool host_wake_window(void *ud, wui_tk_yasl_window *w, uint64_t now_ms)
 {
     (void)ud;
-    if (!window_cursor_overlay_active(w) || window_has_popup(w) ||
-        ui_surface_has_modal(window_ui_surface(w)))
+    if (!wui_tk_yasl_window_cursor_overlay_active(w) || wui_tk_yasl_window_has_popup(w) ||
+        wui_tk_surface_has_modal(wui_tk_yasl_ui_surface(w)))
         return false;
     struct terminal *content = app_tabs_active(w);
     bool visible = false;
     uint64_t next_ms = 0;
     if (!terminal_cursor_blink_only(content, now_ms, &visible, &next_ms))
         return false;
-    if (!window_cursor_overlay_visible(w, visible))
+    if (!wui_tk_yasl_window_cursor_overlay_visible(w, visible))
         return false;
-    window_wake_at(w, next_ms);
+    wui_tk_yasl_window_wake_at(w, next_ms);
     return true;
 }
 
@@ -475,17 +481,17 @@ static void host_reopen(void *ud)
 {
     struct app *a = ud;
     if (!a->host.count)
-        app_open_terminal(a, 0, NULL, (struct vector2i){0});
+        app_open_terminal(a, 0, NULL, (wui_tk_vec2i){0});
 }
 
 static bool host_option_set(void *ud, const char *key, const char *value)
 {
     struct app *a = ud;
     struct app_config draft = {0};
-    if (!opts_copy(&app_config_spec,&draft, &a->config))
+    if (!wui_tk_options_copy(&app_config_spec, &draft, &a->config))
         return false;
-    bool ok = opts_set(&app_config_spec,&draft, key, value) && app_apply_config(a, &draft);
-    opts_destroy(&app_config_spec,&draft);
+    bool ok = wui_tk_options_set(&app_config_spec, &draft, key, value) && app_apply_config(a, &draft);
+    wui_tk_options_destroy(&app_config_spec, &draft);
     return ok;
 }
 
@@ -498,30 +504,30 @@ static bool same_look(const struct app_config *a, const struct app_config *b)
 bool app_apply_config(struct app *a, const struct app_config *draft)
 {
     struct app_config next = {0};
-    if (!opts_copy(&app_config_spec, &next, draft))
+    if (!wui_tk_options_copy(&app_config_spec, &next, draft))
         return false;
     bool new_look = !same_look(&a->config, &next);
     struct app_config previous = a->config;
-    struct font_settings pf = app_config_font_settings(&previous);
+    wui_tk_font_settings pf = app_config_font_settings(&previous);
     a->config = next;
-    struct font_settings nf = app_config_font_settings(&a->config);
-    font_apply_settings(&pf, &nf);
+    wui_tk_font_settings nf = app_config_font_settings(&a->config);
+    wui_tk_font_apply_settings(&pf, &nf);
     if (!new_look) {
         look_changed(a);
-    } else if (!look_apply(a->look, a->config.theme)) {
-        font_apply_settings(&nf, &pf);
+    } else if (wui_tk_look_apply_name(&a->look, wui_tk_cstr(a->config.theme)) != WUI_TK_OK) {
+        wui_tk_font_apply_settings(&nf, &pf);
         a->config = previous;
-        opts_destroy(&app_config_spec, &next);
+        wui_tk_options_destroy(&app_config_spec, &next);
         return false;
     }
-    opts_destroy(&app_config_spec, &previous);
+    wui_tk_options_destroy(&app_config_spec, &previous);
     return true;
 }
 
 bool app_save_config(struct app *a, const struct app_config *draft,
                      const char *const *keys, size_t count)
 {
-    return opts_save(&app_config_spec, draft, a->config_path, keys, count);
+    return wui_tk_options_save(&app_config_spec, draft, a->config_path, keys, count);
 }
 
 static void on_signal(void *ud, int signo)
@@ -532,14 +538,14 @@ static void on_signal(void *ud, int signo)
     } else if (signo == SIGUSR1) {
         /* input.conf is a separate file, so it reloads even when the app
          * config reload fails. */
-        window_host_reload_input(&a->host);
+        wui_tk_yasl_host_reload_input(&a->host);
         struct app_config reloaded = {0};
         char *path = NULL;
-        if (opts_load(&app_config_spec, &reloaded, a->argc, a->argv, &path) != 0 ||
+        if (wui_tk_options_load(&app_config_spec, &reloaded, a->argc, a->argv, &path) != 0 ||
             !app_apply_config(a, &reloaded))
             fprintf(stderr, "[%s] the config did not reload\n", app_name());
         free(path);
-        opts_destroy(&app_config_spec, &reloaded);
+        wui_tk_options_destroy(&app_config_spec, &reloaded);
     } else {
         fprintf(stderr, "[%s] signal %u, exiting\n", app_name(), (unsigned)signo);
         app_stop(a);
@@ -578,20 +584,24 @@ static void app_free(struct app *a)
     app_runtime_destroy(a->runtime);
     a->runtime = NULL;
     if (a->renderer) {
-        renderer_destroy(a->renderer);
+        wui_tk_renderer_destroy(a->renderer);
         a->renderer = NULL;
     }
-    if (a->render_started)
-        render_shutdown();
-    if (a->look) {
-        look_set_listener(a->look, NULL, NULL);
-        look_destroy(a->look);
+    if (a->render_started) {
+        wui_tk_shadow_release_thread_cache();
+        wui_tk_grid_thread_scratch_release();
+        wui_tk_cell_font_shutdown();
+        a->render_started = false;
+    }
+    if (a->look.impl) {
+        wui_tk_look_set_listener(&a->look, NULL, NULL);
+        wui_tk_look_destroy(&a->look);
     }
     if (a->loop)
         yasl_loop_destroy(a->loop);
     free(a->cursor_px);
     free(a->config_path);
-    opts_destroy(&app_config_spec, &a->config);
+    wui_tk_options_destroy(&app_config_spec, &a->config);
     free_args(a->argv);
     free(a);
 }
@@ -603,7 +613,7 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
         *status = 1;
         return NULL;
     }
-    int parsed = opts_load(&app_config_spec, &a->config, argc, argv, &a->config_path);
+    int parsed = wui_tk_options_load(&app_config_spec, &a->config, argc, argv, &a->config_path);
     if (parsed) {
         *status = parsed == 1 ? 0 : parsed;
         app_free(a);
@@ -619,16 +629,16 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
     /* The renderer comes before the font system, so a GPU device can start
      * while the process holds little else. */
     bool cpu_mode = app_wants_cpu(a);
-    struct render_options ro = {
+    wui_tk_renderer_desc ro = {
         .disable_gpu = cpu_mode,
     };
     if (a->config.lightweight) {
         ro.cache_bytes = (ptrdiff_t)1 << 20;
-        ro.threads = 1;
+        ro.cpu_threads = 1;
         if (a->config.terminal.scrollback == WSAP_VTCORE_SCROLLBACK_DEFAULT)
             a->config.terminal.scrollback = 2000;
     }
-    a->renderer = renderer_create(&ro);
+    a->renderer = wui_tk_renderer_create(&ro);
     if (!a->renderer) {
         fprintf(stderr, "wsap_term: cannot create the renderer\n");
         *status = 1;
@@ -636,18 +646,17 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
         return NULL;
     }
     /* A failed start is not an error: the first window then gets a CPU
-     * surface, as it does when renderer_device() fails. */
+     * surface, as it does when wui_tk_renderer_native_gpu_device() fails. */
     if (gpu_first)
-        renderer_start_gpu(a->renderer);
-    struct font_settings fs = app_config_font_settings(&a->config);
-    font_apply_settings(NULL, &fs);
-    a->render_started = render_init();
-    if (!a->render_started) {
-        fprintf(stderr, "wsap_term: cannot start the font system\n");
-        *status = 1;
-        app_free(a);
-        return NULL;
-    }
+        wui_tk_renderer_start_gpu(a->renderer);
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_font_settings fs = app_config_font_settings(&a->config);
+    wui_tk_font_apply_settings(NULL, &fs);
+    wui_tk_srgb_build_luts();
+    wui_tk_cell_font_init();
+    a->render_started = true;
     a->loop = yasl_loop_create();
     if (!a->loop) {
         perror("loop_create");
@@ -661,24 +670,35 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
         app_free(a);
         return NULL;
     }
-    a->look = look_create(app_identity_current(), a->config.theme);
-    if (!a->look) {
+    if (wui_tk_look_init_catalog(&a->look, (wui_tk_str){0}, NULL) != WUI_TK_OK) {
         *status = 1;
         app_free(a);
         return NULL;
     }
+    wui_tk_look_set_identity(&a->look, wui_tk_app_identity_current());
+#ifdef WSAP_DEV_THEMES_DIR
+    wui_tk_look_set_dev_themes_dir(&a->look, wui_tk_cstr(WSAP_DEV_THEMES_DIR));
+#endif
+    if (a->config.theme) {
+        wui_tk_str theme = wui_tk_str_trim(wui_tk_cstr(a->config.theme));
+        if (!wui_tk_str_is_empty(theme) &&
+            wui_tk_look_apply_name(&a->look, theme) != WUI_TK_OK) {
+            fprintf(stderr, "[%s] unknown theme '%.*s'\n", app_name(),
+                    (int)theme.len, theme.data ? theme.data : "");
+        }
+    }
     refresh_palette(a);
-    window_host_init(&a->host, a->loop, &a->config.window,
-                     &(struct window_host_hooks){
-                         .empty = host_empty,
-                         .quit = host_quit,
-                         .reopen = host_reopen,
-                         .command = host_command,
-                         .service = host_service,
-                         .wake = host_wake_window,
-                         .ud = a,
-                     });
-    look_set_listener(a->look, look_changed, a);
+    wui_tk_yasl_host_init(&a->host, a->loop, &a->config.window,
+                          &(wui_tk_yasl_host_hooks){
+                              .empty = host_empty,
+                              .quit = host_quit,
+                              .reopen = host_reopen,
+                              .command = host_command,
+                              .service = host_service,
+                              .wake = host_wake_window,
+                              .ud = a,
+                          });
+    wui_tk_look_set_listener(&a->look, look_changed, a);
     return a;
 }
 
@@ -696,17 +716,17 @@ void app_destroy(struct app *a)
 {
     if (!a)
         return;
-    window_debug_set_hooks(NULL);
+    wui_tk_yasl_debug_set_hooks(NULL);
     app_stop(a);
-    window_host_reap(&a->host);
+    wui_tk_yasl_host_reap(&a->host);
     if (a->renderer) {
-        renderer_destroy(a->renderer);
+        wui_tk_renderer_destroy(a->renderer);
         a->renderer = NULL;
     }
     /* The host reaps the windows, and each window gives its tabs back to the
      * model. A destroying host runs no more service steps. The model then
      * destroys what is left, such as the tab of a drag that did not end. */
-    window_host_destroy(&a->host);
+    wui_tk_yasl_host_destroy(&a->host);
     app_tab_model_fini(&a->tabs);
     yasl_loop_unwatch_signals(a->loop);
     app_free(a);
@@ -714,20 +734,20 @@ void app_destroy(struct app *a)
 
 int app_run(struct app *a)
 {
-    latency_probe_init();
+    wui_tk_latency_probe_init();
     if (!app_watch_signals(a) ||
-        !app_open_terminal(a, 0, NULL, (struct vector2i){0}))
+        !app_open_terminal(a, 0, NULL, (wui_tk_vec2i){0}))
         return 1;
-    window_debug_set_hooks(&(struct window_debug_hooks){
+    wui_tk_yasl_debug_set_hooks(&(wui_tk_yasl_debug_hooks){
         .option_set = host_option_set, .ud = a,
     });
     const char *sock = a->config.debug_socket;
     if (sock)
-        window_debug_server_start(a->loop, &a->host, sock);
+        wui_tk_yasl_debug_server_start(a->loop, &a->host, sock);
     app_runtime_trim_heap();
     int result = run_loop(a);
     if (sock)
-        window_debug_server_stop();
+        wui_tk_yasl_debug_server_stop();
     return result;
 }
 
@@ -737,7 +757,7 @@ static int run_loop(struct app *a)
     unsigned stats_ms = a->config.stats_ms > 0 ? (unsigned)a->config.stats_ms : 0;
     if (!app_stats_start(&a->stats, a->loop, &a->host, stats_ms))
         return 1;
-    if (!signal_ignore(SIGPIPE, &old_pipe)) {
+    if (!wui_tk_signal_ignore(SIGPIPE, &old_pipe)) {
         app_stats_stop(&a->stats);
         return 1;
     }
@@ -745,13 +765,13 @@ static int run_loop(struct app *a)
     if (result < 0)
         fprintf(stderr, "[%s] loop: %s\n", app_name(), strerror(-result));
     app_stats_stop(&a->stats);
-    signal_restore(SIGPIPE, &old_pipe);
+    wui_tk_signal_restore(SIGPIPE, &old_pipe);
     return result < 0 ? 1 : 0;
 }
 
 static void app_stop(struct app *a)
 {
     while (a->host.count > 0)
-        window_close(a->host.windows[a->host.count - 1]);
+        wui_tk_yasl_window_close(a->host.windows[a->host.count - 1]);
     yasl_loop_quit(a->loop);
 }

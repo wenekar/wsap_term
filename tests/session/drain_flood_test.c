@@ -10,9 +10,10 @@
 #include <unistd.h>
 
 #include "session/session.h"
-#include "util/time.h"
 #include "wsap_vtcore/wsap_vtcore.h"
 #include "yasl/yasl.h"
+
+#include <wui_tk/types.h>
 
 /*
  * A test of a flood of PTY output.
@@ -264,7 +265,7 @@ int main(void)
         .scrollback = FLOOD_LINES,
     }));
     session_set_host(&s, &HOST, &w);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(120000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(120000), on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
 
     int status = 0;

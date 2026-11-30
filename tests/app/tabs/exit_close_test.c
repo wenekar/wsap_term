@@ -4,10 +4,11 @@
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/window.h"
-#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <yasl/yasl.h>
 
-static void step_until_closed(struct window_host *host)
+static void step_until_closed(wui_tk_yasl_host *host)
 {
     uint64_t deadline = yasl_time_ns() + 5000000000ull;
     while (host->count > 0 && yasl_time_ns() < deadline)
@@ -18,16 +19,16 @@ static void step_until_closed(struct window_host *host)
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "printf '\\a'", (struct vector2i){ .x = 800, .y = 480 });
+    test_app_init(&app, "printf '\\a'", (wui_tk_vec2i){ .x = 800, .y = 480 });
     app.app->config.terminal.visual_bell = true;
     assert(app_watch_signals(app.app));
-    struct window_host *host = &app.app->host;
+    wui_tk_yasl_host *host = &app.app->host;
 
-    struct window *w = test_terminal_window(app.app);
+    wui_tk_yasl_window *w = test_terminal_window(app.app);
     assert(w);
     assert(app_tabs_new(w));
     step_until_closed(host);
-    window_host_reap(host);
+    wui_tk_yasl_host_reap(host);
 
     uint64_t end = yasl_time_ns() + 300000000ull;
     while (yasl_time_ns() < end)

@@ -8,10 +8,11 @@
  * frame. These cases go through render_draw() and check the pixels and the
  * damage of that path against a canvas that the framebuffer holds.
  */
+#include <wui_tk/color.h>
 #include "helpers/render_draw.h"
 
-static struct font_instance *font;
-static struct renderer *rend;
+static wui_tk_font_instance *font;
+static wui_tk_renderer *rend;
 static int cw, ch;
 
 #define COLS 40
@@ -27,22 +28,22 @@ struct fixture {
     int calls;
     bool provide;
     /* The size that the renderer asked for. */
-    struct vector2i asked_size;
+    wui_tk_vec2i asked_size;
     /* The frame asks for a drawable, so the GPU decides the frame first. */
     bool attempt;
 };
 
-static struct vector2i canvas_size(void)
+static wui_tk_vec2i canvas_size(void)
 {
-    return (struct vector2i){ .x = COLS * cw, .y = ROWS * ch };
+    return (wui_tk_vec2i){ .x = COLS * cw, .y = ROWS * ch };
 }
 
-static uint32_t *supply(void *ud, struct vector2i size)
+static uint32_t *supply(void *ud, wui_tk_vec2i size)
 {
     struct fixture *f = ud;
     f->calls++;
     f->asked_size = size;
-    if (!f->provide || !vector2i_eq(size, canvas_size()))
+    if (!f->provide || !wui_tk_vec2i_eq(f->asked_size, canvas_size()))
         return NULL;
     return f->lazy.px;
 }
@@ -65,7 +66,7 @@ static void fx_open(struct fixture *f)
                  100 + i, i + 1 < ROWS ? "\r\n" : "");
         tterm_feed(&f->tt, line);
     }
-    struct vector2i c = canvas_size();
+    wui_tk_vec2i c = canvas_size();
     tcanvas_init(&f->lazy, c.x, c.y);
     tcanvas_init(&f->ref, c.x, c.y);
     f->before = malloc(tcanvas_px(&f->ref) * sizeof(uint32_t));
@@ -83,9 +84,9 @@ static void fx_close(struct fixture *f)
 /* One frame with no canvas in the framebuffer. The renderer must take the
  * canvas from the supplier. `attempt` adds the request for a drawable, so
  * the frame asks the GPU first. */
-static struct render_result draw_demand(struct fixture *f, const struct render_frame *frame)
+static wui_tk_grid_result draw_demand(struct fixture *f, const struct render_frame *frame)
 {
-    struct framebuffer fb = {
+    wui_tk_framebuffer fb = {
         .size = f->ref.size,
         .fresh = f->lazy.fresh,
         .history = &f->lazy.history,
@@ -106,12 +107,12 @@ static void draw_both(struct fixture *f, const char *what)
     memcpy(f->before, f->lazy.px, tcanvas_px(&f->lazy) * sizeof(uint32_t));
     int calls = f->calls;
     f->attempt = false;
-    struct render_result demand = draw_demand(f, &frame);
+    wui_tk_grid_result demand = draw_demand(f, &frame);
     TCHECK(f->calls == calls + 1, "%s: the supplier ran %d times for one frame", what,
            f->calls - calls);
-    TCHECK(vector2i_eq(f->asked_size, f->ref.size), "%s: the supplier saw %dx%d", what,
+    TCHECK(wui_tk_vec2i_eq(f->asked_size, f->ref.size), "%s: the supplier saw %dx%d", what,
            f->asked_size.x, f->asked_size.y);
-    struct render_result held = tdraw(rend, &f->ref, &frame);
+    wui_tk_grid_result held = tdraw(rend, &f->ref, &frame);
     TCHECK(!demand.presented, "%s: a canvas-only frame presented", what);
     tcheck_same(what, f->lazy.px, f->ref.px, f->ref.size);
     tcheck_damage(what, f->before, f->lazy.px, f->ref.size, &demand.damage);
@@ -157,9 +158,10 @@ static void test_failed_supplier(void)
     int calls = f.calls;
     const struct terminal_frame *tf = tterm_frame(&f.tt, true);
     struct render_frame frame = tframe(tf, font, f.ref.size);
-    struct render_result res = draw_demand(&f, &frame);
+    wui_tk_grid_result res = draw_demand(&f, &frame);
     TCHECK(f.calls == calls + 1, "the supplier did not run for the failed frame");
-    TCHECK(res.damage.any && res.damage.all, "a frame without a canvas must report full damage");
+    TCHECK(!wui_tk_damage_is_empty(&res.damage) && wui_tk_damage_is_all(&res.damage),
+           "a frame without a canvas must report full damage");
     TCHECK(!res.presented, "a frame without a canvas presented");
     /* The canvas is untouched. */
     tcheck_same("failed supplier", f.lazy.px, f.ref.px, f.ref.size);
@@ -169,7 +171,7 @@ static void test_failed_supplier(void)
     tf = tterm_frame(&f.tt, true);
     frame = tframe(tf, font, f.ref.size);
     res = draw_demand(&f, &frame);
-    TCHECK(res.damage.all, "the frame after a failure must paint every pixel");
+    TCHECK(wui_tk_damage_is_all(&res.damage), "the frame after a failure must paint every pixel");
     tdraw(rend, &f.ref, &frame);
     tcheck_same("after failure", f.lazy.px, f.ref.px, f.ref.size);
     fx_close(&f);
@@ -182,9 +184,10 @@ static void test_no_canvas(void)
     fx_open(&f);
     const struct terminal_frame *tf = tterm_frame(&f.tt, true);
     struct render_frame frame = tframe(tf, font, f.ref.size);
-    struct framebuffer fb = { .size = f.ref.size, .history = &f.lazy.history };
-    struct render_result res = render_draw(rend, &fb, &frame);
-    TCHECK(res.damage.any && res.damage.all, "a frame with no canvas must report full damage");
+    wui_tk_framebuffer fb = { .size = f.ref.size, .history = &f.lazy.history };
+    wui_tk_grid_result res = render_draw(rend, &fb, &frame);
+    TCHECK(!wui_tk_damage_is_empty(&res.damage) && wui_tk_damage_is_all(&res.damage),
+           "a frame with no canvas must report full damage");
     TCHECK(!res.presented, "a frame with no canvas presented");
     TCHECK(fb.pixels == NULL, "a frame with no supplier got pixels");
     fx_close(&f);
@@ -205,33 +208,41 @@ static void test_drawable_attempt(void)
     struct render_frame frame = tframe(tf, font, f.ref.size);
     int calls = f.calls;
     f.attempt = true;
-    struct render_result res = draw_demand(&f, &frame);
-    if (renderer_device(rend)) {
-        TCHECK(!res.damage.any && !res.presented, "a dropped frame must damage nothing");
+    wui_tk_grid_result res = draw_demand(&f, &frame);
+    if (wui_tk_renderer_gpu(rend)) {
+        TCHECK(wui_tk_damage_is_empty(&res.damage) && !res.presented,
+               "a dropped frame must damage nothing");
         TCHECK(f.calls == calls, "a dropped frame took a canvas");
     } else {
         TCHECK(f.calls == calls + 1, "the CPU-only build must take the canvas and paint");
-        TCHECK(!res.presented && res.damage.any, "the CPU-only build must paint the frame");
+        TCHECK(!res.presented && !wui_tk_damage_is_empty(&res.damage),
+               "the CPU-only build must paint the frame");
     }
     fx_close(&f);
 }
 
 int main(void)
 {
-    TCHECK(render_init(), "render_init");
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    font = font_instance_default();
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    font = wui_tk_font_instance_default();
     TCHECK(font, "font");
-    cw = font_instance_metrics(font)->cell_w;
-    ch = font_instance_metrics(font)->cell_h;
-    rend = renderer_create(NULL);
+    cw = wui_tk_font_instance_metrics(font)->cell_w;
+    ch = wui_tk_font_instance_metrics(font)->cell_h;
+    rend = wui_tk_renderer_create(NULL);
     TCHECK(rend, "renderer");
     test_on_demand_canvas();
     test_failed_supplier();
     test_no_canvas();
     test_drawable_attempt();
-    renderer_destroy(rend);
-    render_shutdown();
+    wui_tk_renderer_destroy(rend);
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     puts("PASS: cpu canvas");
     return 0;
 }

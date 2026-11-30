@@ -5,13 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "input/input.h"
-#include "ui/yasl/window.h"
-#include "util/geom.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/input.h>
+#include <wui_tk/scene.h>
 
-struct font_instance;
-struct ui_image;
-struct ui_widget;
+struct wui_tk_widget;
 struct wsap_vtcore;
 struct wsap_vtcore_theme;
 
@@ -31,11 +30,11 @@ struct app_tab_content_ops {
     void (*destroy)(void *content);
     /* Binds the content to `window`. A NULL `window` means that the content
      * is in transfer. */
-    void (*set_window)(void *content, struct window *window);
+    void (*set_window)(void *content, wui_tk_yasl_window *window);
     /* The root widget of the content, or NULL. */
-    struct ui_widget *(*widget)(void *content);
+    struct wui_tk_widget *(*widget)(void *content);
     /* The widget that takes the default keyboard focus, or NULL. */
-    struct ui_widget *(*input)(void *content);
+    struct wui_tk_widget *(*input)(void *content);
     /* The title of the content, or NULL. */
     const char *(*title)(const void *content);
     /* The background color of the content. */
@@ -61,7 +60,7 @@ struct app_tab_content_ops {
     void (*drop_hover)(void *content, bool over);
     /* Runs the content command for `sc`. Returns true when the content size
      * may have changed. */
-    bool (*shortcut)(void *content, input_command_id sc);
+    bool (*shortcut)(void *content, wui_tk_command_id sc);
     /* Scrolls the content to its end. */
     void (*scroll_bottom)(void *content);
     /* Writes the working directory of the content to `out`. Returns false
@@ -72,8 +71,8 @@ struct app_tab_content_ops {
      * device pixels. `state` belongs to the preview. Returns false on
      * failure. Zero `image->pixels` on success means: show the title only.
      */
-    bool (*thumbnail)(void *content, struct vector2i max_size, void **state,
-                      struct ui_image *image);
+    bool (*thumbnail)(void *content, wui_tk_vec2i max_size, void **state,
+                      wui_tk_image_ref *image);
 };
 
 /* One tab. A live tab has content and no retire time. A closing tab keeps
@@ -85,7 +84,7 @@ struct app_tab {
     char *label;
     uint64_t retire_at_ms;
     /* The window that holds the tab, or NULL. The model borrows it. */
-    struct window *window;
+    wui_tk_yasl_window *window;
 };
 
 /* The title of the content of `tab`, or NULL. */
@@ -104,18 +103,18 @@ static inline bool app_tab_exited(const struct app_tab *tab)
 
 /* Opens an app window. A nonzero tab is a tab that no window holds. The
  * window holds it only on success. */
-typedef struct window *(*app_tabs_open_window_fn)(void *ud, app_tab_id tab,
-                                                  const char *cwd,
-                                                  struct vector2i size);
+typedef wui_tk_yasl_window *(*app_tabs_open_window_fn)(void *ud, app_tab_id tab,
+                                                        const char *cwd,
+                                                        wui_tk_vec2i size);
 
 /* The tab that a native drag moves. A zero value means no drag. */
 struct app_tab_flight {
-    struct window *over;
-    struct window_logical_point grab;
-    struct window_host *host;
+    wui_tk_yasl_window *over;
+    wui_tk_yasl_logical_point grab;
+    wui_tk_yasl_host *host;
     app_tabs_open_window_fn open_window;
     void *ud;
-    struct vector2i size;
+    wui_tk_vec2i size;
     /* The dragged tab, or 0. A carry window can hold it during the drag. */
     app_tab_id tab;
     bool running;

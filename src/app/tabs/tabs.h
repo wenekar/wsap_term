@@ -6,31 +6,31 @@
 
 #include <wsap_vtcore/wsap_vtcore.h>
 #include "app/tabs/model.h"
-#include "input/input.h"
-#include "util/geom.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/input.h>
+#include <wui_tk/scene.h>
 
 struct app_tabs;
-struct window;
-struct ui_image;
-struct ui_scene;
 
 /* The time that a closing tab keeps its bar entry. The app retires the
  * entry and its content after this time. */
 #define APP_TABS_CLOSE_MS 200
 
 typedef void (*app_tabs_preview_release_fn)(void *state);
-typedef bool (*app_tabs_scene_paint_fn)(void *ud, struct font_instance *font,
+typedef bool (*app_tabs_scene_paint_fn)(void *ud, wui_tk_font_instance *font,
                                         uint32_t *pixels,
-                                        struct vector2i size,
-                                        const struct ui_scene *scene);
+                                        wui_tk_vec2i size,
+                                        const wui_tk_scene *scene);
 
 /*
  * Creates the content of a new tab. The model owns the result. `font_size`
  * is the size of the active tab, or 0. Returns NULL on failure.
  */
-typedef void *(*app_tabs_create_content_fn)(void *ud, struct window *window,
+typedef void *(*app_tabs_create_content_fn)(void *ud, wui_tk_yasl_window *window,
                                             const char *cwd,
-                                            struct vector2i content_size,
+                                            wui_tk_vec2i content_size,
                                             int font_size);
 
 struct app_tabs_spec {
@@ -56,47 +56,47 @@ struct app_tabs_spec {
     bool empty;
 };
 
-bool app_tabs_mount(struct window *window, const struct app_tabs_spec *spec);
-bool app_tabs_is(const struct window *window);
+bool app_tabs_mount(wui_tk_yasl_window *window, const struct app_tabs_spec *spec);
+bool app_tabs_is(const wui_tk_yasl_window *window);
 
 /* The active content, or NULL. The model owns it. */
-void *app_tabs_active(const struct window *window);
+void *app_tabs_active(const wui_tk_yasl_window *window);
 /* Returns the count of live tabs. */
-int app_tabs_count(const struct window *window);
-int app_tabs_active_index(const struct window *window);
+int app_tabs_count(const wui_tk_yasl_window *window);
+int app_tabs_active_index(const wui_tk_yasl_window *window);
 /* Returns the height in pixels that the window reserves above the content:
  * the title bar strip of a window whose content covers the system title bar,
  * or else the tab bar, which is 0 while the bar is hidden. */
-int app_tabs_bar_height(const struct window *window);
+int app_tabs_bar_height(const wui_tk_yasl_window *window);
 
-bool app_tabs_new(struct window *window);
-bool app_tabs_new_window(struct window *window);
-void app_tabs_close(struct window *window, int index);
-void app_tabs_select(struct window *window, int index);
-void app_tabs_reorder(struct window *window, int from, int to);
+bool app_tabs_new(wui_tk_yasl_window *window);
+bool app_tabs_new_window(wui_tk_yasl_window *window);
+void app_tabs_close(wui_tk_yasl_window *window, int index);
+void app_tabs_select(wui_tk_yasl_window *window, int index);
+void app_tabs_reorder(wui_tk_yasl_window *window, int from, int to);
 
 /*
  * Moves the tab at `index` from window `from` to window `to` at `slot`.
  * Appends to the end when `slot` is negative.
  * Returns true on success, or false on transfer failure.
  */
-bool app_tabs_move(struct window *from, int index, struct window *to, int slot);
+bool app_tabs_move(wui_tk_yasl_window *from, int index, wui_tk_yasl_window *to, int slot);
 /*
  * Detaches the tab at `index` from `window` into a newly created window.
  * Returns the new window pointer, or NULL on failure.
  */
-struct window *app_tabs_detach(struct window *window, int index);
+wui_tk_yasl_window *app_tabs_detach(wui_tk_yasl_window *window, int index);
 
-void app_tabs_set_theme(struct window *window,
+void app_tabs_set_theme(wui_tk_yasl_window *window,
                         const struct wsap_vtcore_theme *theme);
 /* Runs the tab management shortcut `sc` for `window`. */
-void app_tabs_shortcut(struct window *window, input_command_id sc);
+void app_tabs_shortcut(wui_tk_yasl_window *window, wui_tk_command_id sc);
 /*
  * Retires expired closing tabs in `model` relative to `now_ms`.
  * Destroys associated content and releases bar entries.
  */
 void app_tabs_service(struct app_tab_model *model, uint64_t now_ms);
 /* Updates UI layout and content mount geometry for the active tab in `window`. */
-void app_tabs_relayout(struct window *window);
+void app_tabs_relayout(wui_tk_yasl_window *window);
 
 #endif

@@ -1,15 +1,12 @@
 #include "terminal/internal.h"
 #include "terminal/graphics.h"
 
-#include "input/input.h"
-#include "input/keybind.h"
-#include "platform/platform.h"
+#include <wui_tk/css.h>
+#include <wui_tk/input.h>
+#include <wui_tk/platform.h>
 #include "terminal/drop.h"
-#include "ui/paint.h"
-#include "paint/text_run.h"
-#include "ui/css.h"
-#include "ui/surface.h"
-#include "ui/widget_ops.h"
+#include <wui_tk/scene.h>
+#include <wui_tk/unicode.h>
 #include <wsap_vtcore/unicode/grapheme.h>
 #include <wsap_vtcore/unicode/utf8.h>
 
@@ -17,31 +14,32 @@
 #include <string.h>
 #include <strings.h>
 
-static struct terminal *view_terminal(const struct ui_widget *widget)
+static struct terminal *view_terminal(const struct wui_tk_widget *widget)
 {
     return terminal_of_view(widget);
 }
 
-static struct terminal_view *view_of(const struct ui_widget *widget)
+static struct terminal_view *view_of(const struct wui_tk_widget *widget)
 {
-    return ui_container_of((struct ui_widget *)widget, struct terminal_view,
-                           widget);
+    return WUI_TK_CONTAINER_OF((struct wui_tk_widget *)widget,
+                               struct terminal_view, widget);
 }
 
-static enum pointer_kind pointer_kind(enum ui_pointer_kind k)
+static wui_tk_ptr_kind pointer_kind(wui_tk_pointer_kind k)
 {
     switch (k) {
-    case UI_POINTER_PRESS:   return PTR_PRESS;
-    case UI_POINTER_RELEASE: return PTR_RELEASE;
-    case UI_POINTER_MOTION:  return PTR_MOTION;
-    case UI_POINTER_SCROLL:  return PTR_SCROLL;
-    default:                 return PTR_LEAVE;
+    case WUI_TK_POINTER_PRESS:   return WUI_TK_PTR_PRESS;
+    case WUI_TK_POINTER_RELEASE: return WUI_TK_PTR_RELEASE;
+    case WUI_TK_POINTER_MOTION:  return WUI_TK_PTR_MOTION;
+    case WUI_TK_POINTER_SCROLL:  return WUI_TK_PTR_SCROLL;
+    default:                     return WUI_TK_PTR_LEAVE;
     }
 }
 
 static void changed(struct terminal_view *view)
 {
-    ui_widget_invalidate(&view->widget, UI_WIDGET_INVALIDATE_PAINT);
+    wui_tk_widget_invalidate_flags(&view->widget,
+                                   WUI_TK_WIDGET_INVALIDATE_PAINT);
 }
 
 int terminal_row_cell_width(const struct terminal *t, int row)
@@ -64,7 +62,7 @@ int terminal_row_cols(const struct terminal *t, int row)
     return cols > 0 ? cols : 1;
 }
 
-static struct vector2i cell_at(const struct terminal *t, struct vector2i local)
+static wui_tk_vec2i cell_at(const struct terminal *t, wui_tk_vec2i local)
 {
     int ch = terminal_font_metrics(t)->cell_h;
     int y = ch > 0 && local.y >= 0 ? local.y / ch : -1;
@@ -74,7 +72,7 @@ static struct vector2i cell_at(const struct terminal *t, struct vector2i local)
     if (cw > terminal_font_metrics(t)->cell_w &&
         x >= terminal_row_cols(t, y))
         x = terminal_row_cols(t, y) - 1;
-    return (struct vector2i){ .x = x, .y = y };
+    return (wui_tk_vec2i){ .x = x, .y = y };
 }
 
 bool terminal_pointer_selects_text(const struct wsap_vtcore *t)
@@ -85,10 +83,10 @@ bool terminal_pointer_selects_text(const struct wsap_vtcore *t)
     return m.mouse == WSAP_VTCORE_MOUSE_OFF && !m.alternate;
 }
 
-_Static_assert(POINTER_BUTTON_NONE == (int)WSAP_VTCORE_MOUSE_BUTTON_NONE &&
-               POINTER_BUTTON_EXTRA_4 == (int)WSAP_VTCORE_MOUSE_BUTTON_EXTRA_4 &&
-               POINTER_WHEEL_UP == (int)WSAP_VTCORE_MOUSE_WHEEL_UP &&
-               POINTER_WHEEL_RIGHT == (int)WSAP_VTCORE_MOUSE_WHEEL_RIGHT,
+_Static_assert(WUI_TK_POINTER_BUTTON_NONE == (int)WSAP_VTCORE_MOUSE_BUTTON_NONE &&
+               WUI_TK_POINTER_BUTTON_EXTRA_4 == (int)WSAP_VTCORE_MOUSE_BUTTON_EXTRA_4 &&
+               WUI_TK_POINTER_WHEEL_UP == (int)WSAP_VTCORE_MOUSE_WHEEL_UP &&
+               WUI_TK_POINTER_WHEEL_RIGHT == (int)WSAP_VTCORE_MOUSE_WHEEL_RIGHT,
                "pointer and term mouse buttons differ");
 
 /* Mode 1007 sends one cursor key for each wheel line. Keep each encode
@@ -124,8 +122,8 @@ static void send_alternate_scroll(struct terminal *t,
     }
 }
 
-static bool report_mouse(struct terminal *t, const struct ui_pointer_event *p,
-                         struct vector2i local)
+static bool report_mouse(struct terminal *t, const wui_tk_pointer_event *p,
+                         wui_tk_vec2i local)
 {
     struct wsap_vtcore_mouse_event mev = {
         .pos = term_vec_from_geom(cell_at(t, local)),
@@ -134,7 +132,7 @@ static bool report_mouse(struct terminal *t, const struct ui_pointer_event *p,
         .mods = p->mods,
         .scroll_lines = p->scroll_lines,
         .scroll_delta = p->scroll_delta,
-        .kind = (enum wsap_vtcore_mouse_event_kind)pointer_kind(p->kind),
+        .kind = (enum wsap_vtcore_mouse_event_kind)pointer_kind((wui_tk_pointer_kind)p->kind),
     };
     struct wsap_vtcore_modes modes = terminal_input_modes(t);
     if (alternate_scroll(&mev, &modes)) {
@@ -155,10 +153,10 @@ static void scroll_lines(struct terminal *t, int lines)
     terminal_show_scrollbar(t);
 }
 
-static void select_text(struct terminal *t, const struct ui_pointer_event *p,
-                        struct vector2i local, uint64_t now_ms)
+static void select_text(struct terminal *t, const wui_tk_pointer_event *p,
+                        wui_tk_vec2i local, uint64_t now_ms)
 {
-    struct vector2i cell = cell_at(t, local);
+    wui_tk_vec2i cell = cell_at(t, local);
     int cw = terminal_row_cell_width(t, cell.y);
     /* A wide row uses two grid columns for one cell. */
     bool double_w = cw > terminal_font_metrics(t)->cell_w;
@@ -167,22 +165,22 @@ static void select_text(struct terminal *t, const struct ui_pointer_event *p,
         right_half = true;
     else
         right_half = local.x >= 0 && cw > 0 && local.x % cw >= cw / 2;
-    struct window *w = t->window;
-    t->selection.double_click_ms = w ? window_double_click_ms(w) : 0;
+    wui_tk_yasl_window *w = t->window;
+    t->selection.double_click_ms = w ? wui_tk_yasl_window_double_click_ms(w) : 0;
     selection_handle_pointer(&t->selection, t->session.term, cell,
-                             right_half, pointer_kind(p->kind), now_ms);
-    if (p->kind == UI_POINTER_RELEASE &&
+                             right_half, pointer_kind((wui_tk_pointer_kind)p->kind), now_ms);
+    if (p->kind == WUI_TK_POINTER_RELEASE &&
         wsap_vtcore_has_selection(t->session.term)) {
         char *text = wsap_vtcore_selection_text(t->session.term);
-        if (text && w && window_surface(w))
-            window_copy(w, YASL_PRIMARY, text);
+        if (text && w && wui_tk_yasl_window_surface(w))
+            wui_tk_yasl_window_copy(w, WUI_TK_YASL_PRIMARY, text);
         wsap_vtcore_text_free(text);
     }
 }
 
 static void secondary_press(struct terminal *t,
-                            const struct ui_pointer_event *p,
-                            struct vector2i local)
+                            const wui_tk_pointer_event *p,
+                            wui_tk_vec2i local)
 {
     if (terminal_pointer_selects_text(t->session.term))
         terminal_open_ctx_menu(t, p->pos);
@@ -192,8 +190,8 @@ static void secondary_press(struct terminal *t,
 
 static bool pointer_is_local(const struct terminal *t)
 {
-    struct window *w = t->window;
-    return w && ((window_modifiers(w) & INPUT_MOD_SHIFT) ||
+    wui_tk_yasl_window *w = t->window;
+    return w && ((wui_tk_yasl_window_modifiers(w) & WUI_TK_INPUT_MOD_SHIFT) ||
                  terminal_pointer_selects_text(t->session.term));
 }
 
@@ -201,14 +199,14 @@ static bool pointer_is_local(const struct terminal *t)
  * redo, and cut belong to the shell. Copy belongs to the shell only when
  * there is no selection. */
 static bool edit_key_for_shell(const struct terminal *t,
-                               input_command_id command)
+                               wui_tk_command_id command)
 {
     switch (command) {
-    case INPUT_COMMAND_UNDO:
-    case INPUT_COMMAND_REDO:
-    case INPUT_COMMAND_CUT:
+    case WUI_TK_COMMAND_UNDO:
+    case WUI_TK_COMMAND_REDO:
+    case WUI_TK_COMMAND_CUT:
         return true;
-    case INPUT_COMMAND_COPY:
+    case WUI_TK_COMMAND_COPY:
         return !wsap_vtcore_has_selection(t->session.term);
     default:
         return false;
@@ -266,95 +264,95 @@ static void held_record(struct held_records r, unsigned id,
     }
 }
 
-static bool view_event(struct ui_widget *widget, const struct ui_event *event)
+static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *event)
 {
     struct terminal_view *view = view_of(widget);
     struct terminal *t = view_terminal(widget);
-    struct window *w = t->window;
+    wui_tk_yasl_window *w = t->window;
     struct wsap_vtcore *term = t->session.term;
-    if (event->kind == UI_EVENT_CAPTURE_LOST) {
+    if (event->kind == WUI_TK_EVENT_CAPTURE_LOST) {
         bool opening_link = view->opening_link;
         view->opening_link = false;
         if (!opening_link)
             t->selection.pressed = false;
         return true;
     }
-    if (event->kind == UI_EVENT_KEY) {
-        const struct input_key_event *key = event->data.key.native;
+    if (event->kind == WUI_TK_EVENT_KEY) {
+        const wui_tk_input_key_event *key = event->data.key.native;
         /* A key that the keymap binds belongs to its command. The terminal
          * declines it, so the keymap of the window in step 3 runs the
          * command. The lookup reads the command scope of the key surface,
          * as step 3 does. A key that the shell owns goes to the encoder,
          * which sends the key that the user pressed. */
         if (key) {
-            unsigned id = input_key_id(key);
+            unsigned id = wui_tk_input_key_id(key);
             struct held_records records = held_records_of(t);
             /* A repeat or a release follows its press. The app copy clears
              * the selection, and a reload can bind a key while it is held,
              * so a new decision could send part of a key to the wrong
              * owner. */
             enum held_route route = HELD_UNKNOWN;
-            if (key->action != INPUT_PRESS) {
+            if (key->action != WUI_TK_INPUT_PRESS) {
                 route = held_route(records, id);
-                if (key->action == INPUT_RELEASE)
+                if (key->action == WUI_TK_INPUT_RELEASE)
                     held_record(records, id, HELD_UNKNOWN);
             }
             /* A press always decides again, so a stale record never takes
              * a press. A repeat or a release that has no record decides by
              * itself, for example when the press went to another widget. */
             if (route == HELD_UNKNOWN) {
-                input_command_id command = input_keymap_lookup_scoped(
-                    window_keymap(w), key,
-                    ui_surface_command_scope(ui_widget_surface(widget)));
-                route = command != INPUT_COMMAND_NONE &&
+                wui_tk_command_id command = wui_tk_keymap_lookup_scoped(
+                    wui_tk_yasl_window_keymap(w), key,
+                    wui_tk_surface_command_scope(wui_tk_widget_surface(widget)));
+                route = command != WUI_TK_COMMAND_NONE &&
                         !edit_key_for_shell(t, command)
                     ? HELD_DECLINED : HELD_SHELL;
-                if (key->action == INPUT_PRESS)
+                if (key->action == WUI_TK_INPUT_PRESS)
                     held_record(records, id, route);
             }
             if (route == HELD_DECLINED)
                 return false;
         }
         if (!key || !terminal_key(t, key))
-            ui_surface_keep_key_text(ui_widget_surface(widget));
+            wui_tk_surface_keep_key_text(wui_tk_widget_surface(widget));
         return true;
     }
-    if (event->kind == UI_EVENT_TEXT) {
+    if (event->kind == WUI_TK_EVENT_TEXT) {
         terminal_text(t, event->data.text.data, event->data.text.len);
         return true;
     }
-    if (event->kind != UI_EVENT_POINTER || !term || !w)
+    if (event->kind != WUI_TK_EVENT_POINTER || !term || !w)
         return false;
-    const struct ui_pointer_event *p = &event->data.pointer;
-    struct vector2i local = ui_widget_to_local(widget, p->pos);
-    if (p->kind == UI_POINTER_LEAVE) {
+    const wui_tk_pointer_event *p = &event->data.pointer;
+    wui_tk_vec2i local = wui_tk_widget_to_local(widget, p->pos);
+    if (p->kind == WUI_TK_POINTER_LEAVE) {
         view->hover_link = false;
         return false;
     }
-    if (p->kind == UI_POINTER_PRESS && p->button == 2) {
+    if (p->kind == WUI_TK_POINTER_PRESS && p->button == 2) {
         secondary_press(t, p, local);
         return true;
     }
 
     char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell_at(t, local)));
     view->hover_link = url != NULL;
-    if (view->opening_link && p->button == 0 && p->kind == UI_POINTER_RELEASE) {
+    if (view->opening_link && p->button == 0 && p->kind == WUI_TK_POINTER_RELEASE) {
         view->opening_link = false;
-        ui_widget_release_pointer(widget);
+        wui_tk_widget_release_pointer(widget);
         wsap_vtcore_text_free(url);
         return true;
     }
-    if (url && p->button == 0 && p->kind == UI_POINTER_PRESS &&
-        (p->mods & (INPUT_MOD_CTRL | INPUT_MOD_SUPER))) {
-        platform_open_url(url);
+    if (url && p->button == 0 && p->kind == WUI_TK_POINTER_PRESS &&
+        (p->mods & (WUI_TK_INPUT_MOD_CTRL | WUI_TK_INPUT_MOD_SUPER))) {
+        wui_tk_platform_open_url(url);
         view->opening_link = true;
-        ui_widget_capture_pointer(widget);
+        wui_tk_widget_capture_pointer(widget);
         wsap_vtcore_text_free(url);
         return true;
     }
     wsap_vtcore_text_free(url);
 
-    if (p->kind == UI_POINTER_SCROLL && !ui_pointer_is_horizontal_wheel(p) &&
+    if (p->kind == WUI_TK_POINTER_SCROLL && !wui_tk_pointer_is_horizontal_wheel(p) &&
         (p->scroll_lines || p->scroll_delta != 0.0f)) {
         int lines = p->scroll_lines;
         if (p->scroll_delta != 0.0f) {
@@ -364,10 +362,10 @@ static bool view_event(struct ui_widget *widget, const struct ui_event *event)
         }
         if (!lines)
             return true;
-        struct ui_pointer_event step = *p;
+        wui_tk_pointer_event step = *p;
         step.scroll_lines = lines;
         step.scroll_delta = 0.0f;
-        step.button = lines > 0 ? UI_POINTER_WHEEL_BUTTON : UI_POINTER_WHEEL_BUTTON + 1;
+        step.button = lines > 0 ? WUI_TK_POINTER_WHEEL_UP : WUI_TK_POINTER_WHEEL_DOWN;
         if (!t->selection.pressed && report_mouse(t, &step, local))
             return true;
         scroll_lines(t, lines);
@@ -377,126 +375,125 @@ static bool view_event(struct ui_widget *widget, const struct ui_event *event)
     if (!t->selection.pressed && report_mouse(t, p, local))
         return true;
     if (p->button == 0 && pointer_is_local(t)) {
-        if (p->kind == UI_POINTER_PRESS)
-            ui_widget_capture_pointer(widget);
-        else if (p->kind == UI_POINTER_RELEASE)
-            ui_widget_release_pointer(widget);
+        if (p->kind == WUI_TK_POINTER_PRESS)
+            wui_tk_widget_capture_pointer(widget);
+        else if (p->kind == WUI_TK_POINTER_RELEASE)
+            wui_tk_widget_release_pointer(widget);
         select_text(t, p, local, event->time_ms);
         changed(view);
         return true;
     }
-    if (p->button == 1 && p->kind == UI_POINTER_PRESS) {
-        if (window_surface(w))
-            window_paste(w, YASL_PRIMARY);
+    if (p->button == 1 && p->kind == WUI_TK_POINTER_PRESS) {
+        if (wui_tk_yasl_window_surface(w))
+            wui_tk_yasl_window_paste(w, WUI_TK_YASL_PRIMARY);
         return true;
     }
-    if (p->button >= UI_POINTER_WHEEL_BUTTON)
+    if (p->button >= WUI_TK_POINTER_WHEEL_UP)
         return true;
-    if (p->kind == UI_POINTER_MOTION && p->button == 3)
+    if (p->kind == WUI_TK_POINTER_MOTION && p->button == 3)
         t->selection.pressed = false;
     return false;
 }
 
-static enum ui_cursor view_cursor(const struct ui_widget *widget,
-                                  struct vector2i pos)
+static wui_tk_cursor view_cursor(const struct wui_tk_widget *widget,
+                                 wui_tk_vec2i pos)
 {
     (void)pos;
     const struct terminal_view *view = view_of(widget);
     struct terminal *t = view_terminal(widget);
     if (!t->session.term)
-        return UI_CURSOR_DEFAULT;
+        return WUI_TK_CURSOR_ARROW;
     if (t->selection.pressed)
-        return UI_CURSOR_TEXT;
+        return WUI_TK_CURSOR_TEXT_INPUT;
     if (!pointer_is_local(t))
-        return UI_CURSOR_DEFAULT;
+        return WUI_TK_CURSOR_ARROW;
     if (view->hover_link)
-        return UI_CURSOR_POINTER;
+        return WUI_TK_CURSOR_HAND;
     char *shape = wsap_vtcore_pointer_shape(t->session.term);
-    enum ui_cursor cursor = UI_CURSOR_TEXT;
+    wui_tk_cursor cursor = WUI_TK_CURSOR_TEXT_INPUT;
     if (shape && !strcmp(shape, "pointer"))
-        cursor = UI_CURSOR_POINTER;
+        cursor = WUI_TK_CURSOR_HAND;
     else if (shape && !strcmp(shape, "default"))
-        cursor = UI_CURSOR_DEFAULT;
+        cursor = WUI_TK_CURSOR_ARROW;
     wsap_vtcore_text_free(shape);
     return cursor;
 }
 
 static struct {
-    ui_part_id drop_target;
+    wui_tk_part_id drop_target;
 } view_parts;
 
 static void view_parts_init(void)
 {
     if (view_parts.drop_target)
         return;
-    view_parts.drop_target = ui_part_intern("terminal-drop-target");
+    view_parts.drop_target = wui_tk_part_intern("terminal-drop-target");
 }
 
-static void paint_drop_hover(const struct ui_widget *widget,
-                             struct ui_paint_context *paint)
+static void paint_drop_hover(const struct wui_tk_widget *widget,
+                             wui_tk_paint_context *paint)
 {
-    struct css_style st = ui_widget_part(widget, view_parts.drop_target, 0);
-    float widget_opacity = css_style_effective_opacity(&widget->style);
-    float opacity = widget_opacity * css_style_effective_opacity(&st);
-    struct ui_paint_box_style box = ui_paint_box_style_of(
+    wui_tk_css_style st = wui_tk_widget_part(widget, view_parts.drop_target, 0);
+    float widget_opacity = wui_tk_css_effective_opacity(&widget->style);
+    float opacity = widget_opacity * wui_tk_css_effective_opacity(&st);
+    wui_tk_paint_box_style box = wui_tk_paint_box_style_of(
         &st, &widget->style_scale);
-    box.bg_color = ui_color_opacity(
-        st.has_bg_color ? st.bg_color : 0x3389B4FAu, opacity);
-    box.border_color = ui_color_opacity(
-        st.has_border_color ? st.border_color : 0xFF89B4FAu, opacity);
-    box.border_width = ui_css_resolve_int(st.border_width, 0, 2,
-                                          &widget->style_scale, true);
-    ui_paint_box(paint, ui_paint_bounds(paint), &box, NULL);
+    box.bg_color = wui_tk_color_opacity(
+        (st.has_flags & WUI_TK_CSS_HAS_BG_COLOR) ? st.bg_color
+                                                 : wui_tk_color_from_argb32(0x3389B4FAu),
+        opacity);
+    box.border_color = wui_tk_color_opacity(
+        (st.has_flags & WUI_TK_CSS_HAS_BORDER_COLOR) ? st.border_color
+                                                     : wui_tk_color_from_argb32(0xFF89B4FAu),
+        opacity);
+    box.border_width = wui_tk_css_resolve_int(st.border_width, 0, 2,
+                                              &widget->style_scale, true);
+    wui_tk_paint_box(paint, wui_tk_paint_bounds(paint), &box, NULL);
 }
 
-static void view_paint(const struct ui_widget *widget,
-                       struct ui_paint_context *paint)
+static void view_paint(const struct wui_tk_widget *widget,
+                       wui_tk_paint_context *paint)
 {
     struct terminal_view *view = view_of(widget);
     if (view->drop_hover)
         paint_drop_hover(widget, paint);
     if (view->visual_bell_until_ms > yasl_time_ns() / 1000000)
-        ui_paint_rect(paint, ui_paint_bounds(paint),
-                      ui_color_opacity(0x40FFFFFFu,
-                                       css_style_effective_opacity(&widget->style)));
+        wui_tk_paint_rect(paint, wui_tk_paint_bounds(paint),
+                          wui_tk_color_opacity(
+                              wui_tk_color_from_argb32(0x40FFFFFFu),
+                              wui_tk_css_effective_opacity(&widget->style)));
     const struct terminal_preedit *p = &view->preedit;
     if (!p->text[0])
         return;
-    struct ui_text_style style = {
+    wui_tk_grid_text_style style = {
         .advance = p->caret.width, .cell_h = p->caret.height,
     };
     size_t len = strlen(p->text);
-    struct rect2i box = {
-        .pos = ui_widget_to_local(widget, p->caret.pos),
-        .size = {
-            .x = geom_sat_i((int64_t)ui_text_run_cells(p->text, len) *
-                            style.advance),
-            .y = style.cell_h,
-        },
-    };
+    wui_tk_rect2i box = wui_tk_rect2i_from_pos_size(
+        wui_tk_widget_to_local(widget, wui_tk_rect2i_pos(p->caret)),
+        wui_tk_vec2i_make(
+            wui_tk_sat_i32((int64_t)wui_tk_utf8_run_cells(wui_tk_str_from(p->text, len)) *
+                           style.advance),
+            style.cell_h));
     int line = style.cell_h / 16 > 1 ? style.cell_h / 16 : 1;
-    ui_paint_rect(paint, box, p->bg);
-    ui_paint_text(paint, box, style, p->fg, p->text, len);
-    ui_paint_rect(paint, (struct rect2i){
-        .pos = { .x = box.x, .y = box.y + box.height - line },
-        .size = { .x = box.width, .y = line },
-    }, p->fg);
+    wui_tk_color fg = wui_tk_color_from_argb32(p->fg);
+    wui_tk_color bg = wui_tk_color_from_argb32(p->bg);
+    wui_tk_paint_rect(paint, box, bg);
+    wui_tk_paint_text(paint, box, style, fg, wui_tk_str_from(p->text, len));
+    wui_tk_paint_rect(paint, wui_tk_rect2i_make(
+        box.x, box.y + box.height - line, box.width, line), fg);
     if (p->cursor_begin < 0)
         return;
-    int x0 = box.x + geom_sat_i((int64_t)ui_text_run_cells(
-                 p->text, (size_t)p->cursor_begin) * style.advance);
-    int x1 = box.x + geom_sat_i((int64_t)ui_text_run_cells(
-                 p->text, (size_t)p->cursor_end) * style.advance);
+    int x0 = box.x + wui_tk_sat_i32((int64_t)wui_tk_utf8_run_cells(
+                 wui_tk_str_from(p->text, (size_t)p->cursor_begin)) * style.advance);
+    int x1 = box.x + wui_tk_sat_i32((int64_t)wui_tk_utf8_run_cells(
+                 wui_tk_str_from(p->text, (size_t)p->cursor_end)) * style.advance);
     if (x1 > x0)
-        ui_paint_rect(paint, (struct rect2i){
-            .pos = { .x = x0, .y = box.y + box.height - 3 * line },
-            .size = { .x = x1 - x0, .y = 3 * line },
-        }, p->fg);
+        wui_tk_paint_rect(paint, wui_tk_rect2i_make(
+            x0, box.y + box.height - 3 * line, x1 - x0, 3 * line), fg);
     else
-        ui_paint_rect(paint, (struct rect2i){
-            .pos = { .x = x0, .y = box.y },
-            .size = { .x = line, .y = box.height },
-        }, p->fg);
+        wui_tk_paint_rect(paint, wui_tk_rect2i_make(
+            x0, box.y, line, box.height), fg);
 }
 
 struct accessibility_text_builder {
@@ -1375,17 +1372,17 @@ static uint64_t accessibility_text_due(void *userdata, uint64_t id,
     struct terminal *terminal = userdata;
     terminal->view.accessibility_timer = 0;
     if (terminal->window)
-        window_redraw(terminal->window);
+        wui_tk_yasl_window_redraw(terminal->window);
     return 0;
 }
 
 static void accessibility_node_spec_set(struct terminal_view *view,
-                                        struct ui_accessibility_node_spec *out)
+                                        wui_tk_accessibility_node_spec *out)
 {
     out->text = &view->accessibility_provider;
     out->text_offset = 0;
     out->text_length = SIZE_MAX;
-    out->text_direction = UI_ACCESSIBILITY_TEXT_DIRECTION_LEFT_TO_RIGHT;
+    out->text_direction = WUI_TK_ACCESSIBILITY_TEXT_DIRECTION_LEFT_TO_RIGHT;
     out->text_version = view->accessibility_text_version;
     out->caret_offset = view->accessibility_caret_offset;
     out->selection_start = view->accessibility_selection_start;
@@ -1394,26 +1391,26 @@ static void accessibility_node_spec_set(struct terminal_view *view,
 
 static bool terminal_view_accessibility_text(struct terminal_view *view,
                                              struct terminal *terminal,
-                                             struct ui_accessibility_node_spec *out)
+                                             wui_tk_accessibility_node_spec *out)
 {
     struct wsap_vtcore *term = terminal->session.term;
     if (!term)
         return false;
-    view->accessibility_provider = (struct ui_accessibility_text_provider){
+    view->accessibility_provider = (wui_tk_accessibility_text_provider){
         .instance = terminal,
         .length = accessibility_provider_length,
         .read = accessibility_provider_read,
         .lock = accessibility_provider_lock,
         .unlock = accessibility_provider_unlock,
     };
-    struct window *window = terminal->window;
-    uint64_t now_ms = window ? window_frame_time_ms(window) : 0;
+    wui_tk_yasl_window *window = terminal->window;
+    uint64_t now_ms = window ? wui_tk_yasl_window_frame_time_ms(window) : 0;
     uint64_t due_ms = view->accessibility_built_ms + ACCESSIBILITY_TEXT_INTERVAL_MS;
     if (view->accessibility_text_valid &&
         view->accessibility_text_term == term && now_ms < due_ms) {
         if (!view->accessibility_timer && window)
             view->accessibility_timer = yasl_loop_add_timer(
-                window_host(window)->loop,
+                wui_tk_yasl_window_host(window)->loop,
                 (due_ms - now_ms) * UINT64_C(1000000),
                 accessibility_text_due, terminal);
         accessibility_node_spec_set(view, out);
@@ -1441,22 +1438,22 @@ static bool terminal_view_accessibility_text(struct terminal_view *view,
     return true;
 }
 
-static bool view_accessibility(const struct ui_widget *widget,
-                               struct ui_accessibility_node_spec *out)
+static bool view_accessibility(const struct wui_tk_widget *widget,
+                               wui_tk_accessibility_node_spec *out)
 {
     struct terminal_view *view = view_of(widget);
     struct terminal *terminal = view_terminal(widget);
     struct wsap_vtcore *term = terminal->session.term;
-    out->role = UI_ACCESSIBILITY_ROLE_TERMINAL;
-    out->states |= UI_ACCESSIBILITY_STATE_READ_ONLY |
-                   UI_ACCESSIBILITY_STATE_MULTILINE;
+    out->role = WUI_TK_ACCESSIBILITY_ROLE_TERMINAL;
+    out->states |= WUI_TK_ACCESSIBILITY_STATE_READ_ONLY |
+                   WUI_TK_ACCESSIBILITY_STATE_MULTILINE;
     if (!term || !terminal->snapshot || !terminal->window)
         return true;
     terminal_view_accessibility_text(view, terminal, out);
     return true;
 }
 
-static uint64_t view_tick(struct ui_widget *widget, uint64_t now_ms)
+static uint64_t view_tick(struct wui_tk_widget *widget, uint64_t now_ms)
 {
     const struct terminal_view *view = view_of(widget);
     struct terminal *t = view_terminal(widget);
@@ -1474,19 +1471,19 @@ static uint64_t view_tick(struct ui_widget *widget, uint64_t now_ms)
     return next;
 }
 
-static void view_prepare(struct ui_widget *widget)
+static void view_prepare(struct wui_tk_widget *widget)
 {
     struct terminal *t = view_terminal(widget);
-    ui_scrollview_set_metrics(&t->scrollview, t->session.term
+    wui_tk_scrollview_set_metrics(&t->scrollview, t->session.term
         ? terminal_scroll_metrics(t->session.term)
-        : (struct ui_scroll_metrics){0});
+        : (wui_tk_scroll_metrics){0});
 }
 
 /* Pastes the payload of a typed drop. The window keeps the type negotiation
  * and sends the type that it picked. An image saves to a file first, and the
  * paste holds its path. A URI list becomes one text line. Other types are
  * left to the framework. */
-static bool paste_drop(struct terminal *t, const struct ui_drag_event *drag)
+static bool paste_drop(struct terminal *t, const wui_tk_drag_event *drag)
 {
     if (!drag || !drag->data || !drag->len)
         return false;
@@ -1515,16 +1512,16 @@ static bool paste_drop(struct terminal *t, const struct ui_drag_event *drag)
 
 /* Drops on any part of the terminal content arrive here. The view and the
  * scrollbar leave the event unhandled, so it bubbles to the content root. */
-static bool view_drop_event(struct ui_widget *widget,
-                            const struct ui_event *event, void *userdata)
+static bool view_drop_event(struct wui_tk_widget *widget,
+                            const wui_tk_ui_event *event, void *userdata)
 {
     (void)widget;
-    if (event->kind != UI_EVENT_DROP)
+    if (event->kind != WUI_TK_EVENT_DROP)
         return false;
     return paste_drop(userdata, &event->data.drag);
 }
 
-static const struct ui_widget_ops VIEW_OPS = {
+static const wui_tk_widget_ops VIEW_OPS = {
     .name = "terminal-view",
     .prepare = view_prepare,
     .event = view_event,
@@ -1535,12 +1532,12 @@ static const struct ui_widget_ops VIEW_OPS = {
     .key_release = true,
 };
 
-static bool scrollview_action(struct ui_widget *source,
-                              const struct ui_action *action, void *userdata)
+static bool scrollview_action(struct wui_tk_widget *source,
+                              const wui_tk_action *action, void *userdata)
 {
     (void)source;
     struct terminal *t = userdata;
-    if (!t || action->kind != UI_ACTION_CHANGE || !t->session.term)
+    if (!t || action->kind != WUI_TK_ACTION_CHANGE || !t->session.term)
         return false;
     wsap_vtcore_scroll_to(t->session.term, action->index);
     terminal_show_scrollbar(t);
@@ -1551,21 +1548,21 @@ void terminal_view_init(struct terminal *t)
 {
     view_parts_init();
     t->view = (struct terminal_view){0};
-    ui_widget_init(&t->view.widget, &VIEW_OPS, NULL);
-    ui_widget_set_accessible_name(&t->view.widget, "Terminal");
-    ui_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,
-                                 "terminal-view");
-    ui_scrollview_init(&t->scrollview);
-    ui_scrollview_set_overlay(&t->scrollview, true);
-    ui_scrollview_set_metrics(&t->scrollview, (struct ui_scroll_metrics){0});
-    ui_widget_add_child(ui_scrollview_widget(&t->scrollview), &t->view.widget);
+    wui_tk_widget_init(&t->view.widget, &VIEW_OPS, NULL);
+    wui_tk_widget_set_accessible_name(&t->view.widget, "Terminal");
+    wui_tk_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,
+                                     "terminal-view");
+    wui_tk_scrollview_init(&t->scrollview);
+    wui_tk_scrollview_set_overlay(&t->scrollview, true);
+    wui_tk_scrollview_set_metrics(&t->scrollview, (wui_tk_scroll_metrics){0});
+    wui_tk_widget_add_child(wui_tk_scrollview_widget(&t->scrollview), &t->view.widget);
 }
 
 void terminal_view_attach(struct terminal *t)
 {
-    ui_widget_set_action_handler(ui_scrollview_widget(&t->scrollview),
-                                 scrollview_action, t);
-    ui_widget_set_event_handler(&t->scrollview.widget, view_drop_event, t);
+    wui_tk_widget_set_action_handler(wui_tk_scrollview_widget(&t->scrollview),
+                                     scrollview_action, t);
+    wui_tk_widget_set_event_handler(&t->scrollview.widget, view_drop_event, t);
 }
 
 void terminal_set_drop_hover(struct terminal *t, bool over)
@@ -1578,7 +1575,7 @@ void terminal_set_drop_hover(struct terminal *t, bool over)
 
 void terminal_view_set_preedit(struct terminal *t, const char *text,
                                int cursor_begin, int cursor_end,
-                               struct rect2i caret, uint32_t fg, uint32_t bg)
+                               wui_tk_rect2i caret, uint32_t fg, uint32_t bg)
 {
     if (!t)
         return;
@@ -1588,7 +1585,7 @@ void terminal_view_set_preedit(struct terminal *t, const char *text,
     while (off < len) {
         uint32_t cp;
         int cells;
-        int n = ui_text_run_next(text + off, len - off, &cp, &cells);
+        int n = wui_tk_utf8_run_next(wui_tk_str_from(text + off, len - off), &cp, &cells);
         if (n <= 0 || off + (size_t)n >= sizeof(next.text))
             break;
         off += (size_t)n;
@@ -1601,7 +1598,7 @@ void terminal_view_set_preedit(struct terminal *t, const char *text,
     next.cursor_begin = shown ? (cursor_begin < (int)off ? cursor_begin : (int)off) : -1;
     next.cursor_end = shown ? (cursor_end < (int)off ? cursor_end : (int)off) : -1;
     const struct terminal_preedit *cur = &t->view.preedit;
-    if (!strcmp(next.text, cur->text) && rect2i_eq(next.caret, cur->caret) &&
+    if (!strcmp(next.text, cur->text) && wui_tk_rect2i_eq(next.caret, cur->caret) &&
         next.cursor_begin == cur->cursor_begin &&
         next.cursor_end == cur->cursor_end &&
         next.fg == cur->fg && next.bg == cur->bg)
@@ -1610,14 +1607,14 @@ void terminal_view_set_preedit(struct terminal *t, const char *text,
     changed(&t->view);
 }
 
-struct rect2i terminal_view_rect(const struct terminal *t)
+wui_tk_rect2i terminal_view_rect(const struct terminal *t)
 {
-    return t ? t->view.widget.bounds : (struct rect2i){0};
+    return t ? t->view.widget.bounds : (wui_tk_rect2i){0};
 }
 
-struct vector2i terminal_cell_at(const struct terminal *t, struct vector2i pos)
+wui_tk_vec2i terminal_cell_at(const struct terminal *t, wui_tk_vec2i pos)
 {
     if (!t)
-        return (struct vector2i){ .x = -1, .y = -1 };
-    return cell_at(t, ui_widget_to_local(&t->view.widget, pos));
+        return (wui_tk_vec2i){ .x = -1, .y = -1 };
+    return cell_at(t, wui_tk_widget_to_local(&t->view.widget, pos));
 }

@@ -9,12 +9,14 @@
 #include "app/tabs/tabs.h"
 #include "session/session.h"
 #include "terminal/internal.h"
-#include "ui/accessibility.h"
-#include "ui/widget.h"
+#include <wui_tk/accessibility.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/view.h>
 
 static struct terminal *active_terminal(struct test_app *app)
 {
-    struct window *w = test_terminal_window(app->app);
+    wui_tk_yasl_window *w = test_terminal_window(app->app);
     assert(w && app_tabs_new(w));
     struct terminal *content = app_tabs_active(w);
     assert(content);
@@ -45,21 +47,21 @@ static void feed_lines(struct wsap_vtcore *term, int first, int last)
         assert(wsap_vtcore_feed(term, block, used, 0));
 }
 
-static const struct ui_accessibility_node *build_node(struct terminal *content,
-                                                      struct ui_accessibility_tree *tree)
+static const struct wui_tk_accessibility_node *build_node(struct terminal *content,
+                                                      struct wui_tk_accessibility_tree *tree)
 {
-    ui_accessibility_tree_destroy(tree);
-    assert(ui_accessibility_tree_build(&content->view.widget, tree));
+    wui_tk_accessibility_tree_destroy(tree);
+    assert(wui_tk_accessibility_tree_build(&content->view.widget, tree));
     assert(tree->count > 0);
     return &tree->nodes[0];
 }
 
-static char *read_document(const struct ui_accessibility_node *node, size_t *out_len)
+static char *read_document(const struct wui_tk_accessibility_node *node, size_t *out_len)
 {
-    size_t length = ui_accessibility_node_text_length(node);
+    size_t length = wui_tk_accessibility_node_text_length(node);
     char *text = malloc(length + 1);
     assert(text);
-    size_t got = ui_accessibility_node_text_read(node, 0, text, length);
+    size_t got = wui_tk_accessibility_node_text_read(node, 0, text, length);
     text[got] = '\0';
     if (out_len)
         *out_len = got;
@@ -68,15 +70,15 @@ static char *read_document(const struct ui_accessibility_node *node, size_t *out
 
 /* Reads the document in 7-byte ranges. The result must hold the same bytes
  * as a read of the whole document. */
-static char *read_chunked(const struct ui_accessibility_node *node, size_t *out_len)
+static char *read_chunked(const struct wui_tk_accessibility_node *node, size_t *out_len)
 {
-    size_t length = ui_accessibility_node_text_length(node);
+    size_t length = wui_tk_accessibility_node_text_length(node);
     char *text = malloc(length + 1);
     assert(text);
     size_t got = 0;
     while (got < length) {
         size_t want = length - got > 7 ? 7 : length - got;
-        size_t n = ui_accessibility_node_text_read(node, got, text + got, want);
+        size_t n = wui_tk_accessibility_node_text_read(node, got, text + got, want);
         assert(n == want);
         got += n;
     }
@@ -139,7 +141,7 @@ static void feed_wide_lines(struct wsap_vtcore *term, int lines)
 }
 
 static void check_history_prefix(struct terminal *content,
-                                 const struct ui_accessibility_node *node)
+                                 const struct wui_tk_accessibility_node *node)
 {
     struct wsap_vtcore *term = terminal_session(content)->term;
     int rows = wsap_vtcore_history_rows(term);
@@ -156,15 +158,15 @@ static void check_history_prefix(struct terminal *content,
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "sleep 60", (struct vector2i){ .x = 800, .y = 600 });
+    test_app_init(&app, "sleep 60", (wui_tk_vec2i){ .x = 800, .y = 600 });
     struct terminal *content = active_terminal(&app);
     struct wsap_vtcore *term = terminal_session(content)->term;
     assert(wsap_vtcore_set_scrollback_limit(term, 60000));
-    struct ui_accessibility_tree tree = {0};
+    struct wui_tk_accessibility_tree tree = {0};
 
     /* A1: a clear and a new set of lines rebuild the document. */
     feed_lines(term, 0, 99);
-    const struct ui_accessibility_node *node = build_node(content, &tree);
+    const struct wui_tk_accessibility_node *node = build_node(content, &tree);
     char *before = read_document(node, NULL);
     assert(strstr(before, "line 00099"));
     check_history_prefix(content, node);
@@ -236,7 +238,7 @@ int main(void)
     size_t got = 0;
     while (got < after_len) {
         size_t want = after_len - got > 7 ? 7 : after_len - got;
-        size_t n = ui_accessibility_node_text_read(node, got, chunked + got, want);
+        size_t n = wui_tk_accessibility_node_text_read(node, got, chunked + got, want);
         assert(n == want);
         got += n;
     }
@@ -316,12 +318,12 @@ int main(void)
     feed(term, "frame one\r\n");
     node = build_node(content, &tree);
     assert(wsap_vtcore_snapshot_view(render_snapshot)->version == snapshot_version);
-    size_t length_before = ui_accessibility_node_text_length(node);
+    size_t length_before = wui_tk_accessibility_node_text_length(node);
     char *frame_document = read_document(node, NULL);
     assert(strstr(frame_document, "frame one") != NULL);
     free(frame_document);
     feed(term, "frame two\r\n");
-    size_t length_after = ui_accessibility_node_text_length(node);
+    size_t length_after = wui_tk_accessibility_node_text_length(node);
     assert(length_after > length_before);
     assert(wsap_vtcore_snapshot_view(render_snapshot)->version == snapshot_version);
     after = read_document(node, &after_len);
@@ -349,7 +351,7 @@ int main(void)
     size_t scroll_len = strlen(after), scroll_got = 0;
     while (scroll_got < scroll_len) {
         size_t want = scroll_len - scroll_got > 7 ? 7 : scroll_len - scroll_got;
-        size_t n = ui_accessibility_node_text_read(node, scroll_got,
+        size_t n = wui_tk_accessibility_node_text_read(node, scroll_got,
                                                    scroll_chunked + scroll_got,
                                                    want);
         assert(n == want);
@@ -367,18 +369,18 @@ int main(void)
     feed(term, "\x1b[H\x1b[2J\x1b[3J");
     feed(term, "$ 10%\r");
     node = build_node(content, &tree);
-    struct ui_accessibility_tree previous = {0};
-    assert(ui_accessibility_tree_build(&content->view.widget, &previous));
+    struct wui_tk_accessibility_tree previous = {0};
+    assert(wui_tk_accessibility_tree_build(&content->view.widget, &previous));
     uint64_t terminal_id = tree.nodes[0].id;
     feed(term, "$ 20%\r");
     struct timespec delay = { .tv_nsec = 110000000 };
     nanosleep(&delay, NULL);
     node = build_node(content, &tree);
-    struct ui_accessibility_publish_set set = {0};
-    assert(ui_accessibility_publish_set_build(&previous, &tree, &set));
-    assert(ui_accessibility_publish_set_has(&set, terminal_id));
-    ui_accessibility_publish_set_destroy(&set);
-    ui_accessibility_tree_destroy(&previous);
+    struct wui_tk_accessibility_publish_set set = {0};
+    assert(wui_tk_accessibility_publish_set_build(&previous, &tree, &set));
+    assert(wui_tk_accessibility_publish_set_has(&set, terminal_id));
+    wui_tk_accessibility_publish_set_destroy(&set);
+    wui_tk_accessibility_tree_destroy(&previous);
 
     /* A11: a rewrap with wide cells keeps the document and the index exact.
      * The node length is the length of the whole read, and the line bytes of
@@ -389,7 +391,7 @@ int main(void)
     feed_wide_lines(term, 300);
     assert(wsap_vtcore_resize(term, (struct wsap_vtcore_vector2i){ .x = 54, .y = 41 }));
     node = build_node(content, &tree);
-    size_t node_len = ui_accessibility_node_text_length(node);
+    size_t node_len = wui_tk_accessibility_node_text_length(node);
     size_t read_len = 0;
     char *document = read_document(node, &read_len);
     assert(read_len == node_len);
@@ -415,12 +417,12 @@ int main(void)
     feed(term, "\x1b[H\x1b[2J\x1b[3J");
     feed_lines(term, 0, 49999);
     node = build_node(content, &tree);
-    size_t length = ui_accessibility_node_text_length(node);
+    size_t length = wui_tk_accessibility_node_text_length(node);
     assert(length > 50000 * 10);
     char small[11];
     struct timespec start, end;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    size_t copied = ui_accessibility_node_text_read(node, length / 2, small,
+    size_t copied = wui_tk_accessibility_node_text_read(node, length / 2, small,
                                                     sizeof(small));
     clock_gettime(CLOCK_MONOTONIC, &end);
     double ms = (double)(end.tv_sec - start.tv_sec) * 1000.0 +
@@ -429,7 +431,7 @@ int main(void)
     printf("a3: one 11-byte read at 50k lines: %.3f ms\n", ms);
     assert(ms < 1.5);
 
-    ui_accessibility_tree_destroy(&tree);
+    wui_tk_accessibility_tree_destroy(&tree);
     test_app_fini(&app);
     printf("a3: accessibility index cases passed\n");
     return 0;

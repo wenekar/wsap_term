@@ -3,16 +3,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "font/cell_draw.h"
-#include "font/glyph/intern.h"
-#include "render/scratch.h"
+#include <wui_tk/font.h>
+#include <wui_tk/grid.h>
 
 /* The walk takes scratch only for a segment of two or more columns, so a
  * narrower row needs no reservation. */
 bool render_walk_thread_reserve(int cols)
 {
     return cols < 2 ||
-           (render_thread_scratch_reserve(cols) && glyph_cache_reserve_segment(cols));
+           (wui_tk_grid_thread_scratch_reserve(cols) &&
+            wui_tk_glyph_cache_reserve_segment(cols));
 }
 
 /* The glyph half of a resolved cell: everything except the colors. */
@@ -24,15 +24,15 @@ struct look {
 };
 
 struct walk {
-    struct font_instance *fi;
+    wui_tk_font_instance *fi;
     const struct terminal_frame *f;
     const struct wsap_vtcore_view *view;
     const struct wsap_vtcore_cell *cells;
     const wsap_vtcore_color *underline;
-    render_cell_fn fn;
-    render_run_fn run;
-    render_text_fn text;
-    render_span_fn span;
+    wui_tk_grid_cell_fn fn;
+    wui_tk_grid_run_fn run;
+    wui_tk_grid_text_fn text;
+    wui_tk_grid_span_fn span;
     void *ctx;
     struct look head;
 
@@ -56,29 +56,29 @@ struct walk {
 
 static inline uint16_t cell_style(const struct wsap_vtcore_cell *c)
 {
-    return (uint16_t)((c->attrs & WSAP_VTCORE_ATTR_BOLD ? FONT_STYLE_BOLD : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_ITALIC ? FONT_STYLE_ITALIC : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_EMOJI ? FONT_STYLE_EMOJI : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_TEXT ? FONT_STYLE_TEXT : 0) |
-                      (c->width == 2 ? FONT_STYLE_WIDE : 0));
+    return (uint16_t)((c->attrs & WSAP_VTCORE_ATTR_BOLD ? WUI_TK_FONT_STYLE_BOLD : 0) |
+                      (c->attrs & WSAP_VTCORE_ATTR_ITALIC ? WUI_TK_FONT_STYLE_ITALIC : 0) |
+                      (c->attrs & WSAP_VTCORE_ATTR_EMOJI ? WUI_TK_FONT_STYLE_EMOJI : 0) |
+                      (c->attrs & WSAP_VTCORE_ATTR_TEXT ? WUI_TK_FONT_STYLE_TEXT : 0) |
+                      (c->width == 2 ? WUI_TK_FONT_STYLE_WIDE : 0));
 }
 
-static inline enum render_underline underline_kind(uint16_t attrs)
+static inline wui_tk_grid_underline underline_kind(uint16_t attrs)
 {
     switch (wsap_vtcore_attr_underline(attrs)) {
     case WSAP_VTCORE_UNDERLINE_SINGLE:
-        return RENDER_UNDERLINE_SINGLE;
+        return WUI_TK_UNDERLINE_SINGLE;
     case WSAP_VTCORE_UNDERLINE_DOUBLE:
-        return RENDER_UNDERLINE_DOUBLE;
+        return WUI_TK_UNDERLINE_DOUBLE;
     case WSAP_VTCORE_UNDERLINE_CURLY:
-        return RENDER_UNDERLINE_CURLY;
+        return WUI_TK_UNDERLINE_CURLY;
     case WSAP_VTCORE_UNDERLINE_DOTTED:
-        return RENDER_UNDERLINE_DOTTED;
+        return WUI_TK_UNDERLINE_DOTTED;
     case WSAP_VTCORE_UNDERLINE_DASHED:
-        return RENDER_UNDERLINE_DASHED;
+        return WUI_TK_UNDERLINE_DASHED;
     case WSAP_VTCORE_UNDERLINE_NONE:
     default:
-        return RENDER_UNDERLINE_NONE;
+        return WUI_TK_UNDERLINE_NONE;
     }
 }
 
@@ -86,26 +86,26 @@ static inline uint16_t decor_flags(uint16_t attrs)
 {
     if (!(attrs & ATTR_DECOR_BITS))
         return 0;
-    enum render_underline ul = underline_kind(attrs);
+    wui_tk_grid_underline ul = underline_kind(attrs);
     uint16_t fl = 0;
     if (attrs & WSAP_VTCORE_ATTR_LINK) {
-        fl |= RENDER_CELL_LINK;
-        if (ul == RENDER_UNDERLINE_NONE)
-            ul = RENDER_UNDERLINE_SINGLE;
+        fl |= WUI_TK_CELL_LINK;
+        if (ul == WUI_TK_UNDERLINE_NONE)
+            ul = WUI_TK_UNDERLINE_SINGLE;
     }
-    fl |= (uint16_t)(ul << RENDER_CELL_UNDERLINE_SHIFT);
+    fl |= (uint16_t)(ul << WUI_TK_CELL_UNDERLINE_SHIFT);
     if (attrs & WSAP_VTCORE_ATTR_STRIKE)
-        fl |= RENDER_CELL_STRIKE;
+        fl |= WUI_TK_CELL_STRIKE;
     if (attrs & WSAP_VTCORE_ATTR_OVERLINE)
-        fl |= RENDER_CELL_OVERLINE;
+        fl |= WUI_TK_CELL_OVERLINE;
     return fl;
 }
 
 /* FAINT goes only on a cell that draws a glyph or a decoration. */
 static inline uint16_t faint_flag(uint16_t attrs, uint16_t flags)
 {
-    bool marks = !(flags & RENDER_CELL_BLANK) || (flags & RENDER_CELL_DECOR_MASK);
-    return (attrs & WSAP_VTCORE_ATTR_FAINT) && marks ? RENDER_CELL_FAINT : 0;
+    bool marks = !(flags & WUI_TK_CELL_BLANK) || (flags & WUI_TK_CELL_DECOR_MASK);
+    return (attrs & WSAP_VTCORE_ATTR_FAINT) && marks ? WUI_TK_CELL_FAINT : 0;
 }
 
 /*
@@ -115,7 +115,7 @@ static inline uint16_t faint_flag(uint16_t attrs, uint16_t flags)
 static inline bool shapeable(const struct wsap_vtcore_cell *c)
 {
     return c->text > ' ' && !(c->text & WSAP_VTCORE_TEXT_CLUSTER) && c->width == 1 &&
-           (c->text < 0x2500 || !is_cell_aligned_symbol(c->text));
+           (c->text < 0x2500 || !wui_tk_is_cell_aligned_symbol(c->text));
 }
 
 static inline bool same_segment(const struct wsap_vtcore_cell *a, const struct wsap_vtcore_cell *b)
@@ -152,7 +152,7 @@ static int segment_end(const struct wsap_vtcore_cell *cells, int c, int cols)
 static inline struct look blank_look(uint16_t flags)
 {
     return (struct look){
-        .id = RENDER_GLYPH_ID_BLANK, .text = ' ', .flags = flags | RENDER_CELL_BLANK,
+        .id = WUI_TK_GLYPH_ID_BLANK, .text = ' ', .flags = flags | WUI_TK_CELL_BLANK,
     };
 }
 
@@ -164,14 +164,14 @@ static inline struct look blank_look(uint16_t flags)
 static __attribute__((noinline)) struct look
 cluster_look(const struct walk *w, const struct wsap_vtcore_cell *c, uint16_t flags)
 {
-    uint32_t before = glyph_intern_epoch();
+    uint32_t before = wui_tk_glyph_intern_epoch();
     uint32_t text = terminal_frame_glyph(w->f, c->text);
-    uint32_t after = glyph_intern_epoch();
+    uint32_t after = wui_tk_glyph_intern_epoch();
     if (text <= ' ')
         return blank_look(flags);
     uint16_t style = cell_style(c);
     return (struct look){
-        .id = before == after ? render_glyph_id_unshaped(text, style, after) : 0,
+        .id = before == after ? wui_tk_grid_glyph_id_unshaped(text, style, after) : 0,
         .text = text, .style = style, .flags = flags,
     };
 }
@@ -186,7 +186,7 @@ static inline bool hidden_cell(const struct walk *w, const struct wsap_vtcore_ce
 static inline __attribute__((always_inline)) struct look
 cell_look(const struct walk *w, const struct wsap_vtcore_cell *c)
 {
-    uint16_t width = c->width == 2 ? RENDER_CELL_WIDE : 0;
+    uint16_t width = c->width == 2 ? WUI_TK_CELL_WIDE : 0;
     if (hidden_cell(w, c))
         return blank_look(width);
     uint16_t flags = decor_flags(c->attrs) | width;
@@ -198,7 +198,7 @@ cell_look(const struct walk *w, const struct wsap_vtcore_cell *c)
     } else {
         uint16_t style = cell_style(c);
         l = (struct look){
-            .id = render_glyph_id_unshaped(c->text, style, 0),
+            .id = wui_tk_grid_glyph_id_unshaped(c->text, style, 0),
             .text = c->text, .style = style, .flags = flags,
         };
     }
@@ -217,7 +217,7 @@ static inline bool never_written(const struct wsap_vtcore_cell *c)
 static struct look head_look(struct walk *w, int col)
 {
     const struct wsap_vtcore_cell *c = &w->cells[col];
-    w->head = never_written(c) ? blank_look(RENDER_CELL_WIDE) : cell_look(w, c);
+    w->head = never_written(c) ? blank_look(WUI_TK_CELL_WIDE) : cell_look(w, c);
     w->head_next = col + 1;
     return w->head;
 }
@@ -227,7 +227,7 @@ static struct look head_look(struct walk *w, int col)
  * the look of its head. Its colors stay its own.
  */
 static inline __attribute__((always_inline)) struct look
-resolve_look(struct walk *w, int col, struct render_cell *rc)
+resolve_look(struct walk *w, int col, wui_tk_grid_cell *rc)
 {
     const struct wsap_vtcore_cell *c = &w->cells[col];
     if (never_written(c)) {
@@ -247,7 +247,7 @@ resolve_look(struct walk *w, int col, struct render_cell *rc)
             return l;
         }
         struct look l = w->head_next == col ? w->head : head_look(w, col - 1);
-        l.flags = (uint16_t)((l.flags & ~RENDER_CELL_WIDE) | RENDER_CELL_WIDE_TAIL);
+        l.flags = (uint16_t)((l.flags & ~WUI_TK_CELL_WIDE) | WUI_TK_CELL_WIDE_TAIL);
         return l;
     }
     return cell_look(w, c);
@@ -259,7 +259,7 @@ static inline bool in_span(struct wsap_vtcore_span s, int col)
 }
 
 /* Reverse video, the selection, and the cursor, in this order. */
-static inline void apply_policy(const struct walk *w, int col, struct render_cell *rc)
+static inline void apply_policy(const struct walk *w, int col, wui_tk_grid_cell *rc)
 {
     if (w->f->reverse_video) {
         uint32_t fg = rc->fg;
@@ -279,12 +279,12 @@ static inline void apply_policy(const struct walk *w, int col, struct render_cel
     }
 }
 
-static inline void emit(const struct walk *w, int col, const struct render_cell *rc,
-                        const struct look *l, const struct glyph *g)
+static inline void emit(const struct walk *w, int col, const wui_tk_grid_cell *rc,
+                        const struct look *l, const wui_tk_glyph *g)
 {
-    const struct render_glyph_ref ref = {
+    const wui_tk_grid_glyph_ref ref = {
         .g = g, .id = l->id, .font_ = w->fi, .text_ = rc->text, .style_ = rc->style,
-        .blank_ = (rc->flags & RENDER_CELL_BLANK) != 0,
+        .blank_ = (rc->flags & WUI_TK_CELL_BLANK) != 0,
     };
     w->fn(w->ctx, col, rc, &ref);
 }
@@ -293,32 +293,32 @@ static inline void emit(const struct walk *w, int col, const struct render_cell 
 static inline __attribute__((always_inline)) void
 walk_cell(struct walk *w, int col, bool plain)
 {
-    struct render_cell rc = {0};
+    wui_tk_grid_cell rc = {0};
     struct look l = resolve_look(w, col, &rc);
     rc.text = l.text;
     rc.style = l.style;
     rc.flags = l.flags;
-    if ((l.flags & RENDER_CELL_UNDERLINE_MASK) && w->underline) {
+    if ((l.flags & WUI_TK_CELL_UNDERLINE_MASK) && w->underline) {
         wsap_vtcore_color c = w->underline[col];
         if (c != WSAP_VTCORE_COLOR_NONE) {
             rc.ul = wsap_vtcore_view_color(w->view, c);
-            rc.flags |= RENDER_CELL_UL_COLOR;
+            rc.flags |= WUI_TK_CELL_UL_COLOR;
         }
     }
     if (!plain)
         apply_policy(w, col, &rc);
-    const struct glyph *g = NULL;
-    if (!w->peek && !(l.flags & RENDER_CELL_BLANK))
-        g = glyph_cache_fetch(w->fi, l.text, l.style);
+    const wui_tk_glyph *g = NULL;
+    if (!w->peek && !(l.flags & WUI_TK_CELL_BLANK))
+        g = wui_tk_glyph_cache_fetch(w->fi, l.text, l.style);
     emit(w, col, &rc, &l, g);
 }
 
 static inline __attribute__((always_inline)) void
 walk_blank(const struct walk *w, int col, bool plain)
 {
-    struct render_cell rc = {
+    wui_tk_grid_cell rc = {
         .fg = w->f->default_fg, .bg = w->f->default_bg,
-        .text = ' ', .flags = RENDER_CELL_BLANK,
+        .text = ' ', .flags = WUI_TK_CELL_BLANK,
     };
     if (!plain)
         apply_policy(w, col, &rc);
@@ -428,32 +428,32 @@ walk_cells(struct walk *w, int from, int to, bool plain)
 
 /* One cell of a shaped span, at column col. The span starts at `first`. */
 static inline __attribute__((always_inline)) void
-walk_span_cell(const struct walk *w, const struct glyph_span *span, int first, int col, bool plain)
+walk_span_cell(const struct walk *w, const wui_tk_glyph_span *span, int first, int col, bool plain)
 {
     const struct wsap_vtcore_cell *c = &w->cells[col];
     int i = col - first;
     bool hidden = hidden_cell(w, c);
-    struct render_cell rc = {
+    wui_tk_grid_cell rc = {
         .fg = wsap_vtcore_view_color(w->view, c->fg),
         .bg = wsap_vtcore_view_color(w->view, c->bg),
         .text = hidden ? ' ' : c->text,
         .style = hidden ? 0 : cell_style(c),
-        .flags = hidden ? RENDER_CELL_BLANK : decor_flags(c->attrs),
+        .flags = hidden ? WUI_TK_CELL_BLANK : decor_flags(c->attrs),
     };
     if (!hidden) {
         rc.flags |= faint_flag(c->attrs, rc.flags);
-        if ((rc.flags & RENDER_CELL_UNDERLINE_MASK) && w->underline) {
+        if ((rc.flags & WUI_TK_CELL_UNDERLINE_MASK) && w->underline) {
             wsap_vtcore_color ul = w->underline[col];
             if (ul != WSAP_VTCORE_COLOR_NONE) {
                 rc.ul = wsap_vtcore_view_color(w->view, ul);
-                rc.flags |= RENDER_CELL_UL_COLOR;
+                rc.flags |= WUI_TK_CELL_UL_COLOR;
             }
         }
     }
     if (!plain)
         apply_policy(w, col, &rc);
     const struct look l = hidden ? blank_look(0)
-        : (struct look){ .id = render_glyph_id_shaped(span->id, i) };
+        : (struct look){ .id = wui_tk_grid_glyph_id_shaped(span->id, i) };
     emit(w, col, &rc, &l, hidden ? NULL : &span->cells[i]);
 }
 
@@ -468,7 +468,7 @@ walk_span_cell(const struct walk *w, const struct glyph_span *span, int first, i
  * goes to the cell function.
  */
 static inline __attribute__((always_inline)) void
-walk_span_runs(struct walk *w, const struct glyph_span *span, int first, int from, int end,
+walk_span_runs(struct walk *w, const wui_tk_glyph_span *span, int first, int from, int end,
                bool plain)
 {
     const struct wsap_vtcore_cell *cells = w->cells;
@@ -491,7 +491,7 @@ walk_span_runs(struct walk *w, const struct glyph_span *span, int first, int fro
         if (!plain)
             run_policy(w, col, &e, &fg, &bg);
         for (int k = col; k < e; k++)
-            ids[k - col] = render_glyph_id_shaped(span->id, k - first);
+            ids[k - col] = wui_tk_grid_glyph_id_shaped(span->id, k - first);
         const int base = col;
         while (col < e) {
             int done = w->span(w->ctx, col, e, fg, bg, ids + (col - base));
@@ -512,7 +512,7 @@ walk_span_runs(struct walk *w, const struct glyph_span *span, int first, int fro
  * span glyph is used before the callback returns.
  */
 static inline __attribute__((always_inline)) void
-walk_span(struct walk *w, const struct glyph_span *span, bool plain)
+walk_span(struct walk *w, const wui_tk_glyph_span *span, bool plain)
 {
     int first = w->base + span->start;
     int from = first > w->next ? first : w->next;
@@ -535,12 +535,12 @@ walk_span(struct walk *w, const struct glyph_span *span, bool plain)
         walk_span_cell(w, span, first, col, plain);
 }
 
-static void walk_span_plain(void *ctx, const struct glyph_span *span)
+static void walk_span_plain(void *ctx, const wui_tk_glyph_span *span)
 {
     walk_span(ctx, span, true);
 }
 
-static void walk_span_policy(void *ctx, const struct glyph_span *span)
+static void walk_span_policy(void *ctx, const wui_tk_glyph_span *span)
 {
     walk_span(ctx, span, false);
 }
@@ -652,15 +652,16 @@ static inline __attribute__((always_inline)) void walk_row(struct walk *w, bool 
             continue;
         }
         int end = segment_end(cells, c, w->cols);
-        uint32_t *cps = end - c > 1 ? render_thread_scratch(end - c) : NULL;
+        uint32_t *cps = end - c > 1 ? wui_tk_grid_thread_scratch(end - c) : NULL;
         if (cps) {
             for (int i = c; i < end; i++)
                 cps[i - c] = cells[i].text;
             w->base = w->next = c;
             w->seg_end = end;
-            glyph_cache_shape_segment(w->fi, cps, end - c,
-                                      cell_style(&cells[c]) & FONT_STYLE_VARIANT_MASK,
-                                      plain ? walk_span_plain : walk_span_policy, w);
+            wui_tk_glyph_cache_shape_segment(
+                w->fi, cps, end - c,
+                cell_style(&cells[c]) & WUI_TK_FONT_STYLE_VARIANT_MASK,
+                plain ? walk_span_plain : walk_span_policy, w);
             walk_cells(w, w->next, end, plain);
         } else {
             walk_cells(w, c, end, plain);
@@ -692,8 +693,8 @@ static struct wsap_vtcore_span cursor_span(const struct walk *w, int x)
     return s;
 }
 
-void render_row_walk(struct font_instance *fi, const struct terminal_frame *f, int y,
-                     int c0, int c1, unsigned flags, const struct render_walk_sink *sink)
+void render_row_walk(wui_tk_font_instance *fi, const struct terminal_frame *f, int y,
+                     int c0, int c1, unsigned flags, const wui_tk_grid_walk_sink *sink)
 {
     if (!fi || !f || !sink || !sink->cell || !f->source)
         return;
@@ -712,7 +713,7 @@ void render_row_walk(struct font_instance *fi, const struct terminal_frame *f, i
         .underline = wsap_vtcore_snapshot_row_underline_colors(f->source, y),
         .fn = sink->cell, .run = sink->run,
         .text = sink->text, .span = sink->span, .ctx = sink->ctx,
-        .cols = cols, .c0 = c0, .c1 = c1, .peek = (flags & RENDER_WALK_PEEK) != 0,
+        .cols = cols, .c0 = c0, .c1 = c1, .peek = (flags & WUI_TK_GRID_WALK_PEEK) != 0,
     };
     if (f->has_selection) {
         w.sel = terminal_frame_row_selection(f, y);
@@ -726,11 +727,11 @@ void render_row_walk(struct font_instance *fi, const struct terminal_frame *f, i
             w.cur = cursor_span(&w, f->cursor_x);
             break;
         case WSAP_VTCORE_CURSOR_BAR:
-            w.cur_first = RENDER_CELL_CURSOR_BAR;
+            w.cur_first = WUI_TK_CELL_CURSOR_BAR;
             w.cur = cursor_span(&w, f->cursor_x);
             break;
         case WSAP_VTCORE_CURSOR_UNDERLINE:
-            w.cur_first = w.cur_rest = RENDER_CELL_CURSOR_UNDERLINE;
+            w.cur_first = w.cur_rest = WUI_TK_CELL_CURSOR_UNDERLINE;
             w.cur = cursor_span(&w, f->cursor_x);
             break;
         default:

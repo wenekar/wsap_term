@@ -215,78 +215,39 @@ dl_dep = cc.find_library('dl', required: system == 'linux')
 m_dep = cc.find_library('m')
 thread_dep = dependency('threads')
 yyjson_dep = dependency('yyjson', version: '>=0.12.0')
-accesskit_dep = dependency(
-    'accesskit-c-0.23',
-    version: ['>=0.23.2', '<0.24.0'],
-    static: true,
-    fallback: ['accesskit-c', 'accesskit_c_dep'],
-    default_options: ['default_library=static'],
-)
 platform_deps = []
 if system == 'darwin'
     platform_deps += [dependency('appleframeworks', modules: ['AppKit', 'CoreFoundation', 'Foundation', 'QuartzCore', 'Metal', 'UserNotifications', 'CoreText', 'CoreGraphics'])]
 endif
 base_deps = [thread_dep, m_dep, yyjson_dep] + platform_deps
 
-# Resolve yasl once before both wui_tk and wsap-framework so both subprojects
-# share one static yasl build without installing it.
-yasl_options = [
-    'default_library=static',
-    'install=false',
+# Shared toolkit (`wenekar/wui_tk`) providing base, platform, input, scene,
+# font, render, UI, theme, and the YASL window host.
+wui_tk_options = [
     'tests=false',
+    'host_sdl3=disabled',
+    'host_yasl=enabled',
+    'font_backend=' + font_backend,
+    'vulkan_render=' + get_option('vulkan_render'),
+    'json=enabled',
+    'accessibility=enabled',
+    'cell_grid=enabled',
+    'cpu_render=enabled',
+    'yasl:default_library=static',
+    'yasl:install=false',
+    'yasl:tests=false',
 ]
 if window_system == 'x11'
-    yasl_options += ['wayland=disabled', 'x11=enabled']
+    wui_tk_options += ['yasl:wayland=disabled', 'yasl:x11=enabled']
 endif
-yasl_dep = dependency(
-    'yasl',
-    fallback: 'yasl',
-    default_options: yasl_options,
-)
-
-# Shared toolkit dependency (`wenekar/wui_tk` v0.0.1) backing the framework layers.
-wui_tk_sub = subproject(
-    'wui_tk',
-    default_options: [
-        'tests=false',
-        'host_sdl3=disabled',
-        'host_yasl=enabled',
-        'font_backend=' + font_backend,
-        'vulkan_render=' + get_option('vulkan_render'),
-        'json=enabled',
-        'accessibility=enabled',
-        'cell_grid=enabled',
-        'cpu_render=enabled',
-    ],
-)
-
-# The UI framework is the vendored subproject. It owns the base, input, paint,
-# font, ui, theme, render, and ui_yasl libraries and the yasl window system.
-# The options follow this build so that both halves agree.
-wsap_fw = subproject(
-    'wsap-framework',
-    default_options: [
-        'tests=false',
-        'benchmarks=false',
-        'window_system=' + window_system,
-        'font_backend=' + font_backend,
-        'vulkan_render=' + get_option('vulkan_render'),
-        'isa=' + isa,
-        'hardening=' + get_option('hardening').to_string(),
-        'dev_paths=' + dev_paths.to_string(),
-        'dev_themes_dir=' + (dev_paths
-            ? (meson.project_source_root() / 'assets' / 'themes')
-            : ''),
-    ],
-)
-wsap_base_dep = dependency('wsap-base')
-wsap_input_dep = dependency('wsap-input')
-wsap_paint_dep = dependency('wsap-paint')
-wsap_font_dep = dependency('wsap-font')
-wsap_ui_dep = dependency('wsap-ui')
-wsap_theme_dep = dependency('wsap-theme')
-wsap_render_dep = dependency('wsap-render')
-wsap_ui_yasl_dep = dependency('wsap-ui-yasl')
+wui_tk_sub = subproject('wui_tk', default_options: wui_tk_options)
+wui_tk_base_dep = dependency('wui_tk-base')
+wui_tk_scene_dep = dependency('wui_tk-scene')
+wui_tk_font_dep = dependency('wui_tk-font')
+wui_tk_render_dep = dependency('wui_tk-render')
+wui_tk_ui_dep = dependency('wui_tk-ui')
+wui_tk_host_yasl_dep = dependency('wui_tk-host-yasl')
+yasl_dep = dependency('yasl')
 term_dep = dependency(
     'wsap_vtcore',
     fallback: 'term',
@@ -303,8 +264,8 @@ term_test_dep = dependency('wsap_vtcore-test', fallback: 'term')
 
 graphics_deps = window_system == 'wayland' ? [dl_dep] : []
 
-# The framework detects Vulkan and glslc once. The terminal reads that result.
-has_vulkan = wsap_fw.get_variable('has_vulkan')
+# wui_tk detects Vulkan and glslc once. The terminal reads that result.
+has_vulkan = wui_tk_sub.get_variable('has_vulkan')
 if has_vulkan
     vulkan_dep = dependency('vulkan', version: '>=1.3.0')
     graphics_deps += [vulkan_dep.partial_dependency(compile_args: true, includes: true), dl_dep]
@@ -312,11 +273,11 @@ endif
 png_dep = dependency('libpng', version: '>=1.6')
 zlib_dep = dependency('zlib', version: '>=1.2.9')
 lib_deps = base_deps + font_deps + graphics_deps + [png_dep, zlib_dep]
-wsap_deps = [
-    wsap_base_dep, wsap_input_dep, wsap_paint_dep, wsap_font_dep,
-    wsap_ui_dep, wsap_theme_dep, wsap_render_dep, wsap_ui_yasl_dep,
+wui_tk_deps = [
+    wui_tk_base_dep, wui_tk_scene_dep, wui_tk_font_dep,
+    wui_tk_render_dep, wui_tk_ui_dep, wui_tk_host_yasl_dep,
 ]
-core_deps = wsap_deps + lib_deps + [yasl_dep, term_dep]
+core_deps = wui_tk_deps + lib_deps + [yasl_dep, term_dep]
 deps = core_deps
 
 sanitizer_common = 'halt_on_error=1:abort_on_error=1:print_summary=1'
@@ -483,16 +444,19 @@ install_subdir(
     install_dir: get_option('datadir') / 'wsap_term' / 'themes',
     strip_directory: true,
 )
-# The binary links the framework, wui_tk, accesskit, and the embedded font data,
+# The binary links wui_tk, yasl, accesskit, and the embedded font data,
 # so their license texts go with the license of the terminal.
 install_data(
     'LICENSE',
-    wsap_fw.get_variable('third_party_licenses'),
-    install_dir: get_option('datadir') / 'licenses' / 'wsap_term',
-)
-install_data(
-    wsap_fw.get_variable('framework_license'),
-    rename: 'wsap-framework-LICENSE',
+    'LICENSES/OFL-1.1.txt',
+    'LICENSES/Unicode-3.0.txt',
+    'LICENSES/NOTICE.md',
+    'LICENSES/wui_tk-MIT.txt',
+    'LICENSES/yasl-MIT.txt',
+    'LICENSES/accesskit-c-MIT.txt',
+    'LICENSES/accesskit-c-APACHE-2.0.txt',
+    'LICENSES/accesskit-c-BSD-3-Clause-chromium.txt',
+    'LICENSES/accesskit-c-LGPL-2.1.txt',
     install_dir: get_option('datadir') / 'licenses' / 'wsap_term',
 )
 if system == 'darwin'
@@ -535,7 +499,7 @@ summary(
     {
         'Platform': system,
         'Window system': window_system,
-        'Framework': 'subproject (wsap-framework)',
+        'Toolkit': 'subproject (wui_tk)',
         'Vulkan': has_vulkan,
         'ISA': isa,
         'Hardening': get_option('hardening'),

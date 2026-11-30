@@ -1,8 +1,9 @@
 #define _GNU_SOURCE
 #include "yasl/yasl.h"
-#include "util/time.h"
 #include "pty/pty.h"
 #include "pty/ring.h"
+
+#include <wui_tk/types.h>
 
 #include <assert.h>
 #include <stdatomic.h>
@@ -116,8 +117,8 @@ int main(int argc, char **argv)
     struct pty_ring ring;
     const struct pty_ring_cbs cbs = { .data = on_data };
     assert(pty_ring_start(&ring, c.loop, &p, &cbs, &c) == 0);
-    assert(yasl_loop_add_timer(c.loop, MS_TO_NS(5), on_poll, &c) != 0);
-    yasl_loop_add_timer(c.loop, MS_TO_NS(TIMEOUT_MS), on_timeout, c.loop);
+    assert(yasl_loop_add_timer(c.loop, WUI_TK_MS_TO_NS(5), on_poll, &c) != 0);
+    yasl_loop_add_timer(c.loop, WUI_TK_MS_TO_NS(TIMEOUT_MS), on_timeout, c.loop);
     assert(yasl_loop_run(c.loop) == 0);
     pty_ring_stop(&ring);
     pty_destroy(&p);

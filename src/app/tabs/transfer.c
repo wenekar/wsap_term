@@ -1,8 +1,10 @@
 #include <stdlib.h>
 
 #include "app/tabs/internal.h"
-#include "ui/widgets/tabbar.h"
-#include "ui/yasl/window.h"
+#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/widgets.h>
 
 /* The model owns the drag in `model->flight`. The dragged tab stays in the
  * model for the whole drag. A carry window can hold it, or no window holds
@@ -21,7 +23,7 @@ static app_tab_id flight_take(struct app_tab_model *m)
     struct app_tab *entry = app_tab_model_get(m, m->flight.tab);
     if (!entry)
         return 0;
-    struct window *carried = entry->window;
+    wui_tk_yasl_window *carried = entry->window;
     if (!carried)
         return entry->id;
     return app_tabs_unbind(carried,
@@ -35,7 +37,7 @@ static bool spent(const struct app_tab *entry)
     return !app_tab_is_live(entry) || app_tab_exited(entry);
 }
 
-static bool land(struct app_tab_model *m, struct window *w, app_tab_id id,
+static bool land(struct app_tab_model *m, wui_tk_yasl_window *w, app_tab_id id,
                  int slot)
 {
     struct app_tab *entry = app_tab_model_get(m, id);
@@ -43,7 +45,7 @@ static bool land(struct app_tab_model *m, struct window *w, app_tab_id id,
         app_tab_model_destroy(m, id);
         return true;
     }
-    return w && !window_closed(w) && app_tabs_bind(w, id, slot);
+    return w && !wui_tk_yasl_window_closed(w) && app_tabs_bind(w, id, slot);
 }
 
 static void land_alone(struct app_tab_model *m, const struct app_tab_flight *f,
@@ -54,14 +56,14 @@ static void land_alone(struct app_tab_model *m, const struct app_tab_flight *f,
         app_tab_model_destroy(m, id);
         return;
     }
-    struct window *nw = f->open_window
+    wui_tk_yasl_window *nw = f->open_window
         ? f->open_window(f->ud, id, NULL, f->size) : NULL;
     if (!nw) {
         app_tab_model_destroy(m, id);
         return;
     }
-    if (window_surface(nw))
-        window_place_under_pointer(nw, f->grab);
+    if (wui_tk_yasl_window_surface(nw))
+        wui_tk_yasl_window_place_under_pointer(nw, f->grab);
 }
 
 /* Settles the tab of an ended drag. A window that holds the tab keeps it. */
@@ -83,102 +85,103 @@ static void settle(struct app_tab_model *m, const struct app_tab_flight *f,
     }
 }
 
-static void show_incoming(struct window *w, bool active, struct vector2i pos)
+static void show_incoming(wui_tk_yasl_window *w, bool active, wui_tk_vec2i pos)
 {
     struct app_tabs *tabs = app_tabs_of(w);
-    if (tabs && window_surface(w))
-        ui_tabbar_set_external_drag(&tabs->tabbar, active, pos);
+    if (tabs && wui_tk_yasl_window_surface(w))
+        wui_tk_tabbar_set_external_drag(&tabs->tabbar, active, pos);
 }
 
-static void set_over(struct app_tab_flight *f, struct window *w)
+static void set_over(struct app_tab_flight *f, wui_tk_yasl_window *w)
 {
-    struct window *old = f->over;
+    wui_tk_yasl_window *old = f->over;
     if (old == w)
         return;
     f->over = w;
-    if (old && !window_closed(old))
-        show_incoming(old, false, (struct vector2i){0});
+    if (old && !wui_tk_yasl_window_closed(old))
+        show_incoming(old, false, (wui_tk_vec2i){0});
 }
 
-static uint32_t *drag_image_pixels(struct window *w, int index,
-                                   struct vector2i *out_size,
-                                   struct vector2i *out_hotspot)
+static uint32_t *drag_image_pixels(wui_tk_yasl_window *w, int index,
+                                   wui_tk_vec2i *out_size,
+                                   wui_tk_vec2i *out_hotspot)
 {
     struct app_tabs *tabs = app_tabs_of(w);
-    const struct ui_image *thumb =
+    const wui_tk_image_ref *thumb =
         app_tabs_preview_capture(tabs, index)
             ? &tabs->preview_image : NULL;
-    struct ui_scene scene = {0};
-    struct vector2i size, hotspot;
-    if (!ui_tabbar_build_drag_scene(&tabs->tabbar, index, thumb, &scene,
-                                    &size, &hotspot))
+    wui_tk_scene scene = {0};
+    wui_tk_vec2i size, hotspot;
+    if (!wui_tk_tabbar_build_drag_scene(&tabs->tabbar, index, thumb, &scene,
+                                        &size, &hotspot))
         return NULL;
     uint32_t *pixels = NULL;
     if (size.x > 0 && size.y > 0 &&
         (size_t)size.x <= SIZE_MAX / (size_t)size.y / sizeof(*pixels))
         pixels = calloc((size_t)size.x * (size_t)size.y, sizeof(*pixels));
     if (pixels && (!tabs->spec.scene_paint || !tabs->spec.scene_paint(
-            tabs->spec.scene_paint_ud, window_ui_font(w), pixels, size,
+            tabs->spec.scene_paint_ud, wui_tk_yasl_ui_font(w), pixels, size,
             &scene))) {
         free(pixels);
         pixels = NULL;
     }
-    ui_scene_destroy(&scene);
+    wui_tk_scene_destroy(&scene);
     *out_size = size;
     *out_hotspot = hotspot;
     return pixels;
 }
 
-static bool can_carry(const struct window *w)
+static bool can_carry(const wui_tk_yasl_window *w)
 {
-    return window_surface(w) && (yasl_get_features() & YASL_FEATURE_DRAG_CARRY);
+    return wui_tk_yasl_window_surface(w) &&
+           (yasl_get_features() & YASL_FEATURE_DRAG_CARRY);
 }
 
 static bool start_drag(struct app_tab_model *m, const struct app_tab_flight *f,
-                       struct window *origin, const struct yasl_drag_image *image)
+                       wui_tk_yasl_window *origin, const struct yasl_drag_image *image)
 {
-    if (yasl_drag_start(window_surface(origin), image) != 0)
+    if (yasl_drag_start(wui_tk_yasl_window_surface(origin), image) != 0)
         return false;
     m->flight = *f;
     m->flight.running = true;
-    window_host_hold(m->flight.host);
+    wui_tk_yasl_host_hold(m->flight.host);
     return true;
 }
 
 /* The model holds the tab while the drag runs. Open the new window from
  * the flight, so a failure leaves the tab with the flight. */
-static void carry(struct window *w, struct app_tab_model *m, int index)
+static void carry(wui_tk_yasl_window *w, struct app_tab_model *m, int index)
 {
     app_tab_id id = app_tabs_unbind(w, index);
     if (!id)
         return;
     struct app_tab_flight *f = &m->flight;
     f->tab = id;
-    struct window *nw = f->open_window
+    wui_tk_yasl_window *nw = f->open_window
         ? f->open_window(f->ud, id, NULL, f->size) : NULL;
-    if (nw && window_drag_carry(nw,
-            (struct window_logical_point){ .x = f->grab.x }))
+    if (nw && wui_tk_yasl_window_drag_carry(nw,
+            (wui_tk_yasl_logical_point){ .x = f->grab.x }))
         return;
     if (nw)
         (void)app_tabs_unbind(nw, app_tabs_index_of(app_tabs_of(nw), id));
 }
 
-bool app_tabs_drag_begin(struct window *w, int index, struct vector2i grab)
+bool app_tabs_drag_begin(wui_tk_yasl_window *w, int index, wui_tk_vec2i grab)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     struct app_tab_model *m = tabs ? tabs->spec.model : NULL;
-    if (!tabs || !window_surface(w) || m->flight.running || index < 0 ||
+    if (!tabs || !wui_tk_yasl_window_surface(w) || m->flight.running || index < 0 ||
         index >= tabs->count || app_tabs_live_count(tabs) < 2)
         return false;
     struct app_tab_flight f = {
-        .size = window_size(w),
-        .grab = window_logical(w, grab),
-        .host = window_host(w),
+        .size = wui_tk_yasl_window_size(w),
+        .grab = wui_tk_yasl_window_logical(w, grab),
+        .host = wui_tk_yasl_window_host(w),
         .open_window = tabs->spec.open_window,
         .ud = tabs->spec.ud,
     };
     bool carrying = can_carry(w);
-    struct vector2i size = {0}, hotspot = {0};
+    wui_tk_vec2i size = {0}, hotspot = {0};
     uint32_t *pixels = carrying ? NULL : drag_image_pixels(w, index, &size, &hotspot);
     struct yasl_drag_image image = {
         .pixels = pixels,
@@ -192,7 +195,7 @@ bool app_tabs_drag_begin(struct window *w, int index, struct vector2i grab)
     free(pixels);
     if (!started)
         return false;
-    ui_tab_preview_hide(&tabs->preview);
+    wui_tk_tab_preview_hide(&tabs->preview);
     if (carrying)
         carry(w, m, index);
     else
@@ -200,14 +203,14 @@ bool app_tabs_drag_begin(struct window *w, int index, struct vector2i grab)
     return true;
 }
 
-static bool tab_drop(struct window *w, struct app_tab_model *m,
-                     struct vector2i pos)
+static bool tab_drop(wui_tk_yasl_window *w, struct app_tab_model *m,
+                     wui_tk_vec2i pos)
 {
     struct app_tabs *tabs = app_tabs_of(w);
-    if (!tabs || !window_surface(w))
+    if (!tabs || !wui_tk_yasl_window_surface(w))
         return false;
     show_incoming(w, true, pos);
-    int slot = ui_tabbar_external_slot(&tabs->tabbar);
+    int slot = wui_tk_tabbar_external_slot(&tabs->tabbar);
     if (slot < 0) {
         show_incoming(w, false, pos);
         return false;
@@ -223,35 +226,35 @@ static bool tab_drop(struct window *w, struct app_tab_model *m,
     return landed;
 }
 
-void app_tabs_drag(struct window *w, enum yasl_drop_action event,
-                   struct vector2i pos, void *ud)
+void app_tabs_drag(wui_tk_yasl_window *w, wui_tk_yasl_drop_action event,
+                   wui_tk_vec2i pos, void *ud)
 {
     struct app_tab_model *m = ud;
-    if (!m || !m->flight.running || !w || window_closed(w))
+    if (!m || !m->flight.running || !w || wui_tk_yasl_window_closed(w))
         return;
     struct app_tab_flight *f = &m->flight;
     switch (event) {
-    case YASL_DROP_OVER:
+    case WUI_TK_YASL_DROP_OVER:
         set_over(f, w);
         show_incoming(w, true, pos);
         break;
-    case YASL_DROP_LEAVE:
+    case WUI_TK_YASL_DROP_LEAVE:
         if (f->over == w)
             set_over(f, NULL);
         break;
-    case YASL_DROP_RELEASE:
-    case YASL_DROP_CANCEL:
+    case WUI_TK_YASL_DROP_RELEASE:
+    case WUI_TK_YASL_DROP_CANCEL:
         /* A cancelled drag lands like a drop on the desktop. */
-        if (event == YASL_DROP_RELEASE && !f->taken)
+        if (event == WUI_TK_YASL_DROP_RELEASE && !f->taken)
             f->taken = tab_drop(w, m, pos);
         set_over(f, NULL);
         enum flight_end end = f->taken ? FLIGHT_TAKEN
-            : window_host_destroying(f->host) ? FLIGHT_ABANDONED
+            : wui_tk_yasl_host_destroying(f->host) ? FLIGHT_ABANDONED
             : FLIGHT_DROPPED;
         struct app_tab_flight ended = *f;
         m->flight = (struct app_tab_flight){0};
         settle(m, &ended, end);
-        window_host_release(ended.host);
+        wui_tk_yasl_host_release(ended.host);
         break;
     }
 }
@@ -259,7 +262,7 @@ void app_tabs_drag(struct window *w, enum yasl_drop_action event,
 /* A drag over the window highlights the active tab only. The active tab can
  * change during the drag, so every other tab loses its highlight, and the
  * end of the drag clears every tab. */
-void app_tabs_drop_hover(struct window *w, bool over, void *ud)
+void app_tabs_drop_hover(wui_tk_yasl_window *w, bool over, void *ud)
 {
     (void)ud;
     struct app_tabs *tabs = app_tabs_of(w);
@@ -273,13 +276,13 @@ void app_tabs_drop_hover(struct window *w, bool over, void *ud)
     }
 }
 
-void app_tabs_drag_forget(struct app_tab_model *m, struct window *w)
+void app_tabs_drag_forget(struct app_tab_model *m, wui_tk_yasl_window *w)
 {
     if (m && m->flight.running && m->flight.over == w)
         m->flight.over = NULL;
 }
 
-const struct window_drag_target APP_TABS_DRAG_TARGET = {
+const wui_tk_yasl_drag_target APP_TABS_DRAG_TARGET = {
     .drag = app_tabs_drag,
     .drop_hover = app_tabs_drop_hover,
 };

@@ -4,15 +4,14 @@ subdir('terminal')
 subdir('runtime')
 subdir('app')
 
-# The six libraries of the terminal tree. The `wsap-*` dependencies come from
-# the `wsap-framework` subproject, which supplies the base, input, paint, font,
-# ui, theme, render, and ui_yasl code.
+# The six libraries of the terminal tree. They link against the shared `wui_tk`
+# toolkit libraries, `yasl`, and `wsap_vtcore`.
 
 pty_lib = static_library(
     'wsap-pty',
     pty_src,
     include_directories: inc,
-    dependencies: [wsap_base_dep, yasl_dep, thread_dep, dl_dep] + platform_deps,
+    dependencies: [wui_tk_base_dep, yasl_dep, thread_dep, dl_dep] + platform_deps,
     install: false,
 )
 
@@ -21,20 +20,19 @@ session_lib = static_library(
     session_src,
     link_with: [pty_lib],
     include_directories: inc,
-    dependencies: [wsap_base_dep, yasl_dep, term_dep],
+    dependencies: [wui_tk_base_dep, yasl_dep, term_dep],
     install: false,
 )
 
 # The terminal grid renderer: it turns a terminal frame into cells and draws
-# them through the framework renderer. It is part of the terminal content, not
-# of the framework.
+# them through wui_tk's renderer.
 render_term_lib = static_library(
     'wsap-render-term',
     render_term_src,
     include_directories: inc,
     c_args: ['-ffp-contract=off'],
-    dependencies: [wsap_render_dep, wsap_font_dep, wsap_paint_dep,
-                   wsap_base_dep, term_dep],
+    dependencies: [wui_tk_render_dep, wui_tk_font_dep, wui_tk_scene_dep,
+                   wui_tk_base_dep, term_dep],
     install: false,
 )
 
@@ -43,8 +41,8 @@ terminal_lib = static_library(
     terminal_src,
     link_with: [session_lib, render_term_lib],
     include_directories: inc,
-    dependencies: [wsap_ui_yasl_dep, wsap_ui_dep, wsap_font_dep,
-                   wsap_paint_dep, wsap_base_dep, yasl_dep, term_dep, png_dep, zlib_dep],
+    dependencies: [wui_tk_host_yasl_dep, wui_tk_ui_dep, wui_tk_font_dep,
+                   wui_tk_scene_dep, wui_tk_base_dep, yasl_dep, term_dep, png_dep, zlib_dep],
     install: false,
 )
 
@@ -55,8 +53,8 @@ runtime_lib = static_library(
     runtime_src,
     link_with: [render_term_lib],
     include_directories: inc,
-    dependencies: [wsap_render_dep, wsap_font_dep, wsap_paint_dep,
-                   wsap_base_dep, wsap_ui_yasl_dep, yasl_dep, term_dep],
+    dependencies: [wui_tk_render_dep, wui_tk_font_dep, wui_tk_scene_dep,
+                   wui_tk_base_dep, wui_tk_host_yasl_dep, yasl_dep, term_dep],
     install: false,
 )
 
@@ -65,9 +63,9 @@ app_lib = static_library(
     app_src,
     link_with: [runtime_lib, terminal_lib, session_lib, pty_lib, render_term_lib],
     include_directories: [inc, app_inc],
-    dependencies: [wsap_ui_yasl_dep, wsap_theme_dep, wsap_render_dep,
-                   wsap_ui_dep, wsap_font_dep, wsap_paint_dep, wsap_input_dep,
-                   wsap_base_dep, yasl_dep, term_dep],
+    dependencies: [wui_tk_host_yasl_dep, wui_tk_render_dep,
+                   wui_tk_ui_dep, wui_tk_font_dep, wui_tk_scene_dep,
+                   wui_tk_base_dep, yasl_dep, term_dep],
     install: false,
 )
 

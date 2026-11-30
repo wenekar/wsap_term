@@ -3,22 +3,20 @@
 
 #include <stdalign.h>
 
-#include "font/font.h"
-#include "input/input.h"
-#include "input/keybind.h"
+#include <wui_tk/accessibility.h>
+#include <wui_tk/font.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/input.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 #include "session/session.h"
 #include "terminal/key_set.h"
 #include "terminal/selection.h"
 #include "terminal/terminal.h"
-#include "ui/accessibility.h"
-#include "ui/widgets/menu.h"
-#include "ui/widgets/scrollview.h"
-#include "ui/widget_ops.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/window.h"
 #include <wsap_vtcore/wsap_vtcore.h>
+#include <yasl/yasl.h>
 
-static inline struct wsap_vtcore_vector2i term_vec_from_geom(struct vector2i v)
+static inline struct wsap_vtcore_vector2i term_vec_from_geom(wui_tk_vec2i v)
 {
     return (struct wsap_vtcore_vector2i){ .x = v.x, .y = v.y };
 }
@@ -26,7 +24,7 @@ static inline struct wsap_vtcore_vector2i term_vec_from_geom(struct vector2i v)
 struct terminal_preedit {
     char text[256];
     int cursor_begin, cursor_end;
-    struct rect2i caret;
+    wui_tk_rect2i caret;
     uint32_t fg;
     uint32_t bg;
 };
@@ -44,7 +42,7 @@ struct accessibility_document {
 };
 
 struct terminal_view {
-    struct ui_widget widget;
+    wui_tk_widget widget;
     /* The snapshot view version of the scan that set blink_cells. */
     uint64_t blink_version;
     uint64_t visual_bell_until_ms;
@@ -89,7 +87,7 @@ struct terminal_view {
     int accessibility_cols;
     bool accessibility_open_line;
     bool accessibility_valid;
-    struct ui_accessibility_text_provider accessibility_provider;
+    wui_tk_accessibility_text_provider accessibility_provider;
     /* The document cache of one provider publish. The first lock call takes
      * one snapshot and one measure, and every length and read call reuses
      * them. The unlock at depth zero frees them. The term lock is held for
@@ -135,13 +133,13 @@ enum ctx_action {
 
 /* One terminal content: one session and its widgets. It has no tab state. */
 struct terminal {
-    struct window *window;
+    wui_tk_yasl_window *window;
     /* The loop of the window at creation. The content keeps it, because a
      * detached content still owns timers. */
     struct yasl_loop *loop;
     const struct terminal_config *config;
     struct terminal_host host;
-    struct font_instance *font;
+    wui_tk_font_instance *font;
 
     /* The state of the tab content adapter of the app. A terminal that no
      * tab owns leaves it NULL. */
@@ -150,8 +148,8 @@ struct terminal {
     struct wsap_vtcore_theme theme;
     struct terminal_theme_picker theme_picker;
     char *applied_font_family;
-    struct ui_list_item *menu_theme_items;
-    struct vector2i ctx_click;
+    wui_tk_list_item *menu_theme_items;
+    wui_tk_vec2i ctx_click;
     enum wsap_vtcore_color_scheme host_scheme;
     int applied_font_size;
     enum wsap_vtcore_cursor_style applied_cursor_style;
@@ -160,7 +158,7 @@ struct terminal {
     struct session session;
     struct text_selection selection;
     /* The last grid that the content widget gave the session. */
-    struct vector2i grid;
+    wui_tk_vec2i grid;
     struct wsap_vtcore_snapshot *snapshot;
     struct terminal_graphics *graphics;
     struct terminal_graphics_layers frame_graphics;
@@ -171,9 +169,9 @@ struct terminal {
     uint64_t frame_serial;
     uint64_t snapshot_frame;
     const struct wsap_vtcore *snapshot_term;
-    struct rect2i ime_caret;
+    wui_tk_rect2i ime_caret;
 
-    struct ui_scrollview scrollview;
+    wui_tk_scrollview scrollview;
     struct terminal_view view;
 
     bool applied_cursor_blink;
@@ -181,18 +179,18 @@ struct terminal {
     bool focused;
 };
 
-static inline struct terminal *terminal_of_view(const struct ui_widget *widget)
+static inline struct terminal *terminal_of_view(const struct wui_tk_widget *widget)
 {
-    return ui_container_of((struct ui_widget *)widget, struct terminal,
-                           view.widget);
+    return WUI_TK_CONTAINER_OF((struct wui_tk_widget *)widget, struct terminal,
+                               view.widget);
 }
 
-static inline const struct font_metrics *terminal_font_metrics(
+static inline const wui_tk_cell_metrics *terminal_font_metrics(
     const struct terminal *terminal)
 {
-    return font_instance_metrics(terminal && terminal->font
-                                     ? terminal->font
-                                     : font_instance_default());
+    return wui_tk_font_instance_metrics(terminal && terminal->font
+                                            ? terminal->font
+                                            : wui_tk_font_instance_default());
 }
 
 /* Returns the cell width of row `row`, doubled on a wide line. */
@@ -202,13 +200,13 @@ int terminal_row_cols(const struct terminal *terminal, int row);
 
 void terminal_view_init(struct terminal *terminal);
 void terminal_view_attach(struct terminal *terminal);
-struct rect2i terminal_view_rect(const struct terminal *terminal);
-struct vector2i terminal_cell_at(const struct terminal *terminal,
-                                 struct vector2i pos);
+wui_tk_rect2i terminal_view_rect(const struct terminal *terminal);
+wui_tk_vec2i terminal_cell_at(const struct terminal *terminal,
+                              wui_tk_vec2i pos);
 bool terminal_pointer_selects_text(const struct wsap_vtcore *t);
 void terminal_view_set_preedit(struct terminal *terminal, const char *text,
                                int cursor_begin, int cursor_end,
-                               struct rect2i caret, uint32_t fg, uint32_t bg);
+                               wui_tk_rect2i caret, uint32_t fg, uint32_t bg);
 
 bool terminal_cursor_visible(const struct terminal *terminal, uint64_t now_ms);
 void terminal_update_ime(struct terminal *terminal,
@@ -220,14 +218,14 @@ struct wsap_vtcore_modes terminal_input_modes(const struct terminal *terminal);
 void terminal_send_input(struct terminal *terminal, const char *data,
                          size_t len);
 bool terminal_key(struct terminal *terminal,
-                  const struct input_key_event *key);
+                  const wui_tk_input_key_event *key);
 void terminal_text(struct terminal *terminal, const char *text, size_t len);
 void terminal_copy(struct terminal *terminal);
 void terminal_select_all(struct terminal *terminal);
 
-struct ui_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term);
+wui_tk_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term);
 
-void terminal_open_ctx_menu(struct terminal *terminal, struct vector2i at);
+void terminal_open_ctx_menu(struct terminal *terminal, wui_tk_vec2i at);
 void terminal_ctx_menu_perform(struct terminal *terminal, int action);
 
 uint64_t terminal_next_blink_ms(struct terminal *terminal, uint64_t now_ms);

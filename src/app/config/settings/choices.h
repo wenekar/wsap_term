@@ -4,9 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "ui/widgets/dropdown.h"
-
-struct look;
+#include <wui_tk/look.h>
+#include <wui_tk/view.h>
 
 /*
  * The source of the choice list of a setting. SETTINGS_CHOICE_SPEC reads the
@@ -25,11 +24,11 @@ enum settings_choice_source {
 /*
  * A choice list owns the font and locale strings that the platform lists, and
  * the heading that the builder synthesizes. Spec labels, theme labels, and
- * literals stay borrowed until ui_dropdown_set_items copies them.
+ * literals stay borrowed until wui_tk_dropdown_set_items copies them.
  * The zero value is a valid empty list. settings_choices_destroy restores it.
  */
 struct settings_choices {
-    struct ui_dropdown_item *items;
+    wui_tk_dropdown_item *items;
     size_t count;
     char **strings;
     size_t string_count;
@@ -40,7 +39,7 @@ struct settings_choices {
  * *choices unchanged. */
 bool settings_choices_build(struct settings_choices *choices,
                             enum settings_choice_source source,
-                            const char *key, struct look *look,
+                            const char *key, wui_tk_look *look,
                             const char *antialias);
 void settings_choices_destroy(struct settings_choices *choices);
 

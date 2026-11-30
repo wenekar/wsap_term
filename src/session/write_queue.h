@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "util/text_limit.h"
+#include <wui_tk/platform.h>
 
 struct yasl_loop;
 

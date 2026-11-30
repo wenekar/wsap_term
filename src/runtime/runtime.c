@@ -7,13 +7,14 @@
 #include <malloc/malloc.h>
 #endif
 
-#include "render/render.h"
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
 #include "yasl/yasl.h"
 
 #define GPU_IDLE_RELEASE_MS 500u
 
 struct app_runtime {
-    struct renderer *renderer;
+    wui_tk_renderer *renderer;
     struct yasl_loop *loop;
     uint64_t gpu_idle_timer;
     uint64_t last_gpu_draw_ms;
@@ -37,7 +38,7 @@ static uint64_t gpu_idle_fire(void *ud, uint64_t id, uint64_t interval_ns)
     uint64_t elapsed = now_ms >= rt->last_gpu_draw_ms ? now_ms - rt->last_gpu_draw_ms : 0;
     if (elapsed < GPU_IDLE_RELEASE_MS)
         return (uint64_t)(GPU_IDLE_RELEASE_MS - elapsed) * 1000000ull;
-    if (!renderer_idle_gpu(rt->renderer))
+    if (!wui_tk_renderer_idle_gpu(rt->renderer))
         return 100ull * 1000000ull;
     rt->gpu_idle_timer = 0;
     app_runtime_trim_heap();
@@ -62,7 +63,7 @@ void app_runtime_note_first_frame(struct app_runtime *rt)
     app_runtime_trim_heap();
 }
 
-struct app_runtime *app_runtime_create(struct renderer *renderer,
+struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
                                        struct yasl_loop *loop)
 {
     if (!renderer)
@@ -75,7 +76,7 @@ struct app_runtime *app_runtime_create(struct renderer *renderer,
     return rt;
 }
 
-struct renderer *app_runtime_renderer(struct app_runtime *rt)
+wui_tk_renderer *app_runtime_renderer(struct app_runtime *rt)
 {
     return rt ? rt->renderer : NULL;
 }
@@ -89,24 +90,24 @@ void app_runtime_destroy(struct app_runtime *rt)
     free(rt);
 }
 
-bool app_runtime_paint_scene(void *ud, struct font_instance *font,
-                             uint32_t *pixels, struct vector2i size,
-                             const struct ui_scene *scene)
+bool app_runtime_paint_scene(void *ud, wui_tk_font_instance *font,
+                             uint32_t *pixels, wui_tk_vec2i size,
+                             const wui_tk_scene *scene)
 {
     struct app_runtime *rt = ud;
     if (!rt)
         return false;
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = pixels,
         .size = size,
         .fresh = true,
     };
-    struct renderer_frame frame = {
+    wui_tk_grid_frame frame = {
         .ui = scene,
         .ui_font = font,
         .repaint = true,
         .cpu_only = true,
     };
-    (void)renderer_draw(rt->renderer, &target, &frame);
+    (void)wui_tk_renderer_draw_grid(rt->renderer, &target, &frame);
     return true;
 }

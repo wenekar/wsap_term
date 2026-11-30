@@ -4,21 +4,22 @@
 #include "helpers/app_fixture.h"
 #include "app/tabs/tabs.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
 
 static const int other_kind;
 
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
+    test_app_init(&app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
 
     static unsigned char content[1 << 16];
     memset(content, 0xa5, sizeof(content));
-    struct window *w = window_create(&app.app->host, &(struct window_spec){0});
+    wui_tk_yasl_window *w = wui_tk_yasl_window_create(
+        &app.app->host, &(wui_tk_yasl_open_spec){0});
     assert(w);
-    assert(window_ui_mount(w, &(struct window_ui_spec){
+    assert(wui_tk_yasl_ui_mount(w, &(wui_tk_yasl_ui_spec){
         .name = "other", .kind = &other_kind, .content = content,
     }));
 
@@ -29,7 +30,7 @@ int main(void)
     assert(!terminal_frame_source(NULL, 0, &source));
     terminal_prepare(NULL, 0);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&app);
     return 0;
 }

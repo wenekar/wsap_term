@@ -15,8 +15,9 @@
 #include "helpers/terminal_window.h"
 #include "session/session.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/window.h"
-#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <yasl/yasl.h>
 
 #define WAIT_MS 5000
 
@@ -40,11 +41,11 @@ static pid_t shell_pid(struct terminal *content)
 static void closed_tab_ends_in_the_host_pass_test(void)
 {
     struct test_app a;
-    test_app_init(&a, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
     assert(app_watch_signals(a.app));
     struct yasl_loop *loop = a.app->loop;
     /* The window has no native surface, so it never draws a frame. */
-    struct window *w = test_terminal_window(a.app);
+    wui_tk_yasl_window *w = test_terminal_window(a.app);
     assert(w);
     assert(app_tabs_new(w));
     pid_t stays_pid = shell_pid(app_tabs_active(w));
@@ -58,7 +59,7 @@ static void closed_tab_ends_in_the_host_pass_test(void)
     assert(bar > 0);
 
     /* Before the close time, a host pass keeps the closing tab. */
-    window_host_schedule(&a.app->host);
+    wui_tk_yasl_host_schedule(&a.app->host);
     while (now_ms() < closed_at + APP_TABS_CLOSE_MS / 2)
         assert(yasl_loop_step(loop, 10) >= 0);
     assert(app_tabs_bar_height(w) == bar);
@@ -68,7 +69,7 @@ static void closed_tab_ends_in_the_host_pass_test(void)
      * time. */
     while (now_ms() <= closed_at + APP_TABS_CLOSE_MS)
         assert(yasl_loop_step(loop, 10) >= 0);
-    window_host_schedule(&a.app->host);
+    wui_tk_yasl_host_schedule(&a.app->host);
     uint64_t end = now_ms() + WAIT_MS;
     while (!process_gone(closed_pid) && now_ms() < end)
         assert(yasl_loop_step(loop, 10) >= 0);
@@ -77,7 +78,7 @@ static void closed_tab_ends_in_the_host_pass_test(void)
     assert(app_tabs_count(w) == 1);
     assert(kill(stays_pid, 0) == 0);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&a);
 }
 

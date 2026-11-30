@@ -16,8 +16,9 @@
 #include "helpers/terminal_window.h"
 #include "session/session.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/window.h"
-#include "yasl/yasl.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <yasl/yasl.h>
 
 #define WAIT_MS 5000
 
@@ -33,14 +34,14 @@ static bool step_until(struct app *app, bool (*done)(void *), void *ud)
 }
 
 struct title_wait {
-    struct window *window;
+    wui_tk_yasl_window *window;
     const char *title;
 };
 
 static bool has_title(void *ud)
 {
     struct title_wait *t = ud;
-    const char *title = window_title(t->window);
+    const char *title = wui_tk_yasl_window_title(t->window);
     return title && !strcmp(title, t->title);
 }
 
@@ -51,7 +52,7 @@ static bool process_gone(void *ud)
 }
 
 struct count_wait {
-    struct window *window;
+    wui_tk_yasl_window *window;
     int count;
 };
 
@@ -76,10 +77,10 @@ static void write_to(struct terminal *content, const char *text)
 static void moved_tab_keeps_its_session_and_reports_test(void)
 {
     struct test_app a;
-    test_app_init(&a, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
     assert(app_watch_signals(a.app));
-    struct window *source = test_terminal_window(a.app);
-    struct window *target = test_terminal_window(a.app);
+    wui_tk_yasl_window *source = test_terminal_window(a.app);
+    wui_tk_yasl_window *target = test_terminal_window(a.app);
     assert(source && target);
     assert(app_tabs_new(source) && app_tabs_new(source));
     assert(app_tabs_new(target));
@@ -100,12 +101,12 @@ static void moved_tab_keeps_its_session_and_reports_test(void)
     write_to(moved, "\033]2;moved-tab\007\n");
     assert(step_until(a.app, has_title,
                       &(struct title_wait){ target, "moved-tab" }));
-    const char *source_title = window_title(source);
+    const char *source_title = wui_tk_yasl_window_title(source);
     assert(!source_title || strcmp(source_title, "moved-tab"));
 
     /* Closing the source window ends its own session, and only that one. */
-    window_close(source);
-    window_host_reap(&a.app->host);
+    wui_tk_yasl_window_close(source);
+    wui_tk_yasl_host_reap(&a.app->host);
     assert(step_until(a.app, process_gone, &stays_pid));
     assert(kill(moved_pid, 0) == 0);
     assert(app_tabs_count(target) == 2);
@@ -116,7 +117,7 @@ static void moved_tab_keeps_its_session_and_reports_test(void)
     assert(step_until(a.app, has_count, &(struct count_wait){ target, 1 }));
     assert(app_tabs_active(target) != moved);
 
-    window_close(target);
+    wui_tk_yasl_window_close(target);
     test_app_fini(&a);
 }
 

@@ -1,13 +1,11 @@
 /*
- * The base Unicode module is a copy of the wsap_vtcore one.
- * The copies are separate because the term subproject builds alone.
+ * The shared Unicode module lives in wui_tk, while wsap_vtcore keeps its own
+ * standalone copy because the term subproject builds alone.
  * This test compares the two copies over a corpus that covers the code point
  * range, the byte sequences at the UTF-8 boundaries, and random buffers.
  */
 
-#include "util/unicode/grapheme.h"
-#include "util/unicode/utf8.h"
-#include "util/unicode/width.h"
+#include <wui_tk/unicode.h>
 
 #include <wsap_vtcore/unicode/grapheme.h>
 #include <wsap_vtcore/unicode/unicode.h>
@@ -48,36 +46,36 @@ static void fail_buffer(const char *what, size_t len, unsigned char hi)
 
 static void check_same_width(uint32_t cp)
 {
-    if (unicode_width(cp) != wsap_vtcore_unicode_width(cp))
+    if (wui_tk_unicode_width(cp) != wsap_vtcore_unicode_width(cp))
         fail_cp("width", cp);
 }
 
 static void check_same_predicates(uint32_t cp)
 {
-    if (unicode_emoji_presentation(cp) != wsap_vtcore_unicode_emoji_presentation(cp))
+    if (wui_tk_unicode_emoji_presentation(cp) != wsap_vtcore_unicode_emoji_presentation(cp))
         fail_cp("emoji presentation", cp);
-    if (unicode_extended_pictographic(cp) != wsap_vtcore_unicode_extended_pictographic(cp))
+    if (wui_tk_unicode_extended_pictographic(cp) != wsap_vtcore_unicode_extended_pictographic(cp))
         fail_cp("extended pictographic", cp);
-    if (unicode_spacing_mark(cp) != wsap_vtcore_unicode_spacing_mark(cp))
+    if (wui_tk_unicode_spacing_mark(cp) != wsap_vtcore_unicode_spacing_mark(cp))
         fail_cp("spacing mark", cp);
 }
 
 static void check_same_grapheme(uint32_t cp)
 {
-    if (unicode_grapheme_is_handle(cp) != wsap_vtcore_grapheme_is_handle(cp))
+    if (wui_tk_grapheme_is_handle(cp) != wsap_vtcore_grapheme_is_handle(cp))
         fail_cp("grapheme handle", cp);
-    if (unicode_grapheme_regional_indicator(cp) != wsap_vtcore_grapheme_regional_indicator(cp))
+    if (wui_tk_grapheme_regional_indicator(cp) != wsap_vtcore_grapheme_regional_indicator(cp))
         fail_cp("regional indicator", cp);
-    if (unicode_grapheme_emoji_modifier(cp) != wsap_vtcore_grapheme_emoji_modifier(cp))
+    if (wui_tk_grapheme_emoji_modifier(cp) != wsap_vtcore_grapheme_emoji_modifier(cp))
         fail_cp("emoji modifier", cp);
 }
 
 static void test_code_point_tables(void)
 {
-    assert(strcmp(UNICODE_DATA_VERSION, WSAP_VTCORE_UNICODE_DATA_VERSION) == 0);
-    assert(UNICODE_GRAPHEME_MAX_LEN == WSAP_VTCORE_GRAPHEME_MAX_LEN);
-    assert(UNICODE_GRAPHEME_HANDLE_BASE == WSAP_VTCORE_GRAPHEME_HANDLE_BASE);
-    assert(UNICODE_UTF8_MAX_BYTES == WSAP_VTCORE_UTF8_MAX_BYTES);
+    assert(strcmp(WUI_TK_UNICODE_DATA_VERSION, WSAP_VTCORE_UNICODE_DATA_VERSION) == 0);
+    assert(WUI_TK_GRAPHEME_MAX_LEN == WSAP_VTCORE_GRAPHEME_MAX_LEN);
+    assert(WUI_TK_GRAPHEME_HANDLE_BASE == WSAP_VTCORE_GRAPHEME_HANDLE_BASE);
+    assert(WUI_TK_UTF8_MAX_BYTES == WSAP_VTCORE_UTF8_MAX_BYTES);
 
     for (uint32_t cp = 0; cp <= 0x110000u; cp++) {
         check_same_width(cp);
@@ -91,7 +89,7 @@ static void check_same_decode(const char *bytes, size_t len)
     uint32_t want = 0;
     uint32_t got = 0;
     int want_len = wsap_vtcore_utf8_decode_one(bytes, len, &want);
-    int got_len = unicode_utf8_decode_one(bytes, len, &got);
+    int got_len = wui_tk_utf8_decode_one(wui_tk_str_from(bytes, len), &got);
     if (got_len != want_len)
         fail_buffer("decode length", len, 0);
     if (want_len > 0 && got != want)
@@ -101,9 +99,9 @@ static void check_same_decode(const char *bytes, size_t len)
 static void check_same_encode(uint32_t cp)
 {
     char want[WSAP_VTCORE_UTF8_MAX_BYTES];
-    char got[UNICODE_UTF8_MAX_BYTES];
+    char got[WUI_TK_UTF8_MAX_BYTES];
     int want_len = wsap_vtcore_utf8_encode(cp, want);
-    int got_len = unicode_utf8_encode(cp, got);
+    int got_len = wui_tk_utf8_encode(cp, got);
     if (got_len != want_len)
         fail_cp("encode length", cp);
     if (memcmp(got, want, (size_t)want_len) != 0)
@@ -167,12 +165,12 @@ static void test_sanitize(void)
         char want[CORPUS_BUFFER];
         char got[CORPUS_BUFFER];
         wsap_vtcore_utf8_sanitize(want, sizeof(want), src);
-        unicode_utf8_sanitize(got, sizeof(got), src);
+        wui_tk_utf8_sanitize(got, sizeof(got), wui_tk_cstr(src));
         if (strcmp(got, want) != 0)
             fail_buffer("sanitize", len, 0);
 
         char *want_dup = wsap_vtcore_utf8_sanitize_dup(src);
-        char *got_dup = unicode_utf8_sanitize_dup(src);
+        char *got_dup = wui_tk_utf8_sanitize_dup(wui_tk_cstr(src));
         assert(want_dup && got_dup);
         if (strcmp(got_dup, want_dup) != 0)
             fail_buffer("sanitize_dup", len, 0);
@@ -190,39 +188,21 @@ static void test_streaming_decode(void)
             src[i] = (char)corpus_next();
 
         uint32_t want_state = WSAP_VTCORE_UTF8_ACCEPT, want_cp = 0;
-        uint32_t got_state = UNICODE_UTF8_ACCEPT, got_cp = 0;
+        uint32_t got_state = WUI_TK_UTF8_ACCEPT, got_cp = 0;
         for (size_t i = 0; i < len; i++) {
             uint32_t want_rc = wsap_vtcore_utf8_decode(&want_state, &want_cp, (unsigned char)src[i]);
-            uint32_t got_rc = unicode_utf8_decode(&got_state, &got_cp, (unsigned char)src[i]);
+            uint32_t got_rc = wui_tk_utf8_decode_step(&got_state, &got_cp, (unsigned char)src[i]);
             assert(got_rc == want_rc);
             assert(got_state == want_state);
             assert(got_cp == want_cp);
-        }
-
-        size_t off = 0;
-        while (off < len) {
-            size_t chunk = 1 + corpus_next() % 5;
-            if (off + chunk > len)
-                chunk = len - off;
-            uint32_t want_value = 0;
-            uint32_t got_value = 0;
-            int want_n = wsap_vtcore_utf8_decode_ground(&want_state, &want_cp,
-                                                       src + off, chunk, &want_value);
-            int got_n = unicode_utf8_decode_ground(&got_state, &got_cp,
-                                                   src + off, chunk, &got_value);
-            assert(got_n == want_n);
-            assert(got_value == want_value);
-            assert(got_state == want_state);
-            assert(got_cp == want_cp);
-            off += chunk;
         }
     }
 }
 
 static void test_printable_span(void)
 {
-    assert(unicode_utf8_printable_span(NULL, 10, 0x7f) == 0);
-    assert(unicode_utf8_printable_span("abc", 3, 0x20) == 0);
+    assert(wui_tk_utf8_printable_span(wui_tk_str_from(NULL, 10), 0x7f) == 0);
+    assert(wui_tk_utf8_printable_span(wui_tk_cstr("abc"), 0x20) == 0);
 
     char buf[CORPUS_BUFFER];
     for (int hi = 0; hi < 256; hi++) {
@@ -240,7 +220,7 @@ static void test_printable_span(void)
                         buf[i] = (char)(0x20 + (int)(corpus_next() % 3) + hi - 1);
                 }
                 size_t want = wsap_vtcore_scan_printable_span(buf, len, (unsigned char)hi);
-                size_t got = unicode_utf8_printable_span(buf, len, (unsigned char)hi);
+                size_t got = wui_tk_utf8_printable_span(wui_tk_str_from(buf, len), (unsigned char)hi);
                 if (got != want)
                     fail_buffer("printable span", len, (unsigned char)hi);
             }

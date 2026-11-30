@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 
-#include "util/text_limit.h"
+#include <wui_tk/platform.h>
 #include "terminal/drop.h"
 
 #include <errno.h>
@@ -241,12 +241,12 @@ char *terminal_quote_path(const char *path)
 {
     if (!path || !*path) return NULL;
     size_t len = strlen(path), quotes = 0;
-    if (len > INPUT_TEXT_MAX / 4) return NULL;
+    if (len > WUI_TK_TEXT_LIMIT_INPUT / 4) return NULL;
     for (size_t i = 0; i < len; i++) {
         if ((unsigned char)path[i] < 0x20 || path[i] == 0x7f) return NULL;
         if (path[i] == '\'') quotes++;
     }
-    if (len + quotes * 3 + 3 > INPUT_TEXT_MAX) return NULL;
+    if (len + quotes * 3 + 3 > WUI_TK_TEXT_LIMIT_INPUT) return NULL;
     char *out = malloc(len + quotes * 3 + 3);
     if (!out) return NULL;
     size_t n = 0;
@@ -274,7 +274,7 @@ static int hex(char c)
 
 char *terminal_quote_uri_list(const char *data, size_t len)
 {
-    if (!data || len > INPUT_TEXT_MAX) return NULL;
+    if (!data || len > WUI_TK_TEXT_LIMIT_INPUT) return NULL;
     char *out = calloc(len * 4 + 1, 1);
     if (!out) return NULL;
     size_t used = 0;
@@ -319,7 +319,7 @@ char *terminal_quote_uri_list(const char *data, size_t len)
 
 char *terminal_join_uri_lines(const char *data, size_t len)
 {
-    if (!data || len > INPUT_TEXT_MAX) return NULL;
+    if (!data || len > WUI_TK_TEXT_LIMIT_INPUT) return NULL;
     char *out = malloc(len + 1);
     if (!out) return NULL;
     size_t used = 0;

@@ -8,8 +8,9 @@
 #include <unistd.h>
 
 #include "session/session.h"
-#include "util/time.h"
 #include "yasl/yasl.h"
+
+#include <wui_tk/types.h>
 
 struct watch {
     struct session *session;
@@ -73,7 +74,7 @@ int main(void)
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &HOST, &w);
-    assert(yasl_loop_add_timer(loop, MS_TO_NS(20000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(20000), on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
     unlink(script);
 

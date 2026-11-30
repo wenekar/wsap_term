@@ -1,8 +1,8 @@
 test_c_args = ['-UNDEBUG']
-# The framework tests live in the `wsap-framework` subproject. These cases
-# cover the terminal, the app, and the terminal grid renderer. They also hold
-# the framework tests that need the term core or the app: font and glyph
-# interning over term cells, Unicode parity, and the shipped themes.
+# These cases cover the terminal, the app, and the terminal grid renderer.
+# They also hold tests that exercise the term core or the app alongside
+# wui_tk: font and glyph interning over term cells, Unicode parity, and the
+# shipped themes.
 test_cases = [
     ['selection-test', files('terminal/selection_test.c'), [terminal_lib], deps],
     ['terminal-input-test', files('terminal/input_test.c'), [app_lib], deps],
@@ -76,8 +76,8 @@ if window_system == 'wayland'
 endif
 
 test_common_deps = [
-    wsap_ui_yasl_dep, wsap_ui_dep, wsap_font_dep, wsap_paint_dep,
-    wsap_theme_dep, wsap_render_dep, wsap_input_dep, wsap_base_dep,
+    wui_tk_host_yasl_dep, wui_tk_ui_dep, wui_tk_font_dep, wui_tk_scene_dep,
+    wui_tk_render_dep, wui_tk_base_dep,
     yasl_dep, term_dep, term_test_dep,
 ]
 test_env = environment()
@@ -291,7 +291,7 @@ if window_system == 'wayland'
         'pty/pty_route_test.c',
         c_args: test_c_args,
         link_with: pty_lib,
-        dependencies: [thread_dep, dl_dep, yasl_dep, wsap_base_dep],
+        dependencies: [thread_dep, dl_dep, yasl_dep, wui_tk_base_dep],
         include_directories: inc,
     )
     test(

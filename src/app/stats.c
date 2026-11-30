@@ -3,30 +3,30 @@
 #include <stdio.h>
 #include "app/stats.h"
 #include "yasl/yasl.h"
-#include "util/time.h"
-#include "ui/yasl/stats.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/types.h>
 
 static uint64_t tick(void *ud, uint64_t id, uint64_t interval_ns)
 {
     (void)id;
     struct app_stats *s = ud;
-    struct window *w = s->host->primary;
-    if (!w || !window_surface(w))
+    wui_tk_yasl_window *w = s->host->primary;
+    if (!w || !wui_tk_yasl_window_surface(w))
         return 0;
-    frame_stats_print(window_stats(w));
+    wui_tk_yasl_frame_stats_print(wui_tk_yasl_window_stats(w));
     return interval_ns;
 }
 
 bool app_stats_start(struct app_stats *s, struct yasl_loop *loop,
-                     const struct window_host *host, unsigned interval_ms)
+                     const wui_tk_yasl_host *host, unsigned interval_ms)
 {
     *s = (struct app_stats){
         .loop = loop, .host = host, .interval_ms = interval_ms,
     };
     if (!interval_ms)
         return true;
-    s->timer_id = yasl_loop_add_timer(loop, MS_TO_NS(interval_ms), tick, s);
+    s->timer_id = yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(interval_ms), tick, s);
     return s->timer_id != 0;
 }
 
@@ -38,11 +38,11 @@ void app_stats_stop(struct app_stats *s)
     }
 }
 
-void app_stats_report_final(const struct app_stats *s, struct window *last)
+void app_stats_report_final(const struct app_stats *s, wui_tk_yasl_window *last)
 {
-    if (!s->interval_ms || !last || !window_surface(last))
+    if (!s->interval_ms || !last || !wui_tk_yasl_window_surface(last))
         return;
-    struct vector2i size = window_size(last);
+    wui_tk_vec2i size = wui_tk_yasl_window_size(last);
     printf("[final] %dx%d\n", size.x, size.y);
-    frame_stats_print(window_stats(last));
+    wui_tk_yasl_frame_stats_print(wui_tk_yasl_window_stats(last));
 }

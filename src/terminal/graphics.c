@@ -1,6 +1,6 @@
 #include "terminal/graphics.h"
 #include "terminal/internal.h"
-#include "util/grow.h"
+#include <wui_tk/types.h>
 #include <stdatomic.h>
 #include <png.h>
 #include <stdlib.h>
@@ -19,14 +19,14 @@
 struct graphics_frame {
     uint32_t *pixels;
     /* The scene keeps this address, so it must stay stable. */
-    struct ui_image image;
+    wui_tk_image_ref image;
     size_t bytes;
     int32_t gap;
 };
 
 struct graphics_image {
     struct graphics_image *next;
-    struct ui_image image;
+    wui_tk_image_ref image;
     size_t bytes;
     unsigned refs, placements;
     uint32_t id, number;
@@ -48,8 +48,8 @@ struct graphics_cut {
 struct graphics_placement {
     struct graphics_placement *next;
     struct graphics_image *image;
-    struct rect2i uv, dst;
-    struct vector2i cell, extent;
+    wui_tk_rect2i uv, dst;
+    wui_tk_vec2i cell, extent;
     int col, count;
     struct graphics_cut *cuts;
     int n_cuts, cut_cap;
@@ -70,7 +70,7 @@ struct terminal_graphics {
     struct graphics_placement *placements;
     size_t bytes;
     unsigned image_count, placement_count;
-    struct ui_scene scenes[GRAPHICS_LAYERS];
+    wui_tk_scene scenes[GRAPHICS_LAYERS];
     struct graphics_image *frame_refs[PLACEMENT_COUNT_MAX];
     unsigned n_frame_refs;
     uint64_t *row_ids;
@@ -144,7 +144,7 @@ static void discard_screen(struct terminal_graphics *g, bool alternate)
 static void clear_frame(struct terminal_graphics *g)
 {
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
-        ui_scene_init(&g->scenes[layer]);
+        wui_tk_scene_reset(&g->scenes[layer], wui_tk_rect2f_make(0, 0, 0, 0));
     for (unsigned i = 0; i < g->n_frame_refs; i++)
         image_unref(g->frame_refs[i]);
     g->n_frame_refs = 0;
@@ -158,7 +158,7 @@ void terminal_graphics_destroy(struct terminal_graphics *g)
     while (g->images)
         image_remove(g, &g->images);
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
-        ui_scene_destroy(&g->scenes[layer]);
+        wui_tk_scene_destroy(&g->scenes[layer]);
     free(g->row_ids);
     free(g->view_rows);
     free(g);
@@ -293,14 +293,14 @@ static enum wsap_vtcore_graphics_result make_placement(struct wsap_vtcore *term,
     struct graphics_image *image, const struct wsap_vtcore_graphics *cmd,
     struct graphics_placement **out)
 {
-    struct vector2i cell = {.x = cmd->cell_pixels.x, .y = cmd->cell_pixels.y};
+    wui_tk_vec2i cell = {.x = cmd->cell_pixels.x, .y = cmd->cell_pixels.y};
     if (cell.x <= 0 || cell.y <= 0 || cell.x > PLACEMENT_PIXELS_MAX || cell.y > PLACEMENT_PIXELS_MAX)
         return WSAP_VTCORE_GRAPHICS_INVALID;
-    struct rect2i uv = {.x = cmd->source_pos.x, .y = cmd->source_pos.y};
+    wui_tk_rect2i uv = {.x = cmd->source_pos.x, .y = cmd->source_pos.y};
     int w = image->image.size.x - uv.x, h = image->image.size.y - uv.y;
-    uv.width = cmd->source_size.x ? geom_min_i(cmd->source_size.x, w) : w;
-    uv.height = cmd->source_size.y ? geom_min_i(cmd->source_size.y, h) : h;
-    struct rect2i dst = {.x = cmd->offset.x, .y = cmd->offset.y, .size = uv.size};
+    uv.width = cmd->source_size.x ? wui_tk_min_i32(cmd->source_size.x, w) : w;
+    uv.height = cmd->source_size.y ? wui_tk_min_i32(cmd->source_size.y, h) : h;
+    wui_tk_rect2i dst = {.x = cmd->offset.x, .y = cmd->offset.y, .width = uv.width, .height = uv.height};
     if (w <= 0 || h <= 0 || dst.x >= cell.x || dst.y >= cell.y)
         return WSAP_VTCORE_GRAPHICS_INVALID;
     int64_t dw = uv.width, dh = uv.height;
@@ -322,15 +322,15 @@ static enum wsap_vtcore_graphics_result make_placement(struct wsap_vtcore *term,
     }
     if (dw > PLACEMENT_PIXELS_MAX || dh > PLACEMENT_PIXELS_MAX)
         return WSAP_VTCORE_GRAPHICS_INVALID;
-    dst.width = geom_max_i(1, (int)dw);
-    dst.height = geom_max_i(1, (int)dh);
+    dst.width = wui_tk_max_i32(1, (int)dw);
+    dst.height = wui_tk_max_i32(1, (int)dh);
     if (box_w) dst.x += ((int)box_w - dst.width) / 2;
     if (box_h) dst.y += ((int)box_h - dst.height) / 2;
-    struct vector2i extent = {
+    wui_tk_vec2i extent = {
         .x = extent_cells((int)(box_w ? box_w : dst.x + dst.width), cell.x),
         .y = extent_cells((int)(box_h ? box_h : dst.y + dst.height), cell.y),
     };
-    int count = geom_min_i(extent_cells(dst.y + dst.height, cell.y), cmd->grid.y - cmd->cursor.y);
+    int count = wui_tk_min_i32(extent_cells(dst.y + dst.height, cell.y), cmd->grid.y - cmd->cursor.y);
     if (count <= 0)
         return WSAP_VTCORE_GRAPHICS_INVALID;
     struct graphics_placement *p = malloc(sizeof(*p) + (size_t)count * sizeof(p->rows[0]));
@@ -401,20 +401,20 @@ static int cut_offset(const struct graphics_placement *p, int band)
 static void cut_band(struct graphics_placement *p, int band, int first, int end)
 {
     enum { CUT_LIMIT = 1024 };
-    first = geom_max_i(first, first_column(p));
-    end = geom_min_i(end, end_column(p));
+    first = wui_tk_max_i32(first, first_column(p));
+    end = wui_tk_min_i32(end, end_column(p));
     int at = cut_offset(p, band);
     while (at < p->n_cuts && p->cuts[at].band == band && p->cuts[at].end < first)
         at++;
     int stop = at;
     while (stop < p->n_cuts && p->cuts[stop].band == band && p->cuts[stop].first <= end) {
-        first = geom_min_i(first, p->cuts[stop].first);
-        end = geom_max_i(end, p->cuts[stop].end);
+        first = wui_tk_min_i32(first, p->cuts[stop].first);
+        end = wui_tk_max_i32(end, p->cuts[stop].end);
         stop++;
     }
     bool whole = first == first_column(p) && end == end_column(p);
     int count = p->n_cuts - (stop - at) + !whole;
-    if (count > CUT_LIMIT || !util_grow(&p->cuts, &p->cut_cap, count, sizeof(*p->cuts))) {
+    if (count > CUT_LIMIT || !wui_tk_grow_i32(&p->cuts, &p->cut_cap, count, sizeof(*p->cuts))) {
         p->rows[band] = 0;
         return;
     }
@@ -437,7 +437,7 @@ static bool covers_row(const struct graphics_placement *p, uint64_t row)
 static bool rows_capture(struct terminal_graphics *g, struct wsap_vtcore *term,
                          bool live, int first, int count)
 {
-    if (!util_grow(&g->row_ids, &g->row_cap, count, sizeof(*g->row_ids)))
+    if (!wui_tk_grow_i32(&g->row_ids, &g->row_cap, count, sizeof(*g->row_ids)))
         return false;
     wsap_vtcore_graphics_rows(term, live, first, count, g->row_ids);
     return true;
@@ -550,14 +550,14 @@ static enum wsap_vtcore_graphics_result store_frame(struct graphics_image *image
     enum wsap_vtcore_graphics_result result = decode(cmd, &frame);
     if (result != WSAP_VTCORE_GRAPHICS_OK)
         return result;
-    if (!vector2i_eq(frame->image.size, image->image.size) ||
+    if (!wui_tk_vec2i_eq(frame->image.size, image->image.size) ||
         image->n_frames >= FRAME_COUNT_MAX) {
         image_unref(frame);
         return image->n_frames >= FRAME_COUNT_MAX ? WSAP_VTCORE_GRAPHICS_NO_SPACE
                                                   : WSAP_VTCORE_GRAPHICS_INVALID;
     }
     if (image->n_frames == image->frames_cap) {
-        if (!util_grow(&image->frames, &image->frames_cap, image->n_frames + 1,
+        if (!wui_tk_grow_i32(&image->frames, &image->frames_cap, image->n_frames + 1,
                        sizeof(*image->frames))) {
             image_unref(frame);
             return WSAP_VTCORE_GRAPHICS_NO_SPACE;
@@ -743,11 +743,11 @@ static int find_row(const struct terminal_graphics *g, int count, uint64_t id)
 
 static int scale_pixels(int px, int target, int base)
 {
-    return geom_sat_i(((int64_t)px * target + base / 2) / base);
+    return wui_tk_sat_i32(((int64_t)px * target + base / 2) / base);
 }
 
 /* The frame that an image shows at `now_ms`, advancing the playback. */
-static const struct ui_image *frame_image(struct graphics_image *image, uint64_t now_ms)
+static const wui_tk_image_ref *frame_image(struct graphics_image *image, uint64_t now_ms)
 {
     if (!image->playing || image->n_frames < 2)
         return &image->frames[image->current].image;
@@ -781,24 +781,26 @@ static const struct ui_image *frame_image(struct graphics_image *image, uint64_t
     return &image->frames[image->current].image;
 }
 
-static bool draw_image_clip(struct ui_scene *scene, const struct graphics_placement *p,
-                            struct rect2i dst, struct rect2i clip, uint64_t now_ms)
+static bool draw_image_clip(wui_tk_scene *scene, const struct graphics_placement *p,
+                            wui_tk_rect2i dst, wui_tk_rect2i clip, uint64_t now_ms)
 {
-    const struct ui_image *frame = frame_image(p->image, now_ms);
-    return ui_scene_push_clip(scene, clip) &&
-           ui_scene_image_rect(scene, dst, frame, &(struct ui_image_options){.uv = p->uv}) &&
-           ui_scene_pop_clip(scene);
+    const wui_tk_image_ref *frame = frame_image(p->image, now_ms);
+    return wui_tk_scene_push_clip_px(scene, clip) == WUI_TK_OK &&
+           wui_tk_scene_add_cpu_image_rect_px(
+               scene, dst, frame,
+               &(wui_tk_cpu_image_options){ .uv = p->uv }) == WUI_TK_OK &&
+           wui_tk_scene_pop_clip_px(scene) == WUI_TK_OK;
 }
 
-static bool draw_placement(const struct terminal_graphics *g, struct ui_scene *scene,
-                           struct graphics_placement *p, struct rect2i bounds,
-                           struct vector2i cell, int count, uint64_t now_ms)
+static bool draw_placement(const struct terminal_graphics *g, wui_tk_scene *scene,
+                           struct graphics_placement *p, wui_tk_rect2i bounds,
+                           wui_tk_vec2i cell, int count, uint64_t now_ms)
 {
-    struct rect2i dst = {
-        .x = geom_sat_i((int64_t)bounds.x + (int64_t)p->col * cell.x +
-                        scale_pixels(p->dst.x, cell.x, p->cell.x)),
-        .width = geom_max_i(1, scale_pixels(p->dst.width, cell.x, p->cell.x)),
-        .height = geom_max_i(1, scale_pixels(p->dst.height, cell.y, p->cell.y)),
+    wui_tk_rect2i dst = {
+        .x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)p->col * cell.x +
+                            scale_pixels(p->dst.x, cell.x, p->cell.x)),
+        .width = wui_tk_max_i32(1, scale_pixels(p->dst.width, cell.x, p->cell.x)),
+        .height = wui_tk_max_i32(1, scale_pixels(p->dst.height, cell.y, p->cell.y)),
     };
     int offset = scale_pixels(p->dst.y, cell.y, p->cell.y);
     bool drew = false;
@@ -812,28 +814,28 @@ static bool draw_placement(const struct terminal_graphics *g, struct ui_scene *s
             while (i < p->count && (cut == p->n_cuts || i < p->cuts[cut].band) &&
                    find_row(g, count, p->rows[i]) == y + i - start)
                 i++;
-        struct rect2i clip = {
-            .x = bounds.x, .y = geom_sat_i((int64_t)bounds.y + (int64_t)y * cell.y),
-            .width = bounds.width, .height = geom_sat_i((int64_t)(i - start) * cell.y),
+        wui_tk_rect2i clip = {
+            .x = bounds.x, .y = wui_tk_sat_i32((int64_t)bounds.y + (int64_t)y * cell.y),
+            .width = bounds.width, .height = wui_tk_sat_i32((int64_t)(i - start) * cell.y),
         };
-        dst.y = geom_sat_i((int64_t)clip.y + offset - (int64_t)start * cell.y);
-        clip = rect2i_intersect(clip, dst);
-        if (rect2i_is_empty(clip))
+        dst.y = wui_tk_sat_i32((int64_t)clip.y + offset - (int64_t)start * cell.y);
+        clip = wui_tk_rect2i_intersect(clip, dst);
+        if (wui_tk_rect2i_is_empty(clip))
             continue;
-        int left = clip.x, right = rect2i_end(clip).x;
+        int left = clip.x, right = wui_tk_rect2i_end(clip).x;
         while (cut < p->n_cuts && p->cuts[cut].band == start && left < right) {
             const struct graphics_cut *span = &p->cuts[cut++];
-            int x = geom_sat_i((int64_t)bounds.x + (int64_t)span->first * cell.x);
-            int stop = geom_min_i(x, right);
+            int x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)span->first * cell.x);
+            int stop = wui_tk_min_i32(x, right);
             if (stop > left) {
-                struct rect2i piece = clip;
+                wui_tk_rect2i piece = clip;
                 piece.x = left;
                 piece.width = stop - left;
                 if (!draw_image_clip(scene, p, dst, piece, now_ms)) return drew;
                 drew = true;
             }
-            x = geom_sat_i((int64_t)bounds.x + (int64_t)span->end * cell.x);
-            left = geom_max_i(left, x);
+            x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)span->end * cell.x);
+            left = wui_tk_max_i32(left, x);
         }
         if (right > left) {
             clip.x = left;
@@ -845,7 +847,7 @@ static bool draw_placement(const struct terminal_graphics *g, struct ui_scene *s
     return drew;
 }
 
-struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, struct rect2i bounds,
+struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wui_tk_rect2i bounds,
                                                             int rows, bool live_view, uint64_t now_ms)
 {
     struct terminal_graphics_layers result = {0};
@@ -853,12 +855,12 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, st
     if (!g)
         return result;
     clear_frame(g);
-    if (!g->placements || rows <= 0 || rect2i_is_empty(bounds))
+    if (!g->placements || rows <= 0 || wui_tk_rect2i_is_empty(bounds))
         return result;
-    const struct font_metrics *m = terminal_font_metrics(t);
-    struct vector2i cell = {.x = m->cell_w, .y = m->cell_h};
+    const wui_tk_cell_metrics *m = terminal_font_metrics(t);
+    wui_tk_vec2i cell = {.x = m->cell_w, .y = m->cell_h};
     if (cell.x <= 0 || cell.y <= 0 ||
-        !util_grow(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||
+        !wui_tk_grow_i32(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||
         !rows_capture(g, t->session.term, live_view, 0, rows))
         return result;
     for (int y = 0; y < rows; y++)
@@ -867,7 +869,7 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, st
     bool alternate = wsap_vtcore_modes(t->session.term).alternate;
     bool prune = live_view && !wsap_vtcore_graphics_has_history(t->session.term);
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
-        if (!ui_scene_push_clip(&g->scenes[layer], bounds))
+        if (wui_tk_scene_push_clip_px(&g->scenes[layer], bounds) != WUI_TK_OK)
             return result;
     for (struct graphics_placement **link = &g->placements; *link;) {
         struct graphics_placement *p = *link;
@@ -893,10 +895,11 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, st
         link = &p->next;
     }
     free_unplaced(g, true, alternate, 0, false);
-    const struct ui_scene **layers[] = {&result.behind_cells, &result.behind_text, &result.above_text};
+    const wui_tk_scene **layers[] = {&result.behind_cells, &result.behind_text, &result.above_text};
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++) {
-        struct ui_scene *scene = &g->scenes[layer];
-        if (ui_scene_pop_clip(scene) && scene->n_ops > 2 && ui_scene_is_valid(scene))
+        wui_tk_scene *scene = &g->scenes[layer];
+        if (wui_tk_scene_pop_clip_px(scene) == WUI_TK_OK && scene->op_count > 2 &&
+            wui_tk_scene_is_valid(scene))
             *layers[layer] = scene;
     }
     return result;

@@ -5,21 +5,21 @@
 #include <stdint.h>
 
 #include <wsap_vtcore/wsap_vtcore.h>
-#include "input/input.h"
-#include "util/geom.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/input.h>
+#include <wui_tk/scene.h>
 
 struct session;
-struct window;
-struct font_instance;
-struct ui_widget;
-struct ui_scene;
+typedef struct wui_tk_yasl_window wui_tk_yasl_window;
+struct wui_tk_widget;
 struct wsap_vtcore_snapshot;
 struct terminal_held_keys;
 
 struct terminal;
 
 struct terminal_graphics_layers {
-    const struct ui_scene *behind_cells, *behind_text, *above_text;
+    const wui_tk_scene *behind_cells, *behind_text, *above_text;
 };
 
 /* The frame data of one content. It stays valid until the next prepare or
@@ -27,8 +27,8 @@ struct terminal_graphics_layers {
 struct terminal_frame_source {
     struct wsap_vtcore_snapshot *snapshot;
     struct terminal_graphics_layers graphics;
-    struct font_instance *font;
-    struct rect2i rect;
+    wui_tk_font_instance *font;
+    wui_tk_rect2i rect;
     bool cursor_visible;
     bool text_blink_on;
 };
@@ -76,20 +76,20 @@ struct terminal_spec {
     const char *cwd;
     /* The content size in device pixels. It excludes any tab bar. A zero
      * size uses the default window size. */
-    struct vector2i content_size;
+    wui_tk_vec2i content_size;
     /* The font size in points. Zero uses the font size of the window. */
     int font_size;
 };
 
 /* The window is borrowed. It gives native services, such as clipboard and
  * redraw. The content keeps no ownership of it. */
-struct terminal *terminal_create(struct window *window,
+struct terminal *terminal_create(wui_tk_yasl_window *window,
                                  const struct terminal_spec *spec);
 void terminal_destroy(struct terminal *terminal);
 /* Binds the content to another window. A null window is valid while the
  * content is in transfer. The bind applies the font settings and the font
  * scale of the new window before input resumes. */
-void terminal_set_window(struct terminal *terminal, struct window *window);
+void terminal_set_window(struct terminal *terminal, wui_tk_yasl_window *window);
 
 /*
  * The tab content adapter state of the terminal. The terminal keeps the
@@ -101,12 +101,12 @@ void terminal_set_content_state(struct terminal *terminal, void *state);
 
 /* The widget that shows the content. The owner places it in its UI. Its laid
  * out size is the one source of the terminal geometry. */
-struct ui_widget *terminal_widget(struct terminal *terminal);
+struct wui_tk_widget *terminal_widget(struct terminal *terminal);
 /* The widget that receives the terminal input. */
-struct ui_widget *terminal_input_widget(struct terminal *terminal);
+struct wui_tk_widget *terminal_input_widget(struct terminal *terminal);
 
 struct session *terminal_session(struct terminal *terminal);
-struct font_instance *terminal_font(const struct terminal *terminal);
+wui_tk_font_instance *terminal_font(const struct terminal *terminal);
 const char *terminal_title(const struct terminal *terminal);
 uint32_t terminal_background(const struct terminal *terminal);
 int terminal_font_size(const struct terminal *terminal);
@@ -137,7 +137,7 @@ void terminal_set_drop_hover(struct terminal *terminal, bool over);
 void terminal_paste(struct terminal *terminal, const char *text, size_t len);
 /* Runs the terminal commands of a shortcut. The owner runs the tab commands
  * and leaves the rest to this function. */
-void terminal_handle_shortcut(struct terminal *terminal, input_command_id sc);
+void terminal_handle_shortcut(struct terminal *terminal, wui_tk_command_id sc);
 
 /*
  * The cursor as a window overlay. The window then shows and hides the
@@ -153,7 +153,7 @@ void terminal_handle_shortcut(struct terminal *terminal, input_command_id sc);
 struct terminal_cursor_overlay {
     bool visible;
     bool solid_only;
-    struct rect2i rect;
+    wui_tk_rect2i rect;
     uint32_t color;
     int span_begin;
     int span_cols;
@@ -165,7 +165,7 @@ struct terminal_cursor_overlay {
  * that is not fully inside the grid. */
 bool terminal_cursor_overlay_prepare(const struct terminal *terminal,
                                      const struct terminal_frame_source *source,
-                                     struct vector2i canvas_size, uint64_t now_ms,
+                                     wui_tk_vec2i canvas_size, uint64_t now_ms,
                                      struct terminal_cursor_overlay *out);
 /* Returns true when the cursor blink is the only change due at `now_ms`, and
  * writes the cursor state and the time of the next wake. Returns false when

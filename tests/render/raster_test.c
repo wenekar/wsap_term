@@ -12,20 +12,19 @@
  */
 #include "helpers/render_draw.h"
 
-#include "paint/blend.h"
-#include "render/cpu/isa.h"
+#include <wui_tk/color.h>
 #include "terminal/render/term_render.h"
 
-static struct font_instance *font;
+static wui_tk_font_instance *font;
 
 static int cell_w(void)
 {
-    return font_instance_metrics(font)->cell_w;
+    return wui_tk_font_instance_metrics(font)->cell_w;
 }
 
 static int cell_h(void)
 {
-    return font_instance_metrics(font)->cell_h;
+    return wui_tk_font_instance_metrics(font)->cell_h;
 }
 
 /* ---- Cross-ISA parity ------------------------------------------------- */
@@ -59,8 +58,8 @@ static void corpus_term(struct tterm *tt, int variant)
     tterm_feed(tt, "\033[5;9H");
 }
 
-static struct render_frame corpus_frame(const struct terminal_frame *f, struct vector2i size,
-                                        struct ui_scene *scene)
+static struct render_frame corpus_frame(const struct terminal_frame *f, wui_tk_vec2i size,
+                                        wui_tk_scene *scene)
 {
     struct render_frame fr = tframe(f, font, size);
     fr.grid.rect = trect(3, 2, size.x - 3, size.y - 2);
@@ -72,33 +71,37 @@ static struct render_frame corpus_frame(const struct terminal_frame *f, struct v
 static void test_isa_parity(void)
 {
     static const int levels[] = {
-        RENDER_ISA_SCALAR, RENDER_ISA_AVX2, RENDER_ISA_AVX512, RENDER_ISA_NEON,
+        WUI_TK_ISA_SCALAR, WUI_TK_ISA_AVX2, WUI_TK_ISA_AVX512, WUI_TK_ISA_NEON,
     };
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    TCHECK(ui_scene_rect(&scene, trect(40, 30, 90, 40), 0x80FF8040u), "rect");
-    TCHECK(ui_scene_rounded_rect(&scene, trect(200, 10, 60, 120), 6, 0xC0204080u), "rrect");
+    wui_tk_scene scene = {0};
+    TCHECK(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
+    TCHECK(wui_tk_scene_add_rect_px(&scene, trect(40, 30, 90, 40),
+                                    wui_tk_color_from_argb32(0x80FF8040u)) == WUI_TK_OK, "rect");
+    TCHECK(wui_tk_scene_add_rounded_rect_px(&scene, trect(200, 10, 60, 120), 6,
+                                            wui_tk_color_from_argb32(0xC0204080u)) == WUI_TK_OK,
+           "rrect");
 
     int checked = 0;
     for (int aa = 0; aa < 2; aa++) {
-        font_set_aa_mode(aa ? FONT_AA_RGB : FONT_AA_GRAYSCALE);
+        wui_tk_font_global_set_aa_mode(aa ? WUI_TK_FONT_AA_RGB : WUI_TK_FONT_AA_GRAYSCALE);
         for (int variant = 0; variant < 8; variant++) {
             struct tterm tt;
             corpus_term(&tt, variant);
             const struct terminal_frame *f = tterm_frame(&tt, true);
-            struct vector2i size = { .x = 72 * cell_w() + 9, .y = 14 * cell_h() + 7 };
+            wui_tk_vec2i size = { .x = 72 * cell_w() + 9, .y = 14 * cell_h() + 7 };
             size_t n = (size_t)size.x * (size_t)size.y;
             uint32_t *want = malloc(n * sizeof(*want)), *got = malloc(n * sizeof(*got));
             TCHECK(want && got, "buffers");
             struct render_frame fr = corpus_frame(f, size, &scene);
 
             for (unsigned li = 0; li < sizeof(levels) / sizeof(levels[0]); li++) {
-                struct renderer *r = renderer_create(&(struct render_options){
-                    .isa = levels[li], .threads = variant & 1 ? 3 : RENDER_NONE,
+                wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+                    .cpu_isa = levels[li],
+                    .cpu_threads = variant & 1 ? 3 : WUI_TK_RENDER_NONE,
                     .cache_bytes = variant & 2 ? 64 << 10 : 0 });
                 TCHECK(r, "renderer");
-                if (renderer_isa(r) != levels[li]) {
-                    renderer_destroy(r);
+                if (wui_tk_renderer_isa(r) != levels[li]) {
+                    wui_tk_renderer_destroy(r);
                     continue;
                 }
                 /* A cold paint and two warm paints, so that tiles and the
@@ -106,35 +109,39 @@ static void test_isa_parity(void)
                 for (int pass = 0; pass < 3; pass++) {
                     tdraw_fresh(r, li ? got : want, size, &fr);
                     if (li) {
+                        wui_tk_str name = wui_tk_render_isa_name(levels[li]);
                         char what[96];
-                        snprintf(what, sizeof(what), "%s aa %d variant %d pass %d",
-                                 render_isa_name(levels[li]), aa, variant, pass);
+                        snprintf(what, sizeof(what), "%.*s aa %d variant %d pass %d",
+                                 (int)name.len, name.data, aa, variant, pass);
                         tcheck_same(what, got, want, size);
                         checked++;
                     }
                 }
-                renderer_destroy(r);
+                wui_tk_renderer_destroy(r);
             }
             free(want);
             free(got);
             tterm_close(&tt);
         }
     }
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    ui_scene_destroy(&scene);
-    printf("isa parity: %d paints compared with scalar (best level %s)\n", checked,
-           render_isa_name(render_isa_best()));
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_scene_destroy(&scene);
+    wui_tk_str best_name = wui_tk_render_isa_name(wui_tk_render_isa_best());
+    printf("isa parity: %d paints compared with scalar (best level %.*s)\n", checked,
+           (int)best_name.len, best_name.data);
 }
 
 /* The incremental path at each level gives the scalar pixels too. */
 static void test_isa_incremental(void)
 {
-    struct renderer *ref = renderer_create(&(struct render_options){ .isa = RENDER_ISA_SCALAR });
-    struct renderer *best = renderer_create(&(struct render_options){ .isa = render_isa_best() });
+    wui_tk_renderer *ref = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_isa = WUI_TK_ISA_SCALAR });
+    wui_tk_renderer *best = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_isa = wui_tk_render_isa_best() });
     TCHECK(ref && best, "renderers");
     struct tterm tt;
     tterm_open(&tt, 60, 12);
-    struct vector2i size = { .x = 60 * cell_w(), .y = 12 * cell_h() };
+    wui_tk_vec2i size = { .x = 60 * cell_w(), .y = 12 * cell_h() };
     struct tcanvas a, b;
     tcanvas_init(&a, size.x, size.y);
     tcanvas_init(&b, size.x, size.y);
@@ -150,8 +157,8 @@ static void test_isa_incremental(void)
     tcanvas_free(&a);
     tcanvas_free(&b);
     tterm_close(&tt);
-    renderer_destroy(ref);
-    renderer_destroy(best);
+    wui_tk_renderer_destroy(ref);
+    wui_tk_renderer_destroy(best);
 }
 
 /* ---- Spills ----------------------------------------------------------- */
@@ -163,7 +170,7 @@ struct spiller {
 };
 
 /* The ink columns of a glyph, in cell-local x. */
-static bool glyph_span(const struct glyph *g, int *lo, int *hi)
+static bool glyph_span(const wui_tk_glyph *g, int *lo, int *hi)
 {
     *lo = INT32_MAX;
     *hi = INT32_MIN;
@@ -171,7 +178,7 @@ static bool glyph_span(const struct glyph *g, int *lo, int *hi)
         return false;
     for (int y = 0; y < g->height && y < cell_h(); y++)
         for (int x = 0; x < g->width; x++)
-            if (glyph_inked(g, y, x)) {
+            if (wui_tk_glyph_inked(g, y, x)) {
                 if (g->x_offset + x < *lo)
                     *lo = g->x_offset + x;
                 if (g->x_offset + x > *hi)
@@ -181,16 +188,16 @@ static bool glyph_span(const struct glyph *g, int *lo, int *hi)
 }
 
 /* The pixel that the glyph column at cell-local x blends over `under`. */
-static uint32_t glyph_over(const struct glyph *g, int y, int x, uint32_t fg, uint32_t under)
+static uint32_t glyph_over(const wui_tk_glyph *g, int y, int x, uint32_t fg, uint32_t under)
 {
     int gx = x - g->x_offset;
-    if (y >= g->height || gx < 0 || gx >= g->width || !glyph_inked(g, y, gx))
+    if (y >= g->height || gx < 0 || gx >= g->width || !wui_tk_glyph_inked(g, y, gx))
         return under;
     if (g->has_subpx_ink && g->subpx) {
-        const uint8_t *s = glyph_subpx_at(g, y, gx);
-        return blend_subpx(fg, under, s[0], s[1], s[2]);
+        const uint8_t *s = wui_tk_glyph_subpx_at(g, y, gx);
+        return wui_tk_blend_subpx_u32(fg, under, s[0], s[1], s[2]);
     }
-    return blend_px(fg, under, g->alpha[y][gx]);
+    return wui_tk_blend_px_u32(fg, under, g->alpha[y][gx]);
 }
 
 /*
@@ -200,11 +207,11 @@ static uint32_t glyph_over(const struct glyph *g, int y, int x, uint32_t fg, uin
  * pixels of the right X. Returns false when this font does not spill X,
  * or when no spilled pixel differs from the bg.
  */
-static bool check_spill(struct renderer *r, const struct spiller *sp, bool rgb)
+static bool check_spill(wui_tk_renderer *r, const struct spiller *sp, bool rgb)
 {
-    font_set_aa_mode(rgb ? FONT_AA_RGB : FONT_AA_GRAYSCALE);
-    glyph_cache_refresh(font);
-    const struct glyph *g = glyph_cache_fetch(font, sp->cp, sp->style);
+    wui_tk_font_global_set_aa_mode(rgb ? WUI_TK_FONT_AA_RGB : WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_glyph_cache_refresh(font);
+    const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(font, sp->cp, sp->style);
     int lo, hi, cw = cell_w(), ch = cell_h();
     if (!glyph_span(g, &lo, &hi) || (lo >= 0 && hi < cw))
         return false;
@@ -215,7 +222,7 @@ static bool check_spill(struct renderer *r, const struct spiller *sp, bool rgb)
     snprintf(text, sizeof(text), " %s  ", sp->seq);
     tterm_feed(&tt, text);
     const struct terminal_frame *f = tterm_frame(&tt, false);
-    struct vector2i size = { .x = 6 * cw, .y = ch };
+    wui_tk_vec2i size = { .x = 6 * cw, .y = ch };
     uint32_t *px = malloc((size_t)size.x * (size_t)ch * sizeof(*px));
     uint32_t *alone = malloc((size_t)size.x * (size_t)ch * sizeof(*px));
     TCHECK(px && alone, "buffers");
@@ -223,7 +230,7 @@ static bool check_spill(struct renderer *r, const struct spiller *sp, bool rgb)
     tdraw_fresh(r, px, size, &fr);
     uint32_t fg = f->default_fg, bg = f->default_bg;
     /* The glyph must be fetched again: the draw may have refilled the slot. */
-    g = glyph_cache_fetch(font, sp->cp, sp->style);
+    g = wui_tk_glyph_cache_fetch(font, sp->cp, sp->style);
     int inked = 0;
     for (int y = 0; y < ch; y++) {
         for (int x = -cw; x < 2 * cw; x++) {
@@ -259,7 +266,7 @@ static bool check_spill(struct renderer *r, const struct spiller *sp, bool rgb)
         f = tterm_frame(&tt, false);
         fr = tframe(f, font, size);
         tdraw_fresh(r, px, size, &fr);
-        g = glyph_cache_fetch(font, sp->cp, sp->style);
+        g = wui_tk_glyph_cache_fetch(font, sp->cp, sp->style);
         for (int y = 0; y < ch; y++)
             for (int x = cw; x < 2 * cw; x++) {
                 uint32_t want = glyph_over(g, y, x, fg, alone[(size_t)y * size.x + x]);
@@ -277,16 +284,16 @@ static bool check_spill(struct renderer *r, const struct spiller *sp, bool rgb)
 static void test_spills(void)
 {
     static const struct spiller cases[] = {
-        { "\033[3mW\033[23m", 'W', FONT_STYLE_ITALIC },
-        { "\033[3mf\033[23m", 'f', FONT_STYLE_ITALIC },
+        { "\033[3mW\033[23m", 'W', WUI_TK_FONT_STYLE_ITALIC },
+        { "\033[3mf\033[23m", 'f', WUI_TK_FONT_STYLE_ITALIC },
         { "\xef\x84\x95", 0xF115, 0 },
         { "\xe2\x97\x8f", 0x25CF, 0 },
         { "W", 'W', 0 },
-        { "\033[1mW\033[22m", 'W', FONT_STYLE_BOLD },
+        { "\033[1mW\033[22m", 'W', WUI_TK_FONT_STYLE_BOLD },
     };
-    struct renderer *r = renderer_create(NULL);
-    struct renderer *direct = renderer_create(&(struct render_options){
-        .threads = RENDER_NONE, .cache_bytes = RENDER_NONE });
+    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *direct = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(r && direct, "renderers");
     int alpha = 0, subpx = 0;
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -301,19 +308,19 @@ static void test_spills(void)
             subpx += spilled && rgb;
         }
     }
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
     printf("spills: %d grayscale and %d subpixel glyphs spill\n", alpha, subpx);
     /* The bundled font has spilling glyphs in both modes. */
     TCHECK(alpha >= 2 && subpx >= 1, "too few spilling glyphs: %d gray, %d rgb", alpha, subpx);
-    renderer_destroy(r);
-    renderer_destroy(direct);
+    wui_tk_renderer_destroy(r);
+    wui_tk_renderer_destroy(direct);
 }
 
 /* Spills clip to the cell area: the base left of the grid and the right
  * margin keep their colors. */
 static void test_spill_clip(void)
 {
-    struct renderer *r = renderer_create(NULL);
+    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
     TCHECK(r, "renderer");
     int cw = cell_w(), ch = cell_h();
     struct tterm tt;
@@ -323,7 +330,7 @@ static void test_spill_clip(void)
     tterm_feed(&tt, "\xe2\x97\x8f    \xef\x84\x95\r\n\033[3m     W\033[0m\r\n     🙂");
     const struct terminal_frame *f = tterm_frame(&tt, false);
     /* Six visible columns: the grid rect is narrower than the terminal. */
-    struct vector2i size = { .x = 7 * cw + 20, .y = 3 * ch + 8 };
+    wui_tk_vec2i size = { .x = 7 * cw + 20, .y = 3 * ch + 8 };
     uint32_t *px = calloc((size_t)size.x * (size_t)size.y, sizeof(*px));
     TCHECK(px, "buffer");
     struct render_frame fr = tframe(f, font, size);
@@ -333,7 +340,7 @@ static void test_spill_clip(void)
     for (int y = 0; y < size.y; y++)
         for (int x = 0; x < size.x; x++) {
             uint32_t p = px[(size_t)y * size.x + x];
-            bool in_grid = rect2i_contains(fr.grid.rect, (struct vector2i){ .x = x, .y = y });
+            bool in_grid = wui_tk_rect2i_contains(fr.grid.rect, (wui_tk_vec2i){ .x = x, .y = y });
             bool margin = in_grid && x >= 10 + 6 * cw;
             if (!in_grid)
                 TCHECK(p == fr.base, "base pixel (%d, %d) is %08x", x, y, p);
@@ -342,7 +349,7 @@ static void test_spill_clip(void)
         }
     free(px);
     tterm_close(&tt);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
 }
 
 /* ---- Clipped repaints --------------------------------------------------- */
@@ -354,13 +361,13 @@ static void test_spill_clip(void)
  */
 static void test_window_repaint(void)
 {
-    struct renderer *r = renderer_create(NULL);
-    struct renderer *oracle = renderer_create(&(struct render_options){
-        .threads = RENDER_NONE, .cache_bytes = RENDER_NONE });
+    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(r && oracle, "renderers");
     int cw = cell_w(), ch = cell_h();
     for (int rgb = 0; rgb < 2; rgb++) {
-        font_set_aa_mode(rgb ? FONT_AA_RGB : FONT_AA_GRAYSCALE);
+        wui_tk_font_global_set_aa_mode(rgb ? WUI_TK_FONT_AA_RGB : WUI_TK_FONT_AA_GRAYSCALE);
         struct tterm tt;
         tterm_open(&tt, 40, 6);
         tterm_feed(&tt, "\033[3mWWWWfWWWWW AVAVAVA WfWfWf\033[0m \xef\x84\x95\xef\x84\x95 "
@@ -371,34 +378,38 @@ static void test_window_repaint(void)
         tterm_feed(&tt, "\033[48;5;52m\033[3mWW  WW\033[0m \xe2\x97\x8f\033[48;5;17m\xe2\x97\x8f\033[0m");
         tt_select(tt.t, 5, 2, 12, 2);
         const struct terminal_frame *f = tterm_frame(&tt, true);
-        struct vector2i size = { .x = 40 * cw + 4, .y = 6 * ch + 3 };
+        wui_tk_vec2i size = { .x = 40 * cw + 4, .y = 6 * ch + 3 };
         struct tcanvas c;
         tcanvas_init(&c, size.x, size.y);
         uint32_t *want = malloc(tcanvas_px(&c) * sizeof(*want));
         uint32_t *before = malloc(tcanvas_px(&c) * sizeof(*before));
         TCHECK(want && before, "buffers");
 
-        struct rect2i old = {0};
+        wui_tk_rect2i old = {0};
         int windowed = 0;
         for (int step = 0; step < 4 * 40; step++) {
             /* Odd offsets put the rect edges inside cells. */
-            struct rect2i now = trect((step * 7) % (size.x - 20) + 1, ((step / 3) % 5) * ch + 3,
+            wui_tk_rect2i now = trect((step * 7) % (size.x - 20) + 1, ((step / 3) % 5) * ch + 3,
                                       13 + step % 11, ch + 5);
             bool shown = step % 9 != 8;
-            struct ui_scene scene = {0};
-            ui_scene_init(&scene);
+            wui_tk_scene scene = {0};
+            TCHECK(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK,
+                   "scene");
             if (shown)
-                TCHECK(ui_scene_blend_rect(&scene, now, 0xFF30A0F0u, 120), "rect");
-            struct ui_damage ud = {0};
-            if (!rect2i_is_empty(old))
-                ui_damage_add(&ud, old);
+                TCHECK(wui_tk_scene_add_blend_rect_px(&scene, now,
+                                                      wui_tk_color_from_argb32(0xFF30A0F0u),
+                                                      120) == WUI_TK_OK,
+                       "rect");
+            wui_tk_damage ud = {0};
+            if (!wui_tk_rect2i_is_empty(old))
+                wui_tk_damage_add(&ud, old);
             if (shown)
-                ui_damage_add(&ud, now);
+                wui_tk_damage_add(&ud, now);
             struct render_frame fr = tframe(f, font, size);
             fr.ui = &scene;
             fr.ui_damage = step ? &ud : NULL;
             memcpy(before, c.px, tcanvas_px(&c) * sizeof(*before));
-            struct render_result res = tdraw(r, &c, &fr);
+            wui_tk_grid_result res = tdraw(r, &c, &fr);
             tdraw_fresh(oracle, want, size, &fr);
             char what[64];
             snprintf(what, sizeof(what), "window step %d rgb %d", step, rgb);
@@ -406,14 +417,14 @@ static void test_window_repaint(void)
             if (step) {
                 tcheck_damage(what, before, c.px, size, &res.damage);
                 /* No row repainted in full: the damage is the UI rects. */
-                struct rect2i box = rect2i_union(old, shown ? now : (struct rect2i){0});
-                TCHECK(!res.damage.all &&
+                wui_tk_rect2i box = wui_tk_rect2i_union(old, shown ? now : (wui_tk_rect2i){0});
+                TCHECK(!wui_tk_damage_is_all(&res.damage) &&
                            tdamage_area(&res.damage, size) <= (long)box.width * box.height,
                        "%s: the damage is larger than the UI rects", what);
                 windowed++;
             }
-            old = shown ? now : (struct rect2i){0};
-            ui_scene_destroy(&scene);
+            old = shown ? now : (wui_tk_rect2i){0};
+            wui_tk_scene_destroy(&scene);
         }
         printf("windows: %d clipped frames (rgb %d)\n", windowed, rgb);
         free(want);
@@ -421,9 +432,9 @@ static void test_window_repaint(void)
         tcanvas_free(&c);
         tterm_close(&tt);
     }
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    renderer_destroy(r);
-    renderer_destroy(oracle);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_renderer_destroy(r);
+    wui_tk_renderer_destroy(oracle);
 }
 
 /* ---- Window scan -------------------------------------------------------- */
@@ -434,12 +445,13 @@ static void test_window_repaint(void)
  * window must grow by the overhang of the cells next to it. If it does not,
  * the ink that spills into the window stays wrong at some x.
  */
-static void scan_windows(struct font_instance *f, struct renderer *oracle)
+static void scan_windows(wui_tk_font_instance *f, wui_tk_renderer *oracle)
 {
-    const struct font_metrics *m = font_instance_metrics(f);
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(f);
     int cols = 24, rows = 4;
-    struct vector2i size = { .x = cols * m->cell_w + 5, .y = rows * m->cell_h };
-    struct renderer *r = renderer_create(&(struct render_options){ .threads = RENDER_NONE });
+    wui_tk_vec2i size = { .x = cols * m->cell_w + 5, .y = rows * m->cell_h };
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE });
     TCHECK(r, "renderer");
     struct tcanvas c;
     tcanvas_init(&c, size.x, size.y);
@@ -454,30 +466,33 @@ static void scan_windows(struct font_instance *f, struct renderer *oracle)
     size_t n = tcanvas_px(&c);
     uint32_t *want = malloc(n * sizeof(*want)), *before = malloc(n * sizeof(*before));
     TCHECK(want && before, "buffers");
-    struct ui_scene sc = {0};
-    ui_scene_init(&sc);
+    wui_tk_scene sc = {0};
+    TCHECK(wui_tk_scene_reset(&sc, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
     const struct terminal_frame *tf = tterm_frame(&t, false);
     struct render_frame fr = {
         .base = 0xFF000000u,
-        .grid = { .frame = tf, .font = f, .rect = { .size = size } },
+        .grid = { .frame = tf, .font = f, .rect = { .width = size.x, .height = size.y } },
         .ui = &sc,
-        .ui_font = font_instance_default(),
+        .ui_font = wui_tk_font_instance_default(),
     };
-    struct ui_damage ud = { .all = true };
+    wui_tk_damage ud = { .flags = WUI_TK_DAMAGE_ALL };
     fr.ui_damage = &ud;
     (void)tdraw(r, &c, &fr);
     for (int w = 1; w <= 3; w++) {
         for (int x = -2; x < size.x; x++) {
             for (int on = 1; on >= 0; on--) {
-                ui_scene_destroy(&sc);
-                ui_scene_init(&sc);
-                struct rect2i ov = trect(x, 0, w, size.y);
+                TCHECK(wui_tk_scene_reset(&sc, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK,
+                       "scene");
+                wui_tk_rect2i ov = trect(x, 0, w, size.y);
                 if (on)
-                    TCHECK(ui_scene_blend_rect(&sc, ov, 0xFFFF00FFu, 128), "overlay");
-                ud = (struct ui_damage){0};
-                ui_damage_add(&ud, ov);
+                    TCHECK(wui_tk_scene_add_blend_rect_px(&sc, ov,
+                                                          wui_tk_color_from_argb32(0xFFFF00FFu),
+                                                          128) == WUI_TK_OK,
+                           "overlay");
+                ud = (wui_tk_damage){0};
+                wui_tk_damage_add(&ud, ov);
                 memcpy(before, c.px, n * sizeof(*before));
-                struct render_result res = tdraw(r, &c, &fr);
+                wui_tk_grid_result res = tdraw(r, &c, &fr);
                 tdraw_fresh(oracle, want, size, &fr);
                 char what[96];
                 snprintf(what, sizeof(what), "window w %d x %d %s", w, x, on ? "on" : "off");
@@ -486,39 +501,43 @@ static void scan_windows(struct font_instance *f, struct renderer *oracle)
             }
         }
     }
-    ui_scene_destroy(&sc);
+    wui_tk_scene_destroy(&sc);
     free(want);
     free(before);
     tcanvas_free(&c);
     tterm_close(&t);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
 }
 
 static void test_window_scan(void)
 {
-    struct renderer *oracle = renderer_create(&(struct render_options){
-        .threads = RENDER_NONE, .cache_bytes = RENDER_NONE });
+    wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(oracle, "oracle");
-    const struct font_desc desc = {
-        .size = { .pt = font_instance_size_pt(font), .scale_120 = 180 },
+    const wui_tk_font_instance_desc desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(font), .scale_120 = 180 },
     };
-    struct font_instance *big = font_instance_acquire(&desc);
+    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
     TCHECK(big, "1.5x font");
     for (int aa = 0; aa < 2; aa++) {
-        font_set_aa_mode(aa ? FONT_AA_RGB : FONT_AA_GRAYSCALE);
+        wui_tk_font_global_set_aa_mode(aa ? WUI_TK_FONT_AA_RGB : WUI_TK_FONT_AA_GRAYSCALE);
         scan_windows(font, oracle);
         scan_windows(big, oracle);
     }
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    font_instance_unref(big);
-    renderer_destroy(oracle);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_font_instance_unref(big);
+    wui_tk_renderer_destroy(oracle);
 }
 
 int main(void)
 {
-    TCHECK(render_init(), "render_init");
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    font = font_instance_default();
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    font = wui_tk_font_instance_default();
     TCHECK(font, "font");
     test_isa_parity();
     test_isa_incremental();
@@ -526,7 +545,9 @@ int main(void)
     test_spill_clip();
     test_window_repaint();
     test_window_scan();
-    render_shutdown();
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     puts("PASS: row raster");
     return 0;
 }

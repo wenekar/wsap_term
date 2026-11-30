@@ -4,34 +4,35 @@
 #include <string.h>
 
 #include "app/tabs/tabs.h"
-#include "font/font.h"
+#include <wui_tk/font.h>
+#include <wui_tk/grid.h>
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "session/session.h"
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include "terminal/terminal.h"
-#include "ui/surface.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/view.h>
 
 static void feed(struct wsap_vtcore *term, const char *s)
 {
     assert(wsap_vtcore_feed(term, s, strlen(s), 0));
 }
 
-static struct rect2i source_rect(struct terminal *terminal)
+static wui_tk_rect2i source_rect(struct terminal *terminal)
 {
     struct terminal_frame_source source;
     assert(terminal_frame_source(terminal, 0, &source));
     return source.rect;
 }
 
-static struct rect2i paint_at(struct test_app *app, struct terminal *terminal,
-                               struct framebuffer *fb, uint64_t now_ms);
+static wui_tk_rect2i paint_at(struct test_app *app, struct terminal *terminal,
+                               wui_tk_framebuffer *fb, uint64_t now_ms);
 
-static struct rect2i paint(struct test_app *app, struct terminal *terminal,
-                            struct framebuffer *fb)
+static wui_tk_rect2i paint(struct test_app *app, struct terminal *terminal,
+                            wui_tk_framebuffer *fb)
 {
     struct terminal_frame_source source;
     assert(terminal_frame_source(terminal, 0, &source));
@@ -46,15 +47,15 @@ static struct rect2i paint(struct test_app *app, struct terminal *terminal,
     return source.rect;
 }
 
-static struct rect2i paint_at(struct test_app *app, struct terminal *terminal,
-                               struct framebuffer *fb, uint64_t now_ms)
+static wui_tk_rect2i paint_at(struct test_app *app, struct terminal *terminal,
+                               wui_tk_framebuffer *fb, uint64_t now_ms)
 {
     terminal_prepare(terminal, now_ms);
     return paint(app, terminal, fb);
 }
 
 /* Finds the first pixel of `color` in the grid area. */
-static bool has_color(const struct framebuffer *fb, struct rect2i grid, uint32_t color)
+static bool has_color(const wui_tk_framebuffer *fb, wui_tk_rect2i grid, uint32_t color)
 {
     for (int y = grid.y; y < grid.y + grid.height; y++)
         for (int x = grid.x; x < grid.x + grid.width; x++)
@@ -63,29 +64,29 @@ static bool has_color(const struct framebuffer *fb, struct rect2i grid, uint32_t
     return false;
 }
 
-static uint32_t pixel(const struct framebuffer *fb, struct rect2i grid, int x, int y)
+static uint32_t pixel(const wui_tk_framebuffer *fb, wui_tk_rect2i grid, int x, int y)
 {
-    struct vector2i pos = {.x = grid.x + x, .y = grid.y + y};
+    wui_tk_vec2i pos = {.x = grid.x + x, .y = grid.y + y};
     assert(pos.x >= 0 && pos.x < fb->size.x && pos.y >= 0 && pos.y < fb->size.y);
     return fb->pixels[(size_t)pos.y * (size_t)fb->size.x + (size_t)pos.x];
 }
 
 int main(void)
 {
-    const struct vector2i canvas = {.x = 800, .y = 480};
+    const wui_tk_vec2i canvas = {.x = 800, .y = 480};
     struct test_app app;
     test_app_init(&app, "/bin/cat", canvas);
-    struct window *win = test_terminal_window(app.app);
+    wui_tk_yasl_window *win = test_terminal_window(app.app);
     assert(win && app_tabs_new(win));
-    ui_surface_resize(window_ui_surface(win), canvas);
-    ui_surface_prepare(window_ui_surface(win));
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(win), canvas);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(win));
     struct terminal *terminal = app_tabs_active(win);
     terminal_commit_geometry(terminal);
     struct wsap_vtcore *term = terminal_session(terminal)->term;
-    const struct font_metrics *font = font_instance_metrics(terminal_font(terminal));
+    const wui_tk_cell_metrics *font = wui_tk_font_instance_metrics(terminal_font(terminal));
     int cw = font->cell_w, ch = font->cell_h;
-    struct framebuffer_history history = {0};
-    struct framebuffer fb = {
+    wui_tk_framebuffer_history history = {0};
+    wui_tk_framebuffer fb = {
         .size = canvas, .history = &history,
         .pixels = calloc((size_t)canvas.x * (size_t)canvas.y, sizeof(uint32_t)),
     };
@@ -99,7 +100,7 @@ int main(void)
                "\033[3;2H\033P7;1q#1;2;0;100;0!4~\033\\");
     snprintf(bottom, sizeof bottom, "\033[%d;1H\r\nline\r\nline\r\nline\r\n", size.y);
     feed(term, bottom);
-    struct rect2i grid = paint(&app, terminal, &fb);
+    wui_tk_rect2i grid = paint(&app, terminal, &fb);
     assert(pixel(&fb, grid, cw, ch) != 0xFFFF0000u);
     wsap_vtcore_scroll_to(term, 4);
     grid = paint(&app, terminal, &fb);
@@ -118,7 +119,7 @@ int main(void)
     assert(pixel(&fb, grid, cw + 3, 2 * ch + 5) == 0xFF00FF00u);
     assert(pixel(&fb, grid, cw + 4, 2 * ch + 5) != 0xFF00FF00u);
 
-    session_resize(terminal_session(terminal), (struct vector2i){.x = size.x - 1, .y = size.y});
+    session_resize(terminal_session(terminal), (wui_tk_vec2i){.x = size.x - 1, .y = size.y});
     grid = paint(&app, terminal, &fb);
     assert(pixel(&fb, grid, cw, ch) == 0xFFFF0000u);
     assert(pixel(&fb, grid, cw, 2 * ch) == 0xFF00FF00u);
@@ -229,7 +230,7 @@ int main(void)
     if (history.destroy)
         history.destroy(history.data);
     free(fb.pixels);
-    window_close(win);
+    wui_tk_yasl_window_close(win);
     test_app_fini(&app);
     return 0;
 }

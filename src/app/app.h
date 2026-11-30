@@ -3,14 +3,17 @@
 
 #include <stdbool.h>
 
+#include <wui_tk/geom.h>
+#include <wui_tk/gpu.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/look.h>
+#include <wui_tk/render.h>
+
 #include "app/config/config.h"
 #include "app/stats.h"
 #include "app/tabs/model.h"
-#include "ui/yasl/window.h"
 
 struct app_runtime;
-struct look;
-struct renderer;
 
 struct app {
     struct app_config config;
@@ -19,13 +22,14 @@ struct app {
     struct wsap_vtcore_theme palette;
     char *config_path;
     struct yasl_loop *loop;
-    struct renderer *renderer;
-    /* The frame state above render and ui_yasl for work that outlives one
+    wui_tk_renderer *renderer;
+    wui_tk_gpu_native_handles gpu_handles;
+    /* The frame state above render and wui_tk host for work that outlives one
      * window: scene capture, thumbnails, and the GPU idle release. It borrows
      * the renderer and the loop. */
     struct app_runtime *runtime;
-    struct look *look;
-    struct window_host host;
+    wui_tk_look look;
+    wui_tk_yasl_host host;
     /* The tab table. It owns every terminal of the app. Windows hold tab
      * IDs. */
     struct app_tab_model tabs;
@@ -48,8 +52,8 @@ int app_run(struct app *a);
 /* Opens a terminal window. A nonzero tab is a tab of the app that no window
  * holds. The window holds it only on success. A zero tab starts a new
  * terminal in `cwd`. */
-struct window *app_open_terminal(struct app *a, app_tab_id tab,
-                                 const char *cwd, struct vector2i size);
+wui_tk_yasl_window *app_open_terminal(struct app *a, app_tab_id tab,
+                                      const char *cwd, wui_tk_vec2i size);
 
 bool app_apply_config(struct app *a, const struct app_config *draft);
 bool app_save_config(struct app *a, const struct app_config *draft,

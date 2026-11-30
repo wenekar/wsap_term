@@ -8,7 +8,7 @@
 
 #include <stdbool.h>
 
-#include "render/grid.h"
+#include <wui_tk/grid.h>
 
 struct terminal_frame;
 
@@ -17,7 +17,7 @@ struct terminal_frame;
  * grid: a NULL frame, or a frame with no snapshot. The view borrows the frame
  * and its snapshot, and it stays valid only while they do.
  */
-bool render_term_grid_view(const struct terminal_frame *tf, struct render_grid_view *out);
+bool render_term_grid_view(const struct terminal_frame *tf, wui_tk_grid_view *out);
 
 /*
  * Returns the key of grid row `row` as the canvas shows it: a mix of the

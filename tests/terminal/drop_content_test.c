@@ -11,27 +11,28 @@
 #include "app/tabs/tabs.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
-#include "input/input.h"
+#include <wui_tk/css.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/input.h>
+#include <wui_tk/view.h>
+#include <yasl/yasl.h>
 #include "session/session.h"
 #include "terminal/terminal.h"
 #include "terminal/internal.h"
-#include "ui/surface.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/internal.h"
-#include "ui/yasl/native_input.h"
-#include "ui/yasl/testing.h"
 
-static void drain(struct window *w)
+static void drain(wui_tk_yasl_window *w)
 {
-    struct input_event input;
-    while (input_queue_take(&w->input, &input)) {
-        window_ui_test_route(w, &input);
-        input_event_release(&input);
+    wui_tk_input_event input;
+    while (wui_tk_input_queue_take(wui_tk_yasl_window_input_queue(w), &input)) {
+        wui_tk_yasl_ui_test_route(w, &input);
+        wui_tk_input_event_release(&input);
     }
 }
 
-static void drop(struct window *w, const char *mime, const char *data,
-                 size_t len, struct vector2i pos)
+static void drop(wui_tk_yasl_window *w, const char *mime, const char *data,
+                 size_t len, wui_tk_vec2i pos)
 {
     struct yasl_event event = {
         .type = YASL_EVENT_DROP,
@@ -42,7 +43,7 @@ static void drop(struct window *w, const char *mime, const char *data,
         .length = len,
     };
     snprintf(event.drop.mime, sizeof(event.drop.mime), "%s", mime);
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     drain(w);
 }
 
@@ -78,8 +79,8 @@ int main(void)
     assert(setenv("XDG_RUNTIME_DIR", runtime, 1) == 0);
 
     struct test_app app;
-    test_app_init(&app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
-    struct window *w = test_terminal_window(app.app);
+    test_app_init(&app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_yasl_window *w = test_terminal_window(app.app);
     assert(w && app_tabs_new(w));
     struct terminal *content = app_tabs_active(w);
     struct session *session = terminal_session(content);
@@ -91,16 +92,17 @@ int main(void)
     assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
     /* The drop goes to the widget at its own position. The pointer never
      * entered the window, so it sits outside the surface. */
-    ui_surface_set_scale(window_ui_surface(w), (struct css_scale_context){
+    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+    wui_tk_surface_set_scale(surface, (wui_tk_css_scale_ctx){
         .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
     });
-    ui_surface_resize(window_ui_surface(w), (struct vector2i){ .x = 800, .y = 480 });
-    ui_surface_prepare(window_ui_surface(w));
-    struct rect2i view = terminal_view_rect(content);
-    struct vector2i at = vector2i_add(view.pos,
-                                     (struct vector2i){ .x = view.size.x / 2,
-                                                        .y = view.size.y / 2 });
-    w->pointer.pos = (struct vector2i){ .x = -1, .y = -1 };
+    wui_tk_surface_resize(surface, (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_surface_prepare(surface);
+    wui_tk_rect2i view = terminal_view_rect(content);
+    wui_tk_vec2i at = wui_tk_vec2i_add(wui_tk_rect2i_pos(view),
+                                       (wui_tk_vec2i){ .x = view.width / 2,
+                                                        .y = view.height / 2 });
+    assert(!wui_tk_yasl_window_pointer(w).inside);
 
     /* An image drop saves the bytes and pastes the quoted file path. */
     const char image[] = "image bytes";
@@ -133,7 +135,7 @@ int main(void)
     drop(w, "text/uri-list", uris, sizeof(uris) - 1, at);
     expect_text(fds[0], "https://example.com/a https://example.com/b");
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&app);
     unlink(path);
     return 0;

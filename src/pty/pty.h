@@ -7,7 +7,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "util/geom.h"
+#include <wui_tk/geom.h>
 
 #define PTY_PIPE_SIZE (1024 * 1024)
 
@@ -22,7 +22,7 @@ struct pty {
 };
 
 struct pty_spec {
-    struct vector2i grid, cell_pixels;
+    wui_tk_vec2i grid, cell_pixels;
     const char *command;
     const char *cwd;
     const char *locale;
@@ -64,6 +64,6 @@ void pty_destroy(struct pty *p);
 
 /* Sets the grid in columns and rows, and reports grid times cell_pixels as
  * the pixel dimensions. Zero cell size reports unknown dimensions. */
-void pty_resize(struct pty *p, struct vector2i grid, struct vector2i cell_pixels);
+void pty_resize(struct pty *p, wui_tk_vec2i grid, wui_tk_vec2i cell_pixels);
 
 #endif

@@ -6,8 +6,9 @@ static bool blinking(const struct terminal *t)
 {
     if (!t || !t->focused || !t->session.term)
         return false;
-    struct window *w = t->window;
-    if (!w || !window_surface(w) || window_closed(w) || window_suspended(w))
+    wui_tk_yasl_window *w = t->window;
+    if (!w || !wui_tk_yasl_window_surface(w) || wui_tk_yasl_window_closed(w) ||
+        wui_tk_yasl_window_suspended(w))
         return false;
     struct wsap_vtcore_cursor cursor = wsap_vtcore_cursor(t->session.term);
     return cursor.visible && cursor.blink;
@@ -33,9 +34,9 @@ bool terminal_text_blink_on(const struct terminal *t, uint64_t now_ms)
 
 uint64_t terminal_next_text_blink_ms(struct terminal *t, uint64_t now_ms)
 {
-    struct window *w = t ? t->window : NULL;
-    if (!t || !t->view.blink_cells || !w || !window_surface(w) ||
-        window_closed(w) || window_suspended(w))
+    wui_tk_yasl_window *w = t ? t->window : NULL;
+    if (!t || !t->view.blink_cells || !w || !wui_tk_yasl_window_surface(w) ||
+        wui_tk_yasl_window_closed(w) || wui_tk_yasl_window_suspended(w))
         return 0;
     return now_ms + (BLINK_HALF_MS - now_ms % BLINK_HALF_MS);
 }

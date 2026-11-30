@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "terminal/internal.h"
-#include "ui/surface.h"
 
 struct wsap_vtcore_modes terminal_input_modes(const struct terminal *t)
 {
@@ -20,7 +19,7 @@ void terminal_send_input(struct terminal *t, const char *data, size_t len)
     struct wsap_vtcore *term = t->session.term;
     session_on_keystroke(&t->session, yasl_time_ns() / 1000000);
     if (wsap_vtcore_cursor(term).blink && t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
     bool changed = false;
     if (wsap_vtcore_has_selection(term)) {
         wsap_vtcore_select_clear(term);
@@ -31,7 +30,7 @@ void terminal_send_input(struct terminal *t, const char *data, size_t len)
         changed = true;
     }
     if (changed && t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
     session_write_bytes(&t->session, data, len);
 }
 
@@ -41,7 +40,7 @@ void terminal_copy(struct terminal *t)
         return;
     char *text = wsap_vtcore_selection_text(t->session.term);
     if (text) {
-        window_copy(t->window, YASL_CLIPBOARD, text);
+        wui_tk_yasl_window_copy(t->window, WUI_TK_YASL_CLIPBOARD, text);
         wsap_vtcore_text_free(text);
     }
 }
@@ -54,57 +53,57 @@ static void scroll_view_lines(struct terminal *t, int delta_lines)
     selection_extend_to_pointer(&t->selection, t->session.term);
     terminal_show_scrollbar(t);
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
-void terminal_handle_shortcut(struct terminal *t, input_command_id sc)
+void terminal_handle_shortcut(struct terminal *t, wui_tk_command_id sc)
 {
     if (!t)
         return;
-    struct window *w = t->window;
+    wui_tk_yasl_window *w = t->window;
     switch (sc) {
-    case INPUT_COMMAND_FONT_LARGER:  terminal_adjust_font_size(t, 1); break;
-    case INPUT_COMMAND_FONT_SMALLER: terminal_adjust_font_size(t, -1); break;
-    case INPUT_COMMAND_COPY:
+    case WUI_TK_COMMAND_FONT_LARGER:  terminal_adjust_font_size(t, 1); break;
+    case WUI_TK_COMMAND_FONT_SMALLER: terminal_adjust_font_size(t, -1); break;
+    case WUI_TK_COMMAND_COPY:
         if (t->session.term && wsap_vtcore_has_selection(t->session.term)) {
             terminal_copy(t);
             wsap_vtcore_select_clear(t->session.term);
             if (w)
-                window_redraw(w);
+                wui_tk_yasl_window_redraw(w);
         }
         break;
-    case INPUT_COMMAND_PASTE:
+    case WUI_TK_COMMAND_PASTE:
         if (w)
-            window_paste(w, YASL_CLIPBOARD);
+            wui_tk_yasl_window_paste(w, WUI_TK_YASL_CLIPBOARD);
         break;
-    case INPUT_COMMAND_SELECT_ALL:   terminal_select_all(t); break;
-    case INPUT_COMMAND_KILL_LINE:    terminal_send_input(t, "\x15", 1); break;
-    case INPUT_COMMAND_SCROLL_UP:    scroll_view_lines(t, 15); break;
-    case INPUT_COMMAND_SCROLL_DOWN:  scroll_view_lines(t, -15); break;
-    case INPUT_COMMAND_SETTINGS:
+    case WUI_TK_COMMAND_SELECT_ALL:   terminal_select_all(t); break;
+    case WUI_TK_COMMAND_KILL_LINE:    terminal_send_input(t, "\x15", 1); break;
+    case WUI_TK_COMMAND_SCROLL_UP:    scroll_view_lines(t, 15); break;
+    case WUI_TK_COMMAND_SCROLL_DOWN:  scroll_view_lines(t, -15); break;
+    case WUI_TK_COMMAND_SETTINGS:
         if (w)
-            window_host_command(w, INPUT_COMMAND_SETTINGS);
+            wui_tk_yasl_host_command(w, WUI_TK_COMMAND_SETTINGS);
         break;
     default:
         break;
     }
 }
 
-_Static_assert(INPUT_KEY_COUNT == (int)WSAP_VTCORE_KEY_COUNT &&
-               INPUT_KEY_F1 == (int)WSAP_VTCORE_KEY_F1 && INPUT_KEY_KP_0 == (int)WSAP_VTCORE_KEY_KP_0 &&
-               INPUT_KEY_CAPS_LOCK == (int)WSAP_VTCORE_KEY_CAPS_LOCK &&
-               INPUT_KEY_MEDIA_PLAY == (int)WSAP_VTCORE_KEY_MEDIA_PLAY &&
-               INPUT_KEY_LSHIFT == (int)WSAP_VTCORE_KEY_LSHIFT &&
-               INPUT_RELEASE == (int)WSAP_VTCORE_KEY_RELEASE,
+_Static_assert(WUI_TK_INPUT_KEY_COUNT == (int)WSAP_VTCORE_KEY_COUNT &&
+               WUI_TK_INPUT_KEY_F1 == (int)WSAP_VTCORE_KEY_F1 && WUI_TK_INPUT_KEY_KP_0 == (int)WSAP_VTCORE_KEY_KP_0 &&
+               WUI_TK_INPUT_KEY_CAPS_LOCK == (int)WSAP_VTCORE_KEY_CAPS_LOCK &&
+               WUI_TK_INPUT_KEY_MEDIA_PLAY == (int)WSAP_VTCORE_KEY_MEDIA_PLAY &&
+               WUI_TK_INPUT_KEY_LSHIFT == (int)WSAP_VTCORE_KEY_LSHIFT &&
+               WUI_TK_INPUT_RELEASE == (int)WSAP_VTCORE_KEY_RELEASE,
                "input and term key codes differ");
 
-bool terminal_key(struct terminal *t, const struct input_key_event *key)
+bool terminal_key(struct terminal *t, const wui_tk_input_key_event *key)
 {
-    struct window *w = t ? t->window : NULL;
+    wui_tk_yasl_window *w = t ? t->window : NULL;
     if (!w)
         return false;
-    if (key->action != INPUT_RELEASE)
-        window_ui_hide_pointer(w);
+    if (key->action != WUI_TK_INPUT_RELEASE)
+        wui_tk_yasl_ui_hide_pointer(w);
     struct wsap_vtcore_modes m = terminal_input_modes(t);
     char local[128];
     size_t capacity = sizeof(local);
@@ -131,7 +130,7 @@ bool terminal_key(struct terminal *t, const struct input_key_event *key)
         .text_len = key->text_len,
     };
     struct wsap_vtcore_input_result r =
-        wsap_vtcore_input_encode_key((const struct wsap_vtcore_keyboard_state *)window_keyboard(w), &tkey, &m, buf, capacity);
+        wsap_vtcore_input_encode_key((const struct wsap_vtcore_keyboard_state *)wui_tk_yasl_window_keyboard(w), &tkey, &m, buf, capacity);
     bool sent = r.status == WSAP_VTCORE_INPUT_BYTES;
     if (sent)
         terminal_send_input(t, buf, r.len);
@@ -144,8 +143,8 @@ void terminal_text(struct terminal *t, const char *text, size_t len)
     struct wsap_vtcore_modes modes = terminal_input_modes(t);
     unsigned text_flags = WSAP_VTCORE_KEYBOARD_ALL_KEYS | WSAP_VTCORE_KEYBOARD_ASSOCIATED_TEXT;
     if ((modes.keyboard & text_flags) == text_flags) {
-        struct input_key_event key = {
-            .action = INPUT_PRESS, .text_utf8 = (char *)text, .text_len = len,
+        wui_tk_input_key_event key = {
+            .action = WUI_TK_INPUT_PRESS, .text_utf8 = (char *)text, .text_len = len,
         };
         if (terminal_key(t, &key)) return;
     }

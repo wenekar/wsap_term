@@ -7,24 +7,22 @@
  * With --bench, the file is render-bench: the flood cases, the
  * incremental cases on one persistent canvas, and the full-paint cases.
  */
-#include "render/render.h"
+#include <wui_tk/color.h>
+#include <wui_tk/damage.h>
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
 #include "../helpers/render_frame_helpers.h"
 #include "../helpers/render_draw.h"
-#include "paint/blend.h"
-#include "paint/damage.h"
-#include "paint/scene.h"
-#include "ui/damage.h"
-#include "font/font.h"
-#include "font/glyph_cache.h"
-#include "paint/framebuffer.h"
 #include "terminal/render/term_frame.h"
-#include "render/scene_paint.h"
 #include "terminal/render/term_render.h"
 #include "term_api.h"
 #include "helpers/flood.h"
 
-#define CELL_W (font_instance_metrics(test_font())->cell_w)
-#define CELL_H (font_instance_metrics(test_font())->cell_h)
+#define CELL_W (wui_tk_font_instance_metrics(test_font())->cell_w)
+#define CELL_H (wui_tk_font_instance_metrics(test_font())->cell_h)
 #include <assert.h>
 #include <dirent.h>
 #include <math.h>
@@ -33,41 +31,41 @@
 #include <string.h>
 #include <time.h>
 
-static struct renderer *test_renderer(void)
+static wui_tk_renderer *test_renderer(void)
 {
-    return renderer_create(NULL);
+    return wui_tk_renderer_create(&(wui_tk_renderer_desc){ .disable_gpu = true });
 }
 
 static void feed(struct wsap_vtcore *t, const char *s) { wsap_vtcore_feed(t, s, strlen(s), 0); }
 
-static const struct ui_damage no_ui_damage = {0};
+static const wui_tk_damage no_ui_damage = {0};
 
 /*
  * Paints `grid` in `font` over the whole canvas, with no UI. `history`
  * NULL keeps no state.
  */
-static struct render_result draw_grid(struct renderer *r, uint32_t *px, struct vector2i size,
-                                      struct framebuffer_history *history, bool fresh,
-                                      const struct terminal_frame *grid,
-                                      struct font_instance *font)
+static wui_tk_grid_result draw_grid(wui_tk_renderer *r, uint32_t *px, wui_tk_vec2i size,
+                                    wui_tk_framebuffer_history *history, bool fresh,
+                                    const struct terminal_frame *grid,
+                                    wui_tk_font_instance *font)
 {
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = px, .size = size, .fresh = fresh, .history = history,
     };
     struct render_frame frame = {
-        .grid = { .frame = grid, .font = font, .rect = { .size = size } },
+        .grid = { .frame = grid, .font = font, .rect = { .width = size.x, .height = size.y } },
         .ui_font = font,
         .ui_damage = &no_ui_damage,
     };
     return render_draw(r, &target, &frame);
 }
 
-static struct render_result draw_scene(struct renderer *r, uint32_t *px, struct vector2i size,
-                                       struct framebuffer_history *history, bool fresh,
-                                       const struct ui_scene *scene,
-                                       const struct ui_damage *damage, uint32_t base)
+static wui_tk_grid_result draw_scene(wui_tk_renderer *r, uint32_t *px, wui_tk_vec2i size,
+                                     wui_tk_framebuffer_history *history, bool fresh,
+                                     const wui_tk_scene *scene,
+                                     const wui_tk_damage *damage, uint32_t base)
 {
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = px, .size = size, .fresh = fresh, .history = history,
     };
     struct render_frame frame = {
@@ -132,7 +130,7 @@ static uint64_t hash(const uint32_t *pixels, size_t count)
 
 static void renderer_lifecycle_test(void)
 {
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     struct wsap_vtcore *t = tt_new(1, 1);
     assert(t);
@@ -229,7 +227,10 @@ static void worker_pool_lifecycle_test(void)
     int before = settled_thread_count();
 #endif
     for (int round = 0; round < 3; round++) {
-        struct renderer *r = renderer_create(&(struct render_options){ .threads = 3 });
+        wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .disable_gpu = true,
+            .cpu_threads = 3,
+        });
         assert(r);
 #ifdef __linux__
         assert(live_thread_count() == before);
@@ -245,7 +246,9 @@ static void worker_pool_lifecycle_test(void)
         assert(thread_count_settles(before));
 #endif
     }
-    struct renderer *r = renderer_create(&(struct render_options){ .threads = RENDER_NONE });
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .disable_gpu = true,
+        .cpu_threads = WUI_TK_RENDER_NONE });
     assert(r);
 #ifdef __linux__
     assert(live_thread_count() == before);
@@ -253,7 +256,7 @@ static void worker_pool_lifecycle_test(void)
     test_renderer_paint(r, got, w, h, t, true);
     assert(!memcmp(want, got, bytes));
 #ifdef __linux__
-    /* RENDER_NONE paints the same large frame with no worker. */
+    /* WUI_TK_RENDER_NONE paints the same large frame with no worker. */
     assert(live_thread_count() == before);
 #endif
     test_renderer_destroy(r);
@@ -270,26 +273,26 @@ static void scale_respawn_test(void)
     assert(t);
     feed(t, "\033[?25lscale churn");
     int w = 8 * CELL_W, h = 10 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *px = malloc(bytes), *want = malloc(bytes);
     assert(px && want);
     test_render_paint_full(want, w, h, true, t);
 
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     struct terminal_frame frame;
     test_frame_init(&frame, t, true);
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
     (void)draw_grid(r, px, size, &history, true, &frame, test_font());
     assert(!memcmp(px, want, bytes));
 
     int before = settled_thread_count();
-    const struct font_desc desc = {
-        .size = { .pt = font_instance_size_pt(font_instance_default()), .scale_120 = 180 },
+    const wui_tk_font_instance_desc desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
     };
-    struct font_instance *big = font_instance_acquire(&desc);
-    assert(big && big != font_instance_default());
+    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
+    assert(big && big != wui_tk_font_instance_default());
     for (int i = 0; i < 8; i++) {
         (void)draw_grid(r, px, size, &history, false, &frame, big);
         (void)draw_grid(r, px, size, NULL, false, &frame, big);
@@ -297,10 +300,10 @@ static void scale_respawn_test(void)
         assert(!memcmp(px, want, bytes));
     }
     assert(live_thread_count() == before);
-    font_instance_unref(big);
+    wui_tk_font_instance_unref(big);
 
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
     free(px);
     free(want);
     wsap_vtcore_free(t);
@@ -320,14 +323,14 @@ static void clipped_target_test(void)
         size_t bytes = (size_t)w * h * sizeof(uint32_t);
         uint32_t *full = malloc(bytes), *incremental = malloc(bytes);
         assert(full && incremental);
-        struct renderer *r = test_renderer();
+        wui_tk_renderer *r = test_renderer();
         assert(r);
         test_render_paint_full(full, w, h, true, t);
         test_renderer_paint(r, incremental, w, h, t, true);
-        tcheck_same("clipped target", incremental, full, (struct vector2i){ .x = w, .y = h });
+        tcheck_same("clipped target", incremental, full, (wui_tk_vec2i){ .x = w, .y = h });
         test_renderer_paint(r, incremental, w, h, t, true);
         tcheck_same("clipped target, again", incremental, full,
-                    (struct vector2i){ .x = w, .y = h });
+                    (wui_tk_vec2i){ .x = w, .y = h });
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
                 if (x >= w / CELL_W * CELL_W || y >= 2 * CELL_H)
@@ -346,26 +349,26 @@ static void oversized_frame_test(void)
     assert(t);
     feed(t, "\033[?25lABCD");
     int w = 8 * CELL_W, h = 300 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     uint32_t *px = malloc((size_t)w * h * sizeof(*px));
     uint32_t *expected = malloc((size_t)w * h * sizeof(*expected));
     assert(px && expected);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
 
     struct terminal_frame frame;
     test_frame_init(&frame, t, true);
     frame.rows = 300;
 
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
     (void)test_draw_once(test_oracle(), expected, w, h, &frame);
     for (int i = 0; i < 4; i++) {
         (void)draw_grid(r, px, size, &history, i == 0, &frame, test_font());
         tcheck_same("oversized frame", px, expected, size);
     }
-    framebuffer_history_release(&history);
+    wui_tk_framebuffer_history_release(&history);
     free(expected);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(px);
     wsap_vtcore_free(t);
 }
@@ -374,18 +377,18 @@ static void empty_frame_clears_and_invalidates_grid_test(void)
 {
     struct wsap_vtcore *t = tt_new(8, 3);
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     const int w = 8 * CELL_W, h = 3 * CELL_H;
     size_t count = (size_t)w * h;
     uint32_t *px = calloc(count, sizeof(*px));
     uint32_t *expected = malloc(count * sizeof(*expected));
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
     assert(t && snap && r && px && expected);
     feed(t, "resume me");
     assert(wsap_vtcore_snapshot_update(snap, t));
     struct terminal_frame grid;
     terminal_frame_init(&grid, snap, false);
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = px, .size = { .x = w, .y = h }, .fresh = true, .history = &history,
     };
     struct render_frame frame = test_grid_frame(&grid, w, h);
@@ -395,18 +398,18 @@ static void empty_frame_clears_and_invalidates_grid_test(void)
 
     target.fresh = false;
     frame = (struct render_frame){ .base = 0xFF123456u };
-    struct render_result res = render_draw(r, &target, &frame);
-    assert(res.damage.all);
+    wui_tk_grid_result res = render_draw(r, &target, &frame);
+    assert(wui_tk_damage_is_all(&res.damage));
     for (size_t i = 0; i < count; i++)
         assert(px[i] == frame.base);
 
     frame = test_grid_frame(&grid, w, h);
     res = render_draw(r, &target, &frame);
-    assert(res.damage.all);
+    assert(wui_tk_damage_is_all(&res.damage));
     assert(!memcmp(px, expected, count * sizeof(*px)));
-    framebuffer_history_release(&history);
+    wui_tk_framebuffer_history_release(&history);
     wsap_vtcore_snapshot_free(snap);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(px); free(expected); wsap_vtcore_free(t);
 }
 
@@ -415,31 +418,34 @@ static void repaint_emits_damage_test(void)
     struct wsap_vtcore *t = tt_new(8, 2);
     feed(t, "ABCD");
     int w = 8 * CELL_W, h = 2 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
     assert(px);
-    struct framebuffer_history history = {0};
-    struct framebuffer target = { .pixels = px, .size = size, .fresh = true, .history = &history };
-    static const struct ui_damage none = {0};
+    wui_tk_framebuffer_history history = {0};
+    wui_tk_framebuffer target = {
+        .pixels = px, .size = size, .fresh = true, .history = &history,
+    };
+    static const wui_tk_damage none = {0};
     struct terminal_frame grid;
     test_frame_init(&grid, t, false);
     struct render_frame frame = test_grid_frame(&grid, w, h);
     frame.ui_damage = &none;
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     (void)render_draw(r, &target, &frame);
 
     target.fresh = false;
-    struct render_result res = render_draw(r, &target, &frame);
-    assert(!res.damage.any);
+    wui_tk_grid_result res = render_draw(r, &target, &frame);
+    assert(wui_tk_damage_is_empty(&res.damage));
 
     frame.repaint = true;
     res = render_draw(r, &target, &frame);
-    assert(res.damage.any);
-    assert(res.damage.all || (res.damage.bounds.width == w && res.damage.bounds.height == h));
+    assert(!wui_tk_damage_is_empty(&res.damage));
+    wui_tk_rect2i bnds = wui_tk_damage_bounds(&res.damage);
+    assert(wui_tk_damage_is_all(&res.damage) || (bnds.width == w && bnds.height == h));
     assert(tdamage_area(&res.damage, size) == (long)w * h);
 
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
     free(px);
     wsap_vtcore_free(t);
 }
@@ -451,25 +457,26 @@ static void null_history_draw_test(void)
     int w = 8 * CELL_W, h = 2 * CELL_H;
     uint32_t *px = calloc((size_t)w * h, sizeof(uint32_t));
     assert(px);
-    struct framebuffer target = { .pixels = px, .size = { .x = w, .y = h } };
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_rect(&scene, (struct rect2i){ .size = { .x = w, .y = h } }, 0xFF112233u));
+    wui_tk_framebuffer target = { .pixels = px, .size = { .x = w, .y = h } };
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_rect_px(&scene, wui_tk_rect2i_make(0, 0, w, h),
+                                    wui_tk_color_from_argb32(0xFF112233u)) == WUI_TK_OK);
     struct terminal_frame grid;
     test_frame_init(&grid, t, false);
     struct render_frame frame = test_grid_frame(&grid, w, h);
     frame.ui = &scene;
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     for (int i = 0; i < 2; i++) {
         memset(px, 0, (size_t)w * h * sizeof(uint32_t));
-        struct render_result res = render_draw(r, &target, &frame);
-        assert(res.damage.all);
+        wui_tk_grid_result res = render_draw(r, &target, &frame);
+        assert(wui_tk_damage_is_all(&res.damage));
         for (int p = 0; p < w * h; p++)
             assert(px[p] == 0xFF112233u);
     }
 
-    renderer_destroy(r);
-    ui_scene_destroy(&scene);
+    wui_tk_renderer_destroy(r);
+    wui_tk_scene_destroy(&scene);
     free(px);
     wsap_vtcore_free(t);
 }
@@ -483,18 +490,17 @@ static void popup_cleared_target_test(void)
 {
     enum { W = 32, H = 16 };
     uint32_t px[W * H];
-    struct vector2i size = { .x = W, .y = H };
-    struct renderer *r = test_renderer();
+    wui_tk_vec2i size = { .x = W, .y = H };
+    wui_tk_renderer *r = test_renderer();
     assert(r);
 
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_rect(&scene,
-        (struct rect2i){ .pos = { .x = 4, .y = 4 },
-                         .size = { .x = 10, .y = 8 } }, 0xFF112233u));
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_rect_px(&scene, wui_tk_rect2i_make(4, 4, 10, 8),
+                                    wui_tk_color_from_argb32(0xFF112233u)) == WUI_TK_OK);
     const uint32_t ink = 0xFF112233u;
-    static const struct ui_damage none = {0};
-    struct framebuffer_history history = {0};
+    static const wui_tk_damage none = {0};
+    wui_tk_framebuffer_history history = {0};
 
     for (int i = 0; i < 3; i++) {
         memset(px, 0, sizeof(px));
@@ -504,17 +510,17 @@ static void popup_cleared_target_test(void)
     }
 
     memset(px, 0, sizeof(px));
-    struct render_result res = draw_scene(r, px, size, &history, false, &scene, &none, 0);
-    assert(!res.damage.any);
+    wui_tk_grid_result res = draw_scene(r, px, size, &history, false, &scene, &none, 0);
+    assert(wui_tk_damage_is_empty(&res.damage));
     assert(px[6 * W + 6] == 0);
 
     res = draw_scene(r, px, size, &history, true, &scene, &none, 0);
-    assert(res.damage.all);
+    assert(wui_tk_damage_is_all(&res.damage));
     assert(px[6 * W + 6] == ink);
 
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
-    ui_scene_destroy(&scene);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
+    wui_tk_scene_destroy(&scene);
 }
 
 /* An opaque UI rect over a grid row stays on top when that row repaints. */
@@ -525,24 +531,25 @@ static void overlay_grid_repaint_test(void)
     feed(t, "\033[?25l");
     feed(t, "AAAA\r\nBBBB\r\nCCCC\r\nDDDD");
     int w = 8 * CELL_W, h = 4 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *px = calloc(1, bytes), *want = malloc(bytes);
     assert(px && want);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
 
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
     const uint32_t ink = 0xFF112233u;
-    assert(ui_scene_rect(&scene,
-        (struct rect2i){ .pos = { .x = 0, .y = CELL_H },
-                         .size = { .x = w, .y = CELL_H } }, ink));
+    assert(wui_tk_scene_add_rect_px(&scene, wui_tk_rect2i_make(0, CELL_H, w, CELL_H),
+                                    wui_tk_color_from_argb32(ink)) == WUI_TK_OK);
 
     const size_t probe = (size_t)(CELL_H + 3) * w + (w - 5);
-    static const struct ui_damage none = {0};
-    struct framebuffer_history history = {0};
-    struct framebuffer target = { .pixels = px, .size = size, .fresh = true, .history = &history };
+    static const wui_tk_damage none = {0};
+    wui_tk_framebuffer_history history = {0};
+    wui_tk_framebuffer target = {
+        .pixels = px, .size = size, .fresh = true, .history = &history,
+    };
 
     struct terminal_frame grid;
     test_frame_init(&grid, t, false);
@@ -560,9 +567,9 @@ static void overlay_grid_repaint_test(void)
     (void)tdraw_fresh(test_oracle(), want, size, &input);
     tcheck_same("overlay over a repainted row", px, want, size);
 
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
-    ui_scene_destroy(&scene);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
+    wui_tk_scene_destroy(&scene);
     free(px);
     free(want);
     wsap_vtcore_free(t);
@@ -579,9 +586,9 @@ static void scroll_pixels_test(void)
 {
     struct wsap_vtcore *t = tt_new(40, 8);
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     int w = 40 * CELL_W + 3, h = 8 * CELL_H + 5;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *px = calloc(1, bytes), *px2 = calloc(1, bytes);
     uint32_t *full = calloc(1, bytes), *before = calloc(1, bytes);
@@ -591,7 +598,7 @@ static void scroll_pixels_test(void)
         snprintf(line, sizeof(line), "row %02d -> café 日本語\r\n", i);
         feed(t, line);
     }
-    struct framebuffer_history history = {0}, history2 = {0};
+    wui_tk_framebuffer_history history = {0}, history2 = {0};
     bool had_selection = false;
     for (int step = 0; step < 14; step++) {
         if (step) {
@@ -608,7 +615,7 @@ static void scroll_pixels_test(void)
         terminal_frame_init(&frame, snap, true);
         (void)test_draw_once(test_oracle(), full, w, h, &frame);
         memcpy(before, px, bytes);
-        struct render_result res = draw_grid(r, px, size, &history, step == 0, &frame, test_font());
+        wui_tk_grid_result res = draw_grid(r, px, size, &history, step == 0, &frame, test_font());
         tcheck_same("scroll", px, full, size);
         tcheck_damage("scroll", before, px, size, &res.damage);
         if (step && !had_selection && !frame.has_selection) {
@@ -619,16 +626,16 @@ static void scroll_pixels_test(void)
         }
         had_selection = frame.has_selection;
         res = draw_grid(r, px, size, &history, false, &frame, test_font());
-        assert(!res.damage.any);
+        assert(wui_tk_damage_is_empty(&res.damage));
         tcheck_same("scroll, idle", px, full, size);
         if (step % 2 == 0) {
             (void)draw_grid(r, px2, size, &history2, step == 0, &frame, test_font());
             tcheck_same("scroll, second canvas", px2, full, size);
         }
     }
-    framebuffer_history_release(&history);
-    framebuffer_history_release(&history2);
-    renderer_destroy(r);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_framebuffer_history_release(&history2);
+    wui_tk_renderer_destroy(r);
     wsap_vtcore_snapshot_free(snap);
     wsap_vtcore_free(t);
     free(px); free(px2); free(full); free(before);
@@ -641,13 +648,13 @@ static void surface_histories_are_independent_test(void)
     struct wsap_vtcore *b = tt_new(12, 3);
     struct wsap_vtcore_snapshot *sa = wsap_vtcore_snapshot_new();
     struct wsap_vtcore_snapshot *sb = wsap_vtcore_snapshot_new();
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     const int w = 12 * CELL_W, h = 3 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *pa = calloc(1, bytes), *pb = calloc(1, bytes);
     uint32_t *ea = malloc(bytes), *eb = malloc(bytes);
-    struct framebuffer_history ha = {0}, hb = {0};
+    wui_tk_framebuffer_history ha = {0}, hb = {0};
     assert(a && b && sa && sb && r && pa && pb && ea && eb);
     feed(a, "AAAA");
     feed(b, "BBBB");
@@ -662,8 +669,8 @@ static void surface_histories_are_independent_test(void)
     (void)draw_grid(r, pb, size, &hb, true, &fb, test_font());
     assert(!memcmp(pa, ea, bytes));
     assert(!memcmp(pb, eb, bytes));
-    struct render_result res = draw_grid(r, pa, size, &ha, false, &fa, test_font());
-    assert(!res.damage.any);
+    wui_tk_grid_result res = draw_grid(r, pa, size, &ha, false, &fa, test_font());
+    assert(wui_tk_damage_is_empty(&res.damage));
     assert(!memcmp(pa, ea, bytes));
     assert(!memcmp(pb, eb, bytes));
 
@@ -673,20 +680,20 @@ static void surface_histories_are_independent_test(void)
     terminal_frame_init(&fa, sa, false);
     (void)test_draw_once(test_oracle(), ea, w, h, &fa);
     res = draw_grid(r, pa, size, &ha, false, &fa, test_font());
-    assert(res.damage.any && !res.damage.all);
+    assert(!wui_tk_damage_is_empty(&res.damage) && !wui_tk_damage_is_all(&res.damage));
     assert(!memcmp(pa, ea, bytes));
     res = draw_grid(r, pb, size, &hb, false, &fb, test_font());
-    assert(!res.damage.any);
+    assert(wui_tk_damage_is_empty(&res.damage));
     assert(!memcmp(pb, eb, bytes));
 
     /* A gets a new size and a new font. B is still current. */
-    const struct font_desc other_desc = {
-        .size = { .pt = font_instance_size_pt(test_font()) + 2,
-                  .scale_120 = font_instance_scale_120(test_font()) },
+    const wui_tk_font_instance_desc other_desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(test_font()) + 2,
+                  .scale_120 = wui_tk_font_instance_scale_120(test_font()) },
     };
-    struct font_instance *other = font_instance_acquire(&other_desc);
+    wui_tk_font_instance *other = wui_tk_font_instance_acquire(&other_desc);
     const int rw = w + 7, rh = h + 5;
-    struct vector2i rsize = { .x = rw, .y = rh };
+    wui_tk_vec2i rsize = { .x = rw, .y = rh };
     size_t resized_bytes = (size_t)rw * rh * sizeof(uint32_t);
     uint32_t *resized = calloc(1, resized_bytes);
     uint32_t *resized_expected = malloc(resized_bytes);
@@ -695,15 +702,15 @@ static void surface_histories_are_independent_test(void)
     (void)draw_grid(r, resized, rsize, &ha, true, &fa, other);
     assert(!memcmp(resized, resized_expected, resized_bytes));
     res = draw_grid(r, pb, size, &hb, false, &fb, test_font());
-    assert(!res.damage.any);
+    assert(wui_tk_damage_is_empty(&res.damage));
     assert(!memcmp(pb, eb, bytes));
-    font_instance_unref(other);
+    wui_tk_font_instance_unref(other);
     free(resized); free(resized_expected);
-    framebuffer_history_release(&ha);
-    framebuffer_history_release(&hb);
+    wui_tk_framebuffer_history_release(&ha);
+    wui_tk_framebuffer_history_release(&hb);
     wsap_vtcore_snapshot_free(sa);
     wsap_vtcore_snapshot_free(sb);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(pa); free(pb); free(ea); free(eb);
     wsap_vtcore_free(a); wsap_vtcore_free(b);
 }
@@ -722,13 +729,13 @@ static void style_cache_test(void)
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *expected = malloc(bytes), *actual = malloc(bytes);
     assert(expected && actual);
-    glyph_cache_rebuild(test_font());
+    wui_tk_glyph_cache_rebuild(test_font());
     test_render_paint_full(expected, w, h, true, plain);
     test_render_paint_full(actual, w, h, true, bold);
     test_render_paint_full(actual, w, h, true, plain);
     assert(!memcmp(expected, actual, bytes));
 
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     for (int i = 0; i < 3; i++) {
         test_renderer_paint(r, actual, w, h, plain, true);
@@ -824,13 +831,13 @@ static void cache_churn_test(void)
 {
     struct wsap_vtcore *t = tt_new(40, 2), *noise = tt_new(40, 2);
     int w = 40 * CELL_W, h = 2 * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *expected = malloc(bytes), *actual = malloc(bytes);
     assert(t && noise && expected && actual);
     feed(t, "\033[?25l->===!= سلام 日本語\r\n\033[3mitalic -> !=\033[0m");
     test_render_paint_full(expected, w, h, true, t);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     struct terminal_frame frame;
     test_frame_init(&frame, t, true);
@@ -858,13 +865,13 @@ static void cache_churn_test(void)
     test_frame_init(&frame, t, true);
     (void)draw_grid(r, actual, size, NULL, false, &frame, test_font());
     tcheck_same("cache churn, cached", actual, expected, size);
-    glyph_cache_rebuild(test_font());
+    wui_tk_glyph_cache_rebuild(test_font());
     test_render_paint_full(actual, w, h, true, t);
     tcheck_same("cache churn, rebuilt oracle", actual, expected, size);
     test_frame_init(&frame, t, true);
     (void)draw_grid(r, actual, size, NULL, false, &frame, test_font());
     tcheck_same("cache churn, rebuilt", actual, expected, size);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(expected); free(actual); wsap_vtcore_free(t); wsap_vtcore_free(noise);
 }
 
@@ -944,8 +951,8 @@ static void color_glyph_blend_test(void)
 {
     struct wsap_vtcore *t = tt_new(2, 1);
     assert(t);
-    struct glyph glyph = {0};
-    assert(font_instance_render_glyph(test_font(), 0x1f600, FONT_STYLE_WIDE, &glyph));
+    wui_tk_glyph glyph = {0};
+    assert(wui_tk_font_instance_render_glyph(test_font(), 0x1f600, WUI_TK_FONT_STYLE_WIDE, &glyph));
     assert(glyph.has_color);
     int w = 2 * CELL_W, h = CELL_H;
     uint32_t *pixels = malloc((size_t)w * h * sizeof(*pixels));
@@ -959,7 +966,7 @@ static void color_glyph_blend_test(void)
             for (int x = 0; x < glyph.width; x++) {
                 int dx = glyph.x_offset + x;
                 if (dx < 0 || dx >= w) continue;
-                uint32_t p = *glyph_color_at(&glyph, y, x);
+                uint32_t p = *wui_tk_glyph_color_at(&glyph, y, x);
                 unsigned alpha = p >> 24;
                 if (!alpha || alpha == 255) continue;
                 translucent = true;
@@ -979,7 +986,7 @@ static void color_glyph_blend_test(void)
             unsigned clear = 0, opaque = 0;
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < glyph.width; x++) {
-                    unsigned alpha = *glyph_color_at(&glyph, y, x) >> 24;
+                    unsigned alpha = *wui_tk_glyph_color_at(&glyph, y, x) >> 24;
                     clear += alpha == 0;
                     opaque += alpha == 255;
                 }
@@ -989,7 +996,7 @@ static void color_glyph_blend_test(void)
         }
         assert(translucent);
     }
-    glyph_release(&glyph);
+    wui_tk_glyph_release(&glyph);
     free(pixels);
     wsap_vtcore_free(t);
 }
@@ -1015,7 +1022,7 @@ static void frame_colors_test(int rows)
     uint32_t *at_a = malloc(bytes), *full = malloc(bytes), *incr = malloc(bytes);
     uint32_t *incr_b = malloc(bytes), *fresh = malloc(bytes);
     assert(at_a && full && incr && incr_b && fresh);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
 
     test_render_paint_full(at_a, w, h, true, t);
@@ -1030,7 +1037,7 @@ static void frame_colors_test(int rows)
     feed(t, colors_b);
     test_render_paint_full(full, w, h, true, t);
 
-    glyph_cache_rebuild(test_font());
+    wui_tk_glyph_cache_rebuild(test_font());
     test_render_paint_full(fresh, w, h, true, t);
     assert(memcmp(at_a, fresh, bytes) != 0);
     assert(!memcmp(full, fresh, bytes));
@@ -1054,7 +1061,7 @@ static void theme_recolors_existing_text_test(void)
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *pixels = malloc(bytes), *expected = malloc(bytes);
     assert(pixels && expected);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     test_renderer_paint(r, pixels, w, h, t, true);
     assert(pixels[0] == saved_bg);
@@ -1077,9 +1084,9 @@ static void theme_recolors_existing_text_test(void)
     wsap_vtcore_free(t);
 }
 
-static void draw_term(struct renderer *r, uint32_t *px, struct vector2i size,
+static void draw_term(wui_tk_renderer *r, uint32_t *px, wui_tk_vec2i size,
                       struct wsap_vtcore *t, bool blink_on,
-                      struct framebuffer_history *history, bool fresh)
+                      wui_tk_framebuffer_history *history, bool fresh)
 {
     struct wsap_vtcore_snapshot *snap = test_snapshot_of(t);
     struct terminal_frame frame;
@@ -1110,14 +1117,14 @@ static long count_color(const uint32_t *px, size_t n, uint32_t c)
 static void styled_cells_test(void)
 {
     int w = 2 * CELL_W, h = CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t n = (size_t)w * h;
     size_t bytes = n * sizeof(uint32_t);
     uint32_t *blank = malloc(bytes), *normal = malloc(bytes);
     uint32_t *conceal = malloc(bytes), *blink = malloc(bytes);
     uint32_t *underline = malloc(bytes), *underline_none = malloc(bytes);
     assert(blank && normal && conceal && blink && underline && underline_none);
-    struct renderer *r = test_oracle();
+    wui_tk_renderer *r = test_oracle();
 
     struct wsap_vtcore *t_blank = tt_new(2, 1);
     struct wsap_vtcore *t_normal = tt_new(2, 1);
@@ -1169,16 +1176,16 @@ static void blink_repaint_test(void)
     assert(t);
     feed(t, "\033[?25l\033[4;58;5;2m\033[5mX");
     int w = 2 * CELL_W, h = CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *px = malloc(bytes), *want = malloc(bytes), *before = malloc(bytes);
     assert(px && want && before);
     struct wsap_vtcore_snapshot *snap = test_snapshot_of(t);
     struct terminal_frame frame;
     terminal_frame_init(&frame, snap, false);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
 
     frame.blink_on = true;
     (void)draw_grid(r, px, size, &history, true, &frame, test_font());
@@ -1188,7 +1195,7 @@ static void blink_repaint_test(void)
 
     memcpy(before, px, bytes);
     frame.blink_on = false;
-    struct render_result result =
+    wui_tk_grid_result result =
         draw_grid(r, px, size, &history, false, &frame, test_font());
     tcheck_damage("blink off", before, px, size, &result.damage);
     draw_term(test_oracle(), want, size, t, false, NULL, true);
@@ -1202,7 +1209,7 @@ static void blink_repaint_test(void)
     const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(snap, 0);
     assert(cells && cells[0].text == 'X');
 
-    framebuffer_history_release(&history);
+    wui_tk_framebuffer_history_release(&history);
     test_renderer_destroy(r);
     wsap_vtcore_snapshot_free(snap);
     free(px); free(want); free(before);
@@ -1217,7 +1224,7 @@ static void theme_redraw_test(void)
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *pixels = malloc(bytes), *expected = malloc(bytes);
     assert(pixels && expected);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     test_renderer_paint(r, pixels, w, h, t, true);
     feed(t, "\033]12;#ff0000\007");
@@ -1227,8 +1234,8 @@ static void theme_redraw_test(void)
 
     feed(t, "\033[?25l\033]10;#00ff00\007\033]11;#0000ff\007\033[0m\033[2J\033[HA");
     test_renderer_paint(r, pixels, w, h, t, true);
-    struct glyph glyph = {0};
-    assert(font_instance_render_glyph(test_font(), 'A', 0, &glyph));
+    wui_tk_glyph glyph = {0};
+    assert(wui_tk_font_instance_render_glyph(test_font(), 'A', 0, &glyph));
     assert(!glyph.has_color && glyph.x_offset == 0 && glyph.width == CELL_W);
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < CELL_W; x++) {
@@ -1243,12 +1250,12 @@ static void theme_redraw_test(void)
             assert(abs((int)(got & 255) - blue) <= 3);
         }
     }
-    glyph_release(&glyph);
+    wui_tk_glyph_release(&glyph);
     test_renderer_destroy(r);
     free(pixels);
     free(expected);
     wsap_vtcore_free(t);
-    glyph_cache_rebuild(test_font());
+    wui_tk_glyph_cache_rebuild(test_font());
 }
 
 /*
@@ -1258,7 +1265,7 @@ static void theme_redraw_test(void)
  * direct compose. Some of these glyphs draw into the next cell: italic
  * tips, an icon, a circle, and LCD fringes.
  */
-static void explicit_theme_colors_test(enum font_aa_mode aa)
+static void explicit_theme_colors_test(wui_tk_font_aa_mode aa)
 {
     enum { COLS = 96, ROWS = 5 };
     char ascii[95];
@@ -1289,9 +1296,9 @@ static void explicit_theme_colors_test(enum font_aa_mode aa)
     feed(explicit, pen);
     feed(explicit, text);
 
-    font_set_aa_mode(aa);
+    wui_tk_font_global_set_aa_mode(aa);
     int w = COLS * CELL_W, h = ROWS * CELL_H;
-    struct vector2i size = { .x = w, .y = h };
+    wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *want = malloc(bytes), *got = malloc(bytes);
     assert(want && got);
@@ -1308,7 +1315,7 @@ static void explicit_theme_colors_test(enum font_aa_mode aa)
     assert(!memcmp(want, got, bytes));
 
     /* A cached renderer: a cold compose, an admission, and a cache hit. */
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     struct terminal_frame frame;
     for (int i = 0; i < 3; i++) {
@@ -1319,8 +1326,8 @@ static void explicit_theme_colors_test(enum font_aa_mode aa)
         (void)draw_grid(r, got, size, NULL, false, &frame, test_font());
         tcheck_same("theme colors, cached", got, want, size);
     }
-    renderer_destroy(r);
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
+    wui_tk_renderer_destroy(r);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
     free(want);
     free(got);
     wsap_vtcore_free(themed);
@@ -1334,23 +1341,22 @@ static void image_op_paints_and_clips_test(void)
     uint32_t src[4 * 3];
     for (int i = 0; i < 12; i++)
         src[i] = 0xFF000000u | (uint32_t)(i + 1);
-    struct ui_image img = { .pixels = src, .size = { .x = 4, .y = 3 }, .gen = 1 };
+    wui_tk_image_ref img = { .pixels = src, .size = { .x = 4, .y = 3 }, .gen = 1 };
 
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_push_clip(&scene, (struct rect2i){
-        .pos = { .x = 0, .y = 0 }, .size = { .x = 5, .y = 10 } }));
-    assert(ui_scene_image(&scene, (struct vector2i){ .x = 2, .y = 1 }, &img));
-    assert(ui_scene_pop_clip(&scene));
-    assert(ui_scene_is_valid(&scene));
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_push_clip_px(&scene, wui_tk_rect2i_make(0, 0, 5, 10)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(2, 1), &img) == WUI_TK_OK);
+    assert(wui_tk_scene_pop_clip_px(&scene) == WUI_TK_OK);
+    assert(wui_tk_scene_is_valid(&scene));
 
     uint32_t px[8 * 6] = {0};
-    struct vector2i size = { .x = 8, .y = 6 };
-    struct framebuffer_history history = {0};
-    struct ui_damage_tracker tracker = {0};
-    struct ui_damage damage;
-    ui_damage_track(&tracker, &scene, &damage);
-    struct renderer *r = test_renderer();
+    wui_tk_vec2i size = { .x = 8, .y = 6 };
+    wui_tk_framebuffer_history history = {0};
+    wui_tk_damage_tracker tracker = {0};
+    wui_tk_damage damage;
+    wui_tk_damage_track(&tracker, &scene, &damage);
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     (void)draw_scene(r, px, size, &history, true, &scene, &damage, 0);
     assert(px[1 * 8 + 2] == src[0]);
@@ -1361,66 +1367,68 @@ static void image_op_paints_and_clips_test(void)
     uint32_t before = px[1 * 8 + 2];
     src[0] = 0xFFABCDEFu;
     img.gen = 2;
-    ui_scene_init(&scene);
-    assert(ui_scene_push_clip(&scene, (struct rect2i){
-        .pos = { .x = 0, .y = 0 }, .size = { .x = 5, .y = 10 } }));
-    assert(ui_scene_image(&scene, (struct vector2i){ .x = 2, .y = 1 }, &img));
-    assert(ui_scene_pop_clip(&scene));
-    ui_damage_track(&tracker, &scene, &damage);
-    struct render_result res = draw_scene(r, px, size, &history, false, &scene, &damage, 0);
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_push_clip_px(&scene, wui_tk_rect2i_make(0, 0, 5, 10)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(2, 1), &img) == WUI_TK_OK);
+    assert(wui_tk_scene_pop_clip_px(&scene) == WUI_TK_OK);
+    wui_tk_damage_track(&tracker, &scene, &damage);
+    wui_tk_grid_result res = draw_scene(r, px, size, &history, false, &scene, &damage, 0);
     assert(px[1 * 8 + 2] == src[0]);
     assert(px[1 * 8 + 2] != before);
-    assert(tdamage_has(&res.damage, (struct vector2i){ .x = 2, .y = 1 }));
-    ui_damage_tracker_destroy(&tracker);
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
+    assert(tdamage_has(&res.damage, (wui_tk_vec2i){ .x = 2, .y = 1 }));
+    wui_tk_damage_tracker_destroy(&tracker);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
 
-    ui_scene_init(&scene);
-    assert(ui_scene_push_clip(&scene, (struct rect2i){
-        .pos = { .x = 0, .y = 0 }, .size = { .x = 2, .y = 2 } }));
-    assert(ui_scene_image(&scene, (struct vector2i){ .x = 4, .y = 4 }, &img));
-    assert(ui_scene_pop_clip(&scene));
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_push_clip_px(&scene, wui_tk_rect2i_make(0, 0, 2, 2)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(4, 4), &img) == WUI_TK_OK);
+    assert(wui_tk_scene_pop_clip_px(&scene) == WUI_TK_OK);
     uint32_t clip_px[8 * 6] = {0};
-    assert(ui_scene_paint_clipped(test_font(), clip_px, 8, 6, &scene,
-                                  (struct rect2i){ .size = { .x = 8, .y = 6 } }));
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, clip_px, 8, 6, 8,
+                                    wui_tk_rect2i_make(0, 0, 8, 6));
     for (int i = 0; i < 48; i++)
         assert(clip_px[i] == 0);
 
-    ui_scene_init(&scene);
-    assert(ui_scene_image(&scene, (struct vector2i){ .x = 6, .y = 4 }, &img));
-    assert(ui_scene_paint_clipped(test_font(), clip_px, 8, 6, &scene,
-                                  (struct rect2i){ .size = { .x = 10, .y = 10 } }));
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(6, 4), &img) == WUI_TK_OK);
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, clip_px, 8, 6, 8,
+                                    wui_tk_rect2i_make(0, 0, 10, 10));
     assert(clip_px[4 * 8 + 6] == src[0]);
     assert(clip_px[4 * 8 + 7] == src[1]);
     assert(clip_px[5 * 8 + 6] == src[4]);
     assert(clip_px[5 * 8 + 7] == src[5]);
-    ui_scene_destroy(&scene);
+    wui_tk_scene_destroy(&scene);
 }
 
 static void blend_rect_alpha_test(void)
 {
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_blend_rect(&scene, (struct rect2i){
-        .size = { .x = 2, .y = 2 } }, 0x112233, 255));
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_blend_rect_px(&scene, wui_tk_rect2i_make(0, 0, 2, 2),
+                                          wui_tk_color_from_argb32(0x112233), 255) == WUI_TK_OK);
     uint32_t px[4 * 4];
     for (int i = 0; i < 16; i++)
         px[i] = 0xFF000000u;
-    assert(ui_scene_paint_clipped(test_font(), px, 4, 4, &scene,
-                                  (struct rect2i){ .size = { .x = 4, .y = 4 } }));
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 4, 4, 4,
+                                    wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF112233u && px[1 * 4 + 1] == 0xFF112233u);
     assert(px[2 * 4 + 2] == 0xFF000000u);
 
-    ui_scene_init(&scene);
-    assert(ui_scene_blend_rect(&scene, (struct rect2i){
-        .size = { .x = 2, .y = 2 } }, 0x000000, 254));
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_blend_rect_px(&scene, wui_tk_rect2i_make(0, 0, 2, 2),
+                                          wui_tk_color_from_argb32(0x000000), 254) == WUI_TK_OK);
     for (int i = 0; i < 16; i++)
         px[i] = 0xFFFFFFFFu;
-    assert(ui_scene_paint_clipped(test_font(), px, 4, 4, &scene,
-                                  (struct rect2i){ .size = { .x = 4, .y = 4 } }));
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 4, 4, 4,
+                                    wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF000000u);
     assert(px[1 * 4 + 1] == 0xFF000000u);
-    ui_scene_destroy(&scene);
+    wui_tk_scene_destroy(&scene);
 }
 
 /*
@@ -1435,11 +1443,11 @@ static void blend_rect_alpha_test(void)
  */
 static void scene_text_row_test(void)
 {
-    struct font_instance *fi = test_font();
-    const struct font_metrics *m = font_instance_metrics(fi);
-    const struct rect2i box = { .pos = { .x = 16, .y = 9 },
-                                .size = { .x = 4 * m->cell_w, .y = m->cell_h } };
-    const struct glyph *g = glyph_cache_fetch(fi, 'H', 0);
+    wui_tk_font_instance *fi = test_font();
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
+    const wui_tk_rect2i box = { .x = 16, .y = 9,
+                                .width = 4 * m->cell_w, .height = m->cell_h };
+    const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(fi, 'H', 0);
     assert(g && g->alpha && g->width);
     /* The first row of the raster that holds ink. */
     int ink_row = -1;
@@ -1451,18 +1459,21 @@ static void scene_text_row_test(void)
             }
     assert(ink_row >= 0);
 
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_text_run(&scene, box,
-                             (struct ui_text_style){ .advance = m->cell_w,
-                                                     .cell_h = m->cell_h },
-                             0xFFFFFFFFu, "H", 1));
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_grid_text_px(&scene, box,
+                                         (wui_tk_grid_text_style){ .advance = m->cell_w,
+                                                                   .cell_h = m->cell_h },
+                                         wui_tk_color_from_argb32(0xFFFFFFFFu),
+                                         wui_tk_str_from("H", 1)) == WUI_TK_OK);
     enum { W = 64, H = 48 };
     uint32_t px[W * H];
     for (int i = 0; i < W * H; i++)
         px[i] = 0xFF000000u;
-    assert(ui_scene_paint(fi, px, W, H, &scene));
-    ui_scene_destroy(&scene);
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, fi, NULL, px, W, H, W,
+                                    wui_tk_rect2i_make(0, 0, W, H));
+    wui_tk_scene_destroy(&scene);
 
     int first = -1;
     for (int y = 0; y < H && first < 0; y++)
@@ -1491,20 +1502,22 @@ static void scene_text_row_test(void)
 
 static void uninitialized_srgb_luts_test(void)
 {
-    unsigned blended = blend_channel(255, 0, 128);
+    unsigned blended = wui_tk_blend_channel_u8(255, 0, 128);
     assert(blended > 180 && blended < 195);
-    uint32_t px = blend_px(0xFFFFFFFFu, 0xFF000000u, 128);
+    uint32_t px = wui_tk_blend_px_u32(0xFFFFFFFFu, 0xFF000000u, 128);
     assert((px & 0xFF) == 128);
 }
 
 static void pill_rounded_rect_symmetry_test(void)
 {
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
-    assert(ui_scene_rounded_rect(&scene, (struct rect2i){
-        .pos = { .x = 0, .y = 0 }, .size = { .x = 10, .y = 20 } }, 5, 0xFFFFFFFFu));
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_rounded_rect_px(&scene, wui_tk_rect2i_make(0, 0, 10, 20),
+                                            5, wui_tk_color_from_argb32(0xFFFFFFFFu)) == WUI_TK_OK);
     uint32_t px[10 * 20] = {0};
-    assert(ui_scene_paint(test_font(), px, 10, 20, &scene));
+    assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 10, 20, 10,
+                                    wui_tk_rect2i_make(0, 0, 10, 20));
     for (int y = 0; y < 20; y++) {
         for (int x = 0; x < 5; x++) {
             assert(px[y * 10 + x] == px[y * 10 + (9 - x)]);
@@ -1516,13 +1529,13 @@ static void pill_rounded_rect_symmetry_test(void)
         }
     }
     assert(px[4] != 0 && px[5] != 0);
-    ui_scene_destroy(&scene);
+    wui_tk_scene_destroy(&scene);
 }
 
 /* ---- render-bench ------------------------------------------------------- */
 
 /* The renderer of the full-paint cases: the defaults, and no history. */
-static struct renderer *bench_full_renderer;
+static wui_tk_renderer *bench_full_renderer;
 
 static void bench_paint_full(uint32_t *px, int w, int h, bool cursor, struct wsap_vtcore *t)
 {
@@ -1532,10 +1545,10 @@ static void bench_paint_full(uint32_t *px, int w, int h, bool cursor, struct wsa
 }
 
 /* One frame on a persistent canvas, with no UI. */
-static void bench_draw(struct renderer *r, struct framebuffer_history *history, uint32_t *px,
+static void bench_draw(wui_tk_renderer *r, wui_tk_framebuffer_history *history, uint32_t *px,
                        int w, int h, const struct terminal_frame *grid, bool fresh)
 {
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = px, .size = { .x = w, .y = h }, .fresh = fresh, .history = history,
     };
     struct render_frame frame = test_grid_frame(grid, w, h);
@@ -1547,7 +1560,7 @@ static void flood_benchmark(enum flood_kind kind, const char *name)
 {
     int cols = 160, rows = 50, frames = getenv("FLOOD_FRAMES") ? atoi(getenv("FLOOD_FRAMES")) : 200;
     struct wsap_vtcore *t = tt_new(cols, rows);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     int w = cols * CELL_W, h = rows * CELL_H;
     uint32_t *px = malloc((size_t)w * h * sizeof(*px));
@@ -1555,7 +1568,7 @@ static void flood_benchmark(enum flood_kind kind, const char *name)
     feed(t, "\033[?25l");
     uint32_t seed = 0x9e3779b9u;
     static char chunk[8192];
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
     double total = 0, worst = 0;
     for (int f = 0; f < frames + 10; f++) {
         tt_write(t, chunk, flood_chunk(kind, &seed, chunk, sizeof(chunk)));
@@ -1572,9 +1585,9 @@ static void flood_benchmark(enum flood_kind kind, const char *name)
     }
     printf("flood-%-10s %.3f ms/frame worst=%.3f ms\n", name, total * 1000 / frames,
            worst * 1000);
-    framebuffer_history_release(&history);
+    wui_tk_framebuffer_history_release(&history);
     wsap_vtcore_snapshot_free(snap);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(px);
     wsap_vtcore_free(t);
 }
@@ -1663,7 +1676,7 @@ static void bench_run(const struct bench_case *c)
     int frames = getenv("BENCH_FRAMES") ? atoi(getenv("BENCH_FRAMES")) : 2000;
     int warmup = 20;
     struct wsap_vtcore *t = tt_new(cols, rows);
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     int w = cols * CELL_W, h = rows * CELL_H;
     uint32_t *px = malloc((size_t)w * h * sizeof(*px));
@@ -1678,13 +1691,13 @@ static void bench_run(const struct bench_case *c)
     if (c->setup)
         feed(t, c->setup);
 
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
+    wui_tk_scene scene = {0};
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
     if (c->kind == BENCH_OVERLAY) {
         /* A thin translucent rounded bar at the right edge, like the scrollbar thumb. */
-        bool ok = ui_scene_rounded_rect(&scene,
-            (struct rect2i){ .pos = { .x = w - 6, .y = h / 4 },
-                             .size = { .x = 4, .y = h / 3 } }, 2, 0x80A6ADC8u);
+        bool ok = wui_tk_scene_add_rounded_rect_px(&scene,
+            wui_tk_rect2i_make(w - 6, h / 4, 4, h / 3), 2,
+            wui_tk_color_from_argb32(0x80A6ADC8u)) == WUI_TK_OK;
         assert(ok);
         (void)ok;
     }
@@ -1693,25 +1706,26 @@ static void bench_run(const struct bench_case *c)
      * borrows the images, so they live in `bench_images` for the run. */
     enum { ICONS = 8, ICON = 24, PIC_W = 240, PIC_H = 160 };
     static uint32_t pic_px[PIC_W * PIC_H], icon_px[ICONS][ICON * ICON];
-    static struct ui_image pic, icons[ICONS];
+    static wui_tk_image_ref pic, icons[ICONS];
     if (c->kind == BENCH_IMAGES) {
         for (int i = 0; i < PIC_W * PIC_H; i++)
             pic_px[i] = 0xFF000000u | ((uint32_t)i * 2654435761u >> 8);
         for (int n = 0; n < ICONS; n++)
             for (int i = 0; i < ICON * ICON; i++)
                 icon_px[n][i] = 0xFF000000u | ((uint32_t)(i * 40503u + (unsigned)n) >> 8);
-        pic = (struct ui_image){ .pixels = pic_px, .size = { .x = PIC_W, .y = PIC_H }, .gen = 1 };
-        assert(ui_scene_image(&scene, (struct vector2i){ .x = 40, .y = 40 }, &pic));
+        pic = (wui_tk_image_ref){ .pixels = pic_px, .size = { .x = PIC_W, .y = PIC_H }, .gen = 1 };
+        assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(40, 40), &pic) == WUI_TK_OK);
         for (int n = 0; n < ICONS; n++) {
-            icons[n] = (struct ui_image){
+            icons[n] = (wui_tk_image_ref){
                 .pixels = icon_px[n], .size = { .x = ICON, .y = ICON }, .gen = 1,
             };
-            assert(ui_scene_image(&scene, (struct vector2i){ .x = 40 + n * (ICON + 8),
-                                                             .y = 220 }, &icons[n]));
+            assert(wui_tk_scene_add_cpu_image_px(&scene,
+                                                 wui_tk_vec2i_make(40 + n * (ICON + 8), 220),
+                                                 &icons[n]) == WUI_TK_OK);
         }
     }
 
-    struct framebuffer_history history = {0};
+    wui_tk_framebuffer_history history = {0};
     double total = 0, worst = 0;
     for (int f = 0; f < frames + warmup; f++) {
         c->step(t, f, &seed);
@@ -1719,7 +1733,7 @@ static void bench_run(const struct bench_case *c)
         struct terminal_frame grid;
         terminal_frame_init(&grid, snap, false);
         /* fresh-every-frame is what the window does in this milestone. */
-        struct framebuffer target = {
+        wui_tk_framebuffer target = {
             .pixels = px,
             .size = { .x = w, .y = h },
             .fresh = c->kind == BENCH_STALE || f == 0,
@@ -1742,10 +1756,10 @@ static void bench_run(const struct bench_case *c)
     }
     printf("%-18s %.4f ms/frame worst=%.3f ms\n", c->name, total * 1000 / frames,
            worst * 1000);
-    ui_scene_destroy(&scene);
-    framebuffer_history_release(&history);
+    wui_tk_scene_destroy(&scene);
+    wui_tk_framebuffer_history_release(&history);
     wsap_vtcore_snapshot_free(snap);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(px);
     wsap_vtcore_free(t);
 }
@@ -1763,7 +1777,7 @@ static void benchmark(void)
             flood_benchmark(flood_kinds[i].kind, flood_kinds[i].name);
     }
     if (flood) {
-        renderer_destroy(bench_full_renderer);
+        wui_tk_renderer_destroy(bench_full_renderer);
         return;
     }
 
@@ -1829,7 +1843,7 @@ static void benchmark(void)
         struct wsap_vtcore *st = tt_new(120, 40);
         int sw = 120 * CELL_W, sh = 40 * CELL_H;
         uint32_t *spx = malloc((size_t)sw * sh * sizeof(*spx));
-        struct renderer *sr = test_renderer();
+        wui_tk_renderer *sr = test_renderer();
         struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
         uint32_t *full = malloc((size_t)sw * sh * sizeof(*full));
         assert(st && spx && sr && snap && full);
@@ -1839,7 +1853,7 @@ static void benchmark(void)
         assert(wsap_vtcore_snapshot_update(snap, st));
         struct terminal_frame frame;
         terminal_frame_init(&frame, snap, false);
-        struct framebuffer_history history = {0};
+        wui_tk_framebuffer_history history = {0};
         bench_draw(sr, &history, spx, sw, sh, &frame, true);
         double shift_time = 0, full_time = 0;
         for (int n = 0; n < 100; n++) {
@@ -1858,13 +1872,13 @@ static void benchmark(void)
                shift_time * 10, full_time * 10, full_time / shift_time,
                (unsigned long long)hash(spx, (size_t)sw * sh));
         wsap_vtcore_snapshot_free(snap);
-        framebuffer_history_release(&history);
+        wui_tk_framebuffer_history_release(&history);
         free(full);
-        renderer_destroy(sr);
+        wui_tk_renderer_destroy(sr);
         free(spx);
         wsap_vtcore_free(st);
     }
-    renderer_destroy(bench_full_renderer);
+    wui_tk_renderer_destroy(bench_full_renderer);
     bench_full_renderer = NULL;
 }
 
@@ -1889,10 +1903,10 @@ static void double_size_rows_test(void)
 
     test_render_paint_full(full, w, h, false, t);
 
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(r);
     test_renderer_paint(r, inc, w, h, t, false);
-    tcheck_same("double size rows initial", inc, full, (struct vector2i){ .x = w, .y = h });
+    tcheck_same("double size rows initial", inc, full, (wui_tk_vec2i){ .x = w, .y = h });
 
     /* Check ink bounds of 'A' on row 0 and row 1. */
     int min_x0 = w, max_x0 = -1;
@@ -1950,7 +1964,7 @@ static void double_size_rows_test(void)
     feed(t, "\033[2;2H");
     test_render_paint_full(full, w, h, true, t);
     test_renderer_paint(r, inc, w, h, t, true);
-    tcheck_same("double width cursor", inc, full, (struct vector2i){ .x = w, .y = h });
+    tcheck_same("double width cursor", inc, full, (wui_tk_vec2i){ .x = w, .y = h });
     int cur_x0 = 2 * CELL_W, cur_x1 = 4 * CELL_W;
     for (int y = CELL_H; y < 2 * CELL_H; y++) {
         for (int x = cur_x0; x < cur_x1; x++) {
@@ -1962,7 +1976,7 @@ static void double_size_rows_test(void)
     tt_select(t, 0, 1, 1, 1);
     test_render_paint_full(full, w, h, false, t);
     test_renderer_paint(r, inc, w, h, t, false);
-    tcheck_same("double width selection", inc, full, (struct vector2i){ .x = w, .y = h });
+    tcheck_same("double width selection", inc, full, (wui_tk_vec2i){ .x = w, .y = h });
     for (int y = CELL_H; y < 2 * CELL_H; y++) {
         for (int x = 0; x < 2 * CELL_W; x++) {
             if (full[(size_t)y * w + x] != 0xFFFFFFFFu)
@@ -1979,18 +1993,18 @@ static void double_size_rows_test(void)
 /* The tests that run again with a font at 1.5 times the scale. */
 static void scaled_font_pass(void)
 {
-    const struct font_desc override_desc = {
-        .size = { .pt = font_instance_size_pt(font_instance_default()), .scale_120 = 180 },
+    const wui_tk_font_instance_desc override_desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
     };
-    test_font_override = font_instance_acquire(&override_desc);
+    test_font_override = wui_tk_font_instance_acquire(&override_desc);
     assert(test_font_override);
-    explicit_theme_colors_test(FONT_AA_GRAYSCALE);
-    explicit_theme_colors_test(FONT_AA_RGB);
+    explicit_theme_colors_test(WUI_TK_FONT_AA_GRAYSCALE);
+    explicit_theme_colors_test(WUI_TK_FONT_AA_RGB);
     clipped_target_test(); style_cache_test();
     scroll_pixels_test();
     suffix_ligature_test(); run_drift_test(); cache_churn_test();
     linear_blend_test();
-    font_instance_unref(test_font_override);
+    wui_tk_font_instance_unref(test_font_override);
     test_font_override = NULL;
 }
 
@@ -2011,7 +2025,7 @@ struct cursor_case {
  * both halves of a wide glyph, a neighbor that shapes or spills into the
  * cell, the cursor style, and the row.
  */
-static void cursor_cell_matches_frame_test(enum font_aa_mode aa)
+static void cursor_cell_matches_frame_test(wui_tk_font_aa_mode aa)
 {
     static const struct cursor_case cases[] = {
         { "plain glyph", "abc\033[1;2H", 1, 1 },
@@ -2032,13 +2046,13 @@ static void cursor_cell_matches_frame_test(enum font_aa_mode aa)
         { "last column", "\033[1;12HZ\033[1;12H", 11, 1 },
         { "third row", "top\033[3;1Hrow\033[3;2H", 1, 1 },
     };
-    font_set_aa_mode(aa);
+    wui_tk_font_global_set_aa_mode(aa);
     const int cw = CELL_W, ch = CELL_H;
     const int w = 12 * cw, h = 3 * ch;
     const size_t cell_px = (size_t)2 * (size_t)cw * (size_t)ch;
     uint32_t *full = malloc((size_t)w * (size_t)h * sizeof(*full));
     uint32_t *cell = malloc(cell_px * sizeof(*cell));
-    struct renderer *r = test_renderer();
+    wui_tk_renderer *r = test_renderer();
     assert(full && cell && r);
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -2073,21 +2087,25 @@ static void cursor_cell_matches_frame_test(enum font_aa_mode aa)
                                    &bw, &bh), "%s: no cursor", c->name);
         wsap_vtcore_free(t);
     }
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
     free(cell);
     free(full);
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
 }
 
 int main(int argc, char **argv)
 {
     uninitialized_srgb_luts_test();
-    render_init();
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    assert(wui_tk_cell_font_init());
     if (argc > 1 && !strcmp(argv[1], "--bench")) benchmark();
     else {
         /* The pixel checks expect grayscale glyphs. Set them here, so the
          * host fontconfig settings do not change the results. */
-        font_set_aa_mode(FONT_AA_GRAYSCALE);
+        wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
         image_op_paints_and_clips_test();
         blend_rect_alpha_test();
         scene_text_row_test();
@@ -2104,8 +2122,8 @@ int main(int argc, char **argv)
         theme_recolors_existing_text_test();
         styled_cells_test();
         blink_repaint_test();
-        explicit_theme_colors_test(FONT_AA_GRAYSCALE);
-        explicit_theme_colors_test(FONT_AA_RGB);
+        explicit_theme_colors_test(WUI_TK_FONT_AA_GRAYSCALE);
+        explicit_theme_colors_test(WUI_TK_FONT_AA_RGB);
         frame_colors_test(2);
         frame_colors_test(6);
         scroll_pixels_test();
@@ -2118,11 +2136,13 @@ int main(int argc, char **argv)
         popup_cleared_target_test();
         overlay_grid_repaint_test();
         double_size_rows_test();
-        cursor_cell_matches_frame_test(FONT_AA_GRAYSCALE);
-        cursor_cell_matches_frame_test(FONT_AA_RGB);
+        cursor_cell_matches_frame_test(WUI_TK_FONT_AA_GRAYSCALE);
+        cursor_cell_matches_frame_test(WUI_TK_FONT_AA_RGB);
         scaled_font_pass();
         puts("PASS: renderer pixel regressions");
     }
     test_frame_helpers_fini();
-    render_shutdown();
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
 }

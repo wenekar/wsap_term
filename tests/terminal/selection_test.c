@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <wui_tk/geom.h>
 #include "terminal/selection.h"
 #include "term_api.h"
 
@@ -28,25 +29,25 @@ static void selection_test(struct wsap_vtcore *t)
     feed(t, "hello world\r\nnext row");
     struct text_selection s = {0};
     tt_select(t, 0, 0, 4, 0);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1010);
     selected_text(t, NULL);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1100);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1110);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1100);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1110);
     selected_text(t, "world");
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1200);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1210);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1200);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1210);
     selected_text(t, "hello world");
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 4, .y = 0 }, false, PTR_PRESS, 2000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 0 }, false, PTR_MOTION, 2010);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 0 }, false, PTR_RELEASE, 2020);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 4, .y = 0 }, false, WUI_TK_PTR_PRESS, 2000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 0 }, false, WUI_TK_PTR_MOTION, 2010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 0 }, false, WUI_TK_PTR_RELEASE, 2020);
     selected_text(t, "hell");
 
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 1, .y = 0 }, false, PTR_PRESS, 3000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 1, .y = 0 }, true, PTR_RELEASE, 3010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 1, .y = 0 }, false, WUI_TK_PTR_PRESS, 3000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 1, .y = 0 }, true, WUI_TK_PTR_RELEASE, 3010);
     selected_text(t, "e");
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 1, .y = 0 }, true, PTR_PRESS, 4000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 1, .y = 0 }, false, PTR_RELEASE, 4010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 1, .y = 0 }, true, WUI_TK_PTR_PRESS, 4000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 1, .y = 0 }, false, WUI_TK_PTR_RELEASE, 4010);
     selected_text(t, "e");
 
 }
@@ -56,8 +57,8 @@ static void selection_scroll_test(void)
     struct wsap_vtcore *t = tt_new(4, 3);
     feed(t, "aaaa\r\nbbbb\r\ncccc\r\ndddd\r\neeee\r\nffff");
     struct text_selection s = {0};
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 1 }, false, PTR_PRESS, 1000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 1 }, true, PTR_RELEASE, 1010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 1 }, false, WUI_TK_PTR_PRESS, 1000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 1 }, true, WUI_TK_PTR_RELEASE, 1010);
     selected_text(t, "e");
     wsap_vtcore_scroll(t, 2);
     selected_text(t, "e");
@@ -65,11 +66,11 @@ static void selection_scroll_test(void)
     wsap_vtcore_scroll_to(t, 0);
     assert(tt_selected(t, 0, 1) && !tt_selected(t, 1, 1));
 
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 1 }, true, PTR_PRESS, 2000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 1 }, true, WUI_TK_PTR_PRESS, 2000);
     wsap_vtcore_scroll(t, 2);
     selection_extend_to_pointer(&s, t);
     selected_text(t, "ccc\ndddd\ne");
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 0, .y = 1 }, true, PTR_RELEASE, 2010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 0, .y = 1 }, true, WUI_TK_PTR_RELEASE, 2010);
     wsap_vtcore_scroll_to(t, 0);
     selected_text(t, "ccc\ndddd\ne");
     assert(tt_selected(t, 0, 1) && !tt_selected(t, 1, 1));
@@ -190,9 +191,9 @@ static void selection_massive_line_test(void)
 
     wsap_vtcore_scroll_to(t, hist / 2);
     struct text_selection s = {0};
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 10, .y = 5 }, false, PTR_PRESS, 1000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 20, .y = 5 }, false, PTR_MOTION, 1010);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 20, .y = 5 }, false, PTR_RELEASE, 1020);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 10, .y = 5 }, false, WUI_TK_PTR_PRESS, 1000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 20, .y = 5 }, false, WUI_TK_PTR_MOTION, 1010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 20, .y = 5 }, false, WUI_TK_PTR_RELEASE, 1020);
     assert(wsap_vtcore_has_selection(t));
 
     char *text = wsap_vtcore_selection_text(t);
@@ -200,8 +201,8 @@ static void selection_massive_line_test(void)
     assert(strlen(text) > 0);
     wsap_vtcore_text_free(text);
 
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 10, .y = 5 }, false, PTR_PRESS, 1100);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 10, .y = 5 }, false, PTR_RELEASE, 1110);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 10, .y = 5 }, false, WUI_TK_PTR_PRESS, 1100);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 10, .y = 5 }, false, WUI_TK_PTR_RELEASE, 1110);
     assert(wsap_vtcore_has_selection(t));
     text = wsap_vtcore_selection_text(t);
     assert(text);
@@ -225,17 +226,17 @@ static void double_click_interval_test(struct wsap_vtcore *t)
 {
     feed(t, "hello world\r\nnext row");
     struct text_selection s = { .double_click_ms = 1000 };
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1000);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1010);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1500);
-    selection_handle_pointer(&s, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1510);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1000);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1010);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1500);
+    selection_handle_pointer(&s, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1510);
     selected_text(t, "world");
 
     struct text_selection slow = { .double_click_ms = 400 };
-    selection_handle_pointer(&slow, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1000);
-    selection_handle_pointer(&slow, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1010);
-    selection_handle_pointer(&slow, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_PRESS, 1500);
-    selection_handle_pointer(&slow, t, (struct vector2i){ .x = 7, .y = 0 }, false, PTR_RELEASE, 1510);
+    selection_handle_pointer(&slow, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1000);
+    selection_handle_pointer(&slow, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1010);
+    selection_handle_pointer(&slow, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_PRESS, 1500);
+    selection_handle_pointer(&slow, t, (wui_tk_vec2i){ .x = 7, .y = 0 }, false, WUI_TK_PTR_RELEASE, 1510);
     selected_text(t, NULL);
 }
 

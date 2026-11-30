@@ -5,7 +5,7 @@
 
 #include "pty/cmdline.h"
 #include "pty/internal.h"
-#include "platform/platform.h"
+#include <wui_tk/platform.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,7 +33,7 @@ static unsigned short winsize_component(int n, int cell)
     return pixels > 0 && pixels <= USHRT_MAX ? (unsigned short)pixels : 0;
 }
 
-static struct winsize winsize_of(struct vector2i grid, struct vector2i cell)
+static struct winsize winsize_of(wui_tk_vec2i grid, wui_tk_vec2i cell)
 {
     return (struct winsize){
         .ws_row = (unsigned short)grid.y,
@@ -164,7 +164,7 @@ void pty_destroy(struct pty *p)
     *p = (struct pty){0};
 }
 
-void pty_resize(struct pty *p, struct vector2i grid, struct vector2i cell_pixels)
+void pty_resize(struct pty *p, wui_tk_vec2i grid, wui_tk_vec2i cell_pixels)
 {
     int fd = pty_master_fd(p);
     if (fd < 0)

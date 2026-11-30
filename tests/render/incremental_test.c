@@ -61,25 +61,25 @@ enum ov_kind { OV_RECT, OV_ROUNDED, OV_BLEND, OV_TEXT, OV_CLIPPED_TEXT, OV_KINDS
 struct overlay {
     bool on;
     enum ov_kind kind;
-    struct rect2i rect;
+    wui_tk_rect2i rect;
     uint32_t color;
     const char *text;
-    struct rect2i ink;
+    wui_tk_rect2i ink;
 };
 
 struct world {
     struct tterm term[2];
     int active;
     bool cursor;
-    struct font_instance *fonts[2];
+    wui_tk_font_instance *fonts[2];
     int font;
-    struct font_instance *ui_font;
+    wui_tk_font_instance *ui_font;
     struct tcanvas canvas;
-    struct rect2i grid;
+    wui_tk_rect2i grid;
     struct overlay ov[OV_COUNT];
     bool ov_changed[OV_COUNT];
-    struct ui_scene scene;
-    struct ui_damage ui_damage;
+    wui_tk_scene scene;
+    wui_tk_damage ui_damage;
     bool repaint;
     int max_cols, max_rows;
     int steps;
@@ -87,58 +87,71 @@ struct world {
 
 static void scene_build(struct world *w)
 {
-    ui_scene_destroy(&w->scene);
-    ui_scene_init(&w->scene);
-    const struct font_metrics *m = font_instance_metrics(w->ui_font);
+    TCHECK(wui_tk_scene_reset(&w->scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(w->ui_font);
     for (int i = 0; i < OV_COUNT; i++) {
         struct overlay *o = &w->ov[i];
         if (!o->on)
             continue;
-        struct ui_scene *s = &w->scene;
-        int before = s->n_ops;
+        wui_tk_scene *s = &w->scene;
+        uint32_t before = s->op_count;
         switch (o->kind) {
         case OV_RECT:
-            TCHECK(ui_scene_rect(s, o->rect, o->color), "rect");
+            TCHECK(wui_tk_scene_add_rect_px(s, o->rect,
+                                            wui_tk_color_from_argb32(o->color)) == WUI_TK_OK,
+                   "rect");
             break;
         case OV_ROUNDED:
-            TCHECK(ui_scene_rounded_rect(s, o->rect, 4, o->color), "rounded rect");
+            TCHECK(wui_tk_scene_add_rounded_rect_px(s, o->rect, 4,
+                                                    wui_tk_color_from_argb32(o->color)) == WUI_TK_OK,
+                   "rounded rect");
             break;
         case OV_BLEND:
-            TCHECK(ui_scene_blend_rect(s, o->rect, o->color, 90), "blend rect");
+            TCHECK(wui_tk_scene_add_blend_rect_px(s, o->rect,
+                                                  wui_tk_color_from_argb32(o->color),
+                                                  90) == WUI_TK_OK,
+                   "blend rect");
             break;
         case OV_TEXT:
         case OV_CLIPPED_TEXT: {
-            struct ui_text_style st = { .advance = m->cell_w, .cell_h = m->cell_h };
+            wui_tk_grid_text_style st = { .advance = m->cell_w, .cell_h = m->cell_h };
             if (o->kind == OV_CLIPPED_TEXT)
-                TCHECK(ui_scene_push_clip(s, trect(o->rect.x, o->rect.y, o->rect.width / 2,
-                                                   o->rect.height)), "clip");
-            TCHECK(ui_scene_text_run(s, o->rect, st, o->color, o->text, strlen(o->text)),
+                TCHECK(wui_tk_scene_push_clip_px(s,
+                           trect(o->rect.x, o->rect.y, o->rect.width / 2, o->rect.height)) ==
+                           WUI_TK_OK,
+                       "clip");
+            TCHECK(wui_tk_scene_add_grid_text_px(s, o->rect, st,
+                                                 wui_tk_color_from_argb32(o->color),
+                                                 wui_tk_str_from(o->text, strlen(o->text))) ==
+                       WUI_TK_OK,
                    "text");
             if (o->kind == OV_CLIPPED_TEXT)
-                TCHECK(ui_scene_pop_clip(s), "pop");
+                TCHECK(wui_tk_scene_pop_clip_px(s) == WUI_TK_OK, "pop");
             break;
         }
         default:
             break;
         }
         /* The ink of the overlay: the union of its ops, clipped. */
-        o->ink = (struct rect2i){0};
-        for (int k = before; k < s->n_ops; k++) {
-            const struct ui_scene_op *op = &s->ops[k];
-            if (op->kind == UI_SCENE_OP_PUSH_CLIP || op->kind == UI_SCENE_OP_POP_CLIP)
+        o->ink = (wui_tk_rect2i){0};
+        for (uint32_t k = before; k < s->op_count; k++) {
+            const wui_tk_scene_op *op = &s->ops[k];
+            if (op->kind == WUI_TK_OP_PUSH_CLIP || op->kind == WUI_TK_OP_POP_CLIP)
                 continue;
-            struct rect2i ink = op->kind == UI_SCENE_OP_TEXT ? ui_scene_text_ink(s, op) : op->rect;
-            o->ink = rect2i_union(o->ink, ink);
+            wui_tk_rect2i ink = op->kind == WUI_TK_OP_GRID_TEXT
+                ? wui_tk_scene_grid_text_ink(s, op)
+                : op->bounds_px;
+            o->ink = wui_tk_rect2i_union(o->ink, ink);
         }
     }
-    TCHECK(ui_scene_is_valid(&w->scene), "scene");
+    TCHECK(wui_tk_scene_is_valid(&w->scene), "scene");
 }
 
 /* Records that overlay i changes: its old ink and, after the change, its new ink. */
 static void ov_damage(struct world *w, int i)
 {
-    if (w->ov[i].on && !rect2i_is_empty(w->ov[i].ink))
-        ui_damage_add(&w->ui_damage, w->ov[i].ink);
+    if (w->ov[i].on && !wui_tk_rect2i_is_empty(w->ov[i].ink))
+        wui_tk_damage_add(&w->ui_damage, w->ov[i].ink);
     w->ov_changed[i] = true;
 }
 
@@ -147,7 +160,7 @@ static void ov_random(struct world *w, struct overlay *o)
     static const char *const texts[] = {
         "Find: needle", "tab 1", "⚠ warning", "cpu 42%", "->=>!=", "日本語メニュー",
     };
-    struct vector2i c = w->canvas.size;
+    wui_tk_vec2i c = w->canvas.size;
     o->on = true;
     o->kind = (enum ov_kind)rnd_n(OV_KINDS);
     /* Narrow rects put window edges next to spilling cells. */
@@ -163,7 +176,7 @@ static void ov_scrollbar(struct world *w)
 {
     struct wsap_vtcore *t = w->term[w->active].t;
     int total = tt_history(t), offset = tt_view_offset(t);
-    struct rect2i g = w->grid;
+    wui_tk_rect2i g = w->grid;
     int track = g.height > 8 ? g.height - 8 : 1;
     int thumb = track / 3 + 4;
     int y = total > 0 ? (track - thumb) * (total - offset) / total : track - thumb;
@@ -398,7 +411,7 @@ static void op_overlay(struct world *w)
 
 static void op_grid_rect(struct world *w)
 {
-    struct vector2i c = w->canvas.size;
+    wui_tk_vec2i c = w->canvas.size;
     int x = rnd_p(50) ? 0 : 1 + rnd_n(9), y = rnd_p(50) ? 0 : 1 + rnd_n(7);
     w->grid = trect(x, y, c.x - x - rnd_n(5), c.y - y - rnd_n(5));
 }
@@ -406,12 +419,12 @@ static void op_grid_rect(struct world *w)
 /* The UI ink of every overlay changes with the canvas, so all of it is damage. */
 static void all_ui_damage(struct world *w)
 {
-    w->ui_damage.all = true;
+    wui_tk_damage_add_all(&w->ui_damage);
 }
 
 static void op_canvas(struct world *w)
 {
-    const struct font_metrics *m = font_instance_metrics(w->fonts[0]);
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(w->fonts[0]);
     int cw = w->max_cols * m->cell_w + 11 + rnd_n(9);
     int ch = w->max_rows * m->cell_h + 7 + rnd_n(5);
     tcanvas_resize(&w->canvas, cw, ch);
@@ -463,23 +476,23 @@ struct config {
     uint64_t seed;
     int cols, rows;
     int steps;
-    struct render_options opt;
-    enum font_aa_mode aa;
+    wui_tk_renderer_desc opt;
+    wui_tk_font_aa_mode aa;
 };
 
-static void run(const struct config *cfg, struct font_instance *big)
+static void run(const struct config *cfg, wui_tk_font_instance *big)
 {
     rng_state = cfg->seed * UINT64_C(0x9E3779B97F4A7C15) | 1;
-    font_set_aa_mode(cfg->aa);
-    struct renderer *r = renderer_create(&cfg->opt);
-    struct renderer *oracle = renderer_create(&(struct render_options){
-        .threads = RENDER_NONE, .cache_bytes = RENDER_NONE });
+    wui_tk_font_global_set_aa_mode(cfg->aa);
+    wui_tk_renderer *r = wui_tk_renderer_create(&cfg->opt);
+    wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(r && oracle, "renderers");
 
     struct world w = {
         .cursor = true,
-        .fonts = { font_instance_default(), big },
-        .ui_font = font_instance_default(),
+        .fonts = { wui_tk_font_instance_default(), big },
+        .ui_font = wui_tk_font_instance_default(),
         .max_cols = cfg->cols,
         .max_rows = cfg->rows,
     };
@@ -487,7 +500,7 @@ static void run(const struct config *cfg, struct font_instance *big)
         tterm_open(&w.term[i], cfg->cols, cfg->rows);
         tterm_feed(&w.term[i], i ? "\033[38;5;214mtab two\033[0m\r\n" : "tab one\r\n");
     }
-    ui_scene_init(&w.scene);
+    TCHECK(wui_tk_scene_reset(&w.scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
     op_canvas(&w);
 
     size_t cap = tcanvas_px(&w.canvas);
@@ -497,7 +510,7 @@ static void run(const struct config *cfg, struct font_instance *big)
 
     long damaged = 0, total = 0;
     for (int step = 0; step < cfg->steps; step++) {
-        w.ui_damage = (struct ui_damage){0};
+        w.ui_damage = (wui_tk_damage){0};
         memset(w.ov_changed, 0, sizeof(w.ov_changed));
         w.repaint = false;
         size_t n = tcanvas_px(&w.canvas);
@@ -515,7 +528,7 @@ static void run(const struct config *cfg, struct font_instance *big)
         scene_build(&w);
         for (int i = 0; i < OV_COUNT; i++)
             if (w.ov[i].on && w.ov_changed[i])
-                ui_damage_add(&w.ui_damage, w.ov[i].ink);
+                wui_tk_damage_add(&w.ui_damage, w.ov[i].ink);
 
         const struct terminal_frame *tf = tterm_frame(&w.term[w.active], w.cursor);
         struct render_frame frame = {
@@ -526,56 +539,61 @@ static void run(const struct config *cfg, struct font_instance *big)
             .ui_damage = &w.ui_damage,
             .repaint = w.repaint,
         };
-        struct render_result res = tdraw(r, &w.canvas, &frame);
+        wui_tk_grid_result res = tdraw(r, &w.canvas, &frame);
         tdraw_fresh(oracle, want, w.canvas.size, &frame);
 
         char what[96];
         snprintf(what, sizeof(what), "seed %llu step %d", (unsigned long long)cfg->seed, step);
         tcheck_same(what, w.canvas.px, want, w.canvas.size);
         if (resized)
-            TCHECK(res.damage.all, "%s: a fresh canvas reports all damage", what);
+            TCHECK(wui_tk_damage_is_all(&res.damage), "%s: a fresh canvas reports all damage", what);
         else
             tcheck_damage(what, before, w.canvas.px, w.canvas.size, &res.damage);
         if (!changed)
-            TCHECK(!res.damage.any, "%s: an idle step damages (%d rects)", what, res.damage.n);
+            TCHECK(wui_tk_damage_is_empty(&res.damage), "%s: an idle step damages (%d rects)",
+                   what, res.damage.count);
         total++;
-        damaged += res.damage.all;
+        damaged += wui_tk_damage_is_all(&res.damage);
     }
     printf("seed %llu: %d steps, %ld full frames, isa %d, threads %d, cache %td\n",
-           (unsigned long long)cfg->seed, cfg->steps, damaged, renderer_isa(r), cfg->opt.threads,
-           cfg->opt.cache_bytes);
+           (unsigned long long)cfg->seed, cfg->steps, damaged, wui_tk_renderer_isa(r),
+           cfg->opt.cpu_threads, cfg->opt.cache_bytes);
     /* The walk must stay mostly incremental, or it tests nothing. */
     TCHECK(damaged * 3 < total, "seed %llu: %ld of %ld frames were full",
            (unsigned long long)cfg->seed, damaged, total);
 
     free(want);
     free(before);
-    ui_scene_destroy(&w.scene);
+    wui_tk_scene_destroy(&w.scene);
     tcanvas_free(&w.canvas);
     for (int i = 0; i < 2; i++)
         tterm_close(&w.term[i]);
-    renderer_destroy(oracle);
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(oracle);
+    wui_tk_renderer_destroy(r);
 }
 
 int main(void)
 {
-    TCHECK(render_init(), "render_init");
-    const struct font_desc desc = {
-        .size = { .pt = font_instance_size_pt(font_instance_default()), .scale_120 = 180 },
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
+    const wui_tk_font_instance_desc desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
     };
-    struct font_instance *big = font_instance_acquire(&desc);
+    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
     TCHECK(big, "1.5x font");
 
     const char *env = getenv("INCREMENTAL_STEPS");
     int steps = env ? atoi(env) : 0;
     const struct config cfgs[] = {
-        { 1, 64, 14, 700, { 0 }, FONT_AA_GRAYSCALE },
-        { 2, 64, 14, 700, { .threads = 3, .cache_bytes = 64 << 10 }, FONT_AA_GRAYSCALE },
-        { 3, 48, 12, 600, { .threads = RENDER_NONE }, FONT_AA_RGB },
-        { 4, 160, 50, 600, { .threads = 3 }, FONT_AA_GRAYSCALE },
-        { 5, 150, 44, 500, { .threads = 2, .cache_bytes = 64 << 10 }, FONT_AA_RGB },
-        { 6, 70, 16, 600, { .threads = RENDER_NONE, .cache_bytes = 96 << 10 }, FONT_AA_GRAYSCALE },
+        { 1, 64, 14, 700, { 0 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 2, 64, 14, 700, { .cpu_threads = 3, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 3, 48, 12, 600, { .cpu_threads = WUI_TK_RENDER_NONE }, WUI_TK_FONT_AA_RGB },
+        { 4, 160, 50, 600, { .cpu_threads = 3 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 5, 150, 44, 500, { .cpu_threads = 2, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_RGB },
+        { 6, 70, 16, 600, { .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = 96 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
     };
     static const char *const scroll_modes[] = { "auto", "move", "paint" };
     for (unsigned m = 0; m < sizeof(scroll_modes) / sizeof(scroll_modes[0]); m++) {
@@ -590,9 +608,11 @@ int main(void)
         }
     }
     unsetenv("WSAP_RENDER_SCROLL");
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    font_instance_unref(big);
-    render_shutdown();
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_font_instance_unref(big);
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     puts("PASS: incremental frames equal fresh frames");
     return 0;
 }

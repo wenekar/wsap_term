@@ -9,9 +9,9 @@
 #include <unistd.h>
 
 #include "app/config/config.h"
-#include "font/font.h"
+#include <wui_tk/font.h>
 #include <wsap_vtcore/wsap_vtcore.h>
-#include "util/options.h"
+#include <wui_tk/platform.h>
 
 static char tmpdir[4096];
 
@@ -45,7 +45,7 @@ static void clear_env(void)
 static int load(struct app_config *c, int argc, char **argv)
 {
     char *path = NULL;
-    int result = opts_load(&app_config_spec,c, argc, argv, &path);
+    int result = wui_tk_options_load(&app_config_spec,c, argc, argv, &path);
     free(path);
     return result;
 }
@@ -60,8 +60,8 @@ static void write_default(FILE *out)
 {
     struct app_config def;
     defaults(&def);
-    opts_write_default(&app_config_spec, &def, out);
-    opts_destroy(&app_config_spec,&def);
+    wui_tk_options_write_default(&app_config_spec, &def, out);
+    wui_tk_options_destroy(&app_config_spec,&def);
 }
 
 static int parse_args(struct app_config *c, const char *path, int extra,
@@ -110,7 +110,7 @@ static void test_xdg_path_and_creation(void)
     assert(c.terminal.cursor_style == WSAP_VTCORE_CURSOR_BLOCK);
 
     write_file(conf, "width = 640\n");
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(load(&c, 1, argv) == 0);
     assert(c.window.size.x == 640);
     f = fopen(conf, "r");
@@ -120,7 +120,7 @@ static void test_xdg_path_and_creation(void)
     assert(line);
     assert(!strcmp(buf, "width = 640\n"));
     unsetenv("XDG_CONFIG_HOME");
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_home_fallback(void)
@@ -143,14 +143,14 @@ static void test_home_fallback(void)
     char home2[4096], conf2[8192];
     path_join(home2, tmpdir, "home2");
     setenv("HOME", home2, 1);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(load(&c, 1, argv) == 0);
     snprintf(conf2, sizeof(conf2), "%s/.config/wsap_term/term.conf", home2);
     assert(stat(conf2, &st) == 0);
     assert(stat("relative/xdg/wsap_term/term.conf", &st) != 0);
     unsetenv("XDG_CONFIG_HOME");
     unsetenv("HOME");
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_key_parsing(void)
@@ -193,11 +193,11 @@ static void test_key_parsing(void)
     assert(c.window.font_family && !strcmp(c.window.font_family, "Test Sans"));
     assert(c.window.font_size == 14);
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    assert(c.hinting == FONT_HINT_NONE);
-    assert(c.antialias == FONT_AA_GRAYSCALE);
+    assert(c.hinting == WUI_TK_FONT_HINT_NONE);
+    assert(c.antialias == WUI_TK_FONT_AA_GRAYSCALE);
 #else
-    assert(c.hinting == FONT_HINT_FULL);
-    assert(c.antialias == FONT_AA_RGB);
+    assert(c.hinting == WUI_TK_FONT_HINT_FULL);
+    assert(c.antialias == WUI_TK_FONT_AA_RGB);
 #endif
     assert(c.terminal.cursor_style == WSAP_VTCORE_CURSOR_UNDERLINE);
     assert(!c.terminal.cursor_blink);
@@ -209,7 +209,7 @@ static void test_key_parsing(void)
     assert(c.window.fullscreen);
     assert(c.renderer == APP_RENDERER_CPU);
     assert(c.lightweight);
-    opts_destroy(&app_config_spec, &c);
+    wui_tk_options_destroy(&app_config_spec, &c);
 
     char *renderer_args[] = { (char *)"--renderer", (char *)"shm", (char *)"--lightweight" };
     assert(parse_args(&c, conf, 3, renderer_args) == 0);
@@ -229,14 +229,14 @@ static void test_key_parsing(void)
         "vsync =\n"
         "width =\n"
         "font =\n");
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(parse(&c, conf) == 0);
     struct wsap_vtcore_theme def;
     wsap_vtcore_theme_default(&def);
     assert(c.palette.fg == def.fg);
     assert(c.palette.ansi[3] == def.ansi[3]);
     assert(c.terminal.cursor_blink && !c.window.tearing && !c.window.size.x && !c.window.font_family);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_precedence(void)
@@ -258,17 +258,17 @@ static void test_precedence(void)
     assert(c.terminal.cursor_style == WSAP_VTCORE_CURSOR_BAR);
     assert(c.window.font_size == 13);
     assert(c.window.size.x == 300);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     assert(parse(&c, conf) == 0);
     assert(c.terminal.cursor_style == WSAP_VTCORE_CURSOR_UNDERLINE && c.window.font_size == 12);
     clear_env();
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     char *reset[] = { (char *)"--font-size=", (char *)"--width", (char *)"" };
     assert(parse_args(&c, conf, 3, reset) == 0);
-    assert(c.window.font_size == FONT_DEFAULT_SIZE_PT && !c.window.size.x);
-    opts_destroy(&app_config_spec,&c);
+    assert(c.window.font_size == WUI_TK_FONT_DEFAULT_SIZE_PT && !c.window.size.x);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_config_selection(void)
@@ -285,7 +285,7 @@ static void test_config_selection(void)
     assert(load(&c, 1, argv) == 0);
     assert(c.window.size.x == 111);
 
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(parse(&c, conf2) == 0);
     assert(c.window.size.x == 222);
 
@@ -295,21 +295,21 @@ static void test_config_selection(void)
     setenv("XDG_CONFIG_HOME", xdg, 1);
     snprintf(created, sizeof(created), "%s/wsap_term/term.conf", xdg);
     char *none_argv[] = { (char *)"wsap_term", (char *)"--config=NONE", NULL };
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(load(&c, 2, none_argv) == 0);
     struct stat st;
     assert(stat(created, &st) != 0);
     const char *width = "width";
-    assert(opts_set(&app_config_spec,&c, width, "333"));
-    assert(!opts_save(&app_config_spec, &c, NULL, &width, 1));
+    assert(wui_tk_options_set(&app_config_spec,&c, width, "333"));
+    assert(!wui_tk_options_save(&app_config_spec, &c, NULL, &width, 1));
     assert(stat(created, &st) != 0);
 
     setenv("WSAP_CONFIG", "NONE", 1);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     assert(load(&c, 1, argv) == 0);
     assert(stat(created, &st) != 0);
     clear_env();
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_errors(void)
@@ -327,7 +327,7 @@ static void test_errors(void)
     assert(parse(&c, conf) == 0);
     assert(c.window.size.y == 480);
     assert(!c.window.size.x && c.terminal.cursor_style == WSAP_VTCORE_CURSOR_BLOCK);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     char overlong[2100] = "height = 480\nfont = ";
     size_t head = strlen(overlong);
@@ -337,7 +337,7 @@ static void test_errors(void)
     assert(parse(&c, conf) == 0);
     assert(c.window.size.y == 480);
     assert(!c.window.font_family || !strchr(c.window.font_family, 'x'));
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     char full[1100] = "font = ";
     head = strlen(full);
@@ -347,17 +347,17 @@ static void test_errors(void)
     assert(parse(&c, conf) == 0);
     assert(c.window.font_family && strlen(c.window.font_family) == 1023 - head);
     assert(c.window.size.y == 300);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     char *unknown[] = { (char *)"--bogus", (char *)"1" };
     assert(parse_args(&c, conf, 2, unknown) == 2);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     char *bad[] = { (char *)"--width=wide" };
     assert(parse_args(&c, conf, 1, bad) == 2);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
     char *dangling[] = { (char *)"--theme" };
     assert(parse_args(&c, conf, 1, dangling) == 2);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_generated_file_matches_defaults(void)
@@ -397,8 +397,8 @@ static void test_generated_file_matches_defaults(void)
     assert(def.terminal.cursor_blink == got.terminal.cursor_blink);
     assert(def.window.tearing == got.window.tearing);
     assert(def.window.fullscreen == got.window.fullscreen);
-    opts_destroy(&app_config_spec,&def);
-    opts_destroy(&app_config_spec,&got);
+    wui_tk_options_destroy(&app_config_spec,&def);
+    wui_tk_options_destroy(&app_config_spec,&got);
 }
 
 static void test_vsync_and_fullscreen_are_separate(void)
@@ -408,13 +408,13 @@ static void test_vsync_and_fullscreen_are_separate(void)
     struct app_config c;
     assert(parse(&c, conf) == 0);
     assert(c.window.tearing && !c.window.fullscreen);
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 
     setenv("WSAP_FULLSCREEN", "true", 1);
     assert(parse(&c, conf) == 0);
     assert(c.window.tearing && c.window.fullscreen);
     clear_env();
-    opts_destroy(&app_config_spec,&c);
+    wui_tk_options_destroy(&app_config_spec,&c);
 }
 
 static void test_edit_save_and_copy(void)
@@ -426,13 +426,13 @@ static void test_edit_save_and_copy(void)
     write_file(conf, original);
     struct app_config config;
     assert(parse(&config, conf) == 0);
-    assert(opts_set(&app_config_spec,&config, "font-size", "15"));
-    assert(opts_set(&app_config_spec,&config, "font", "monospace"));
+    assert(wui_tk_options_set(&app_config_spec,&config, "font-size", "15"));
+    assert(wui_tk_options_set(&app_config_spec,&config, "font", "monospace"));
     struct app_config copy = {0};
-    assert(opts_copy(&app_config_spec,&copy, &config));
-    opts_destroy(&app_config_spec,&config);
+    assert(wui_tk_options_copy(&app_config_spec,&copy, &config));
+    wui_tk_options_destroy(&app_config_spec,&config);
     const char *keys[] = { "font-size", "font" };
-    assert(opts_save(&app_config_spec, &copy, conf, keys, 2));
+    assert(wui_tk_options_save(&app_config_spec, &copy, conf, keys, 2));
     FILE *file = fopen(conf, "r");
     assert(file);
     char text[512] = {0};
@@ -443,30 +443,30 @@ static void test_edit_save_and_copy(void)
     struct app_config loaded;
     assert(parse(&loaded, conf) == 0);
     assert(loaded.window.font_size == 15 && !strcmp(loaded.window.font_family, "monospace"));
-    opts_destroy(&app_config_spec,&loaded);
+    wui_tk_options_destroy(&app_config_spec,&loaded);
 
-    assert(opts_set(&app_config_spec,&copy, "font", ""));
-    assert(opts_save(&app_config_spec, &copy, conf, &keys[1], 1));
+    assert(wui_tk_options_set(&app_config_spec,&copy, "font", ""));
+    assert(wui_tk_options_save(&app_config_spec, &copy, conf, &keys[1], 1));
     assert(parse(&loaded, conf) == 0);
     assert(!loaded.window.font_family);
-    opts_destroy(&app_config_spec,&loaded);
-    assert(opts_set(&app_config_spec,&copy, "command", "bad\nfont-size = 99"));
+    wui_tk_options_destroy(&app_config_spec,&loaded);
+    assert(wui_tk_options_set(&app_config_spec,&copy, "command", "bad\nfont-size = 99"));
     const char *command = "command";
-    assert(!opts_save(&app_config_spec, &copy, conf, &command, 1) && errno == EINVAL);
+    assert(!wui_tk_options_save(&app_config_spec, &copy, conf, &command, 1) && errno == EINVAL);
     assert(parse(&loaded, conf) == 0);
     assert(loaded.window.font_size == 15 && !strcmp(loaded.terminal.command, "/bin/sh"));
-    opts_destroy(&app_config_spec,&loaded);
-    opts_destroy(&app_config_spec,&copy);
+    wui_tk_options_destroy(&app_config_spec,&loaded);
+    wui_tk_options_destroy(&app_config_spec,&copy);
 
     write_file(conf, "css-path = breeze-dark\n");
     assert(parse(&config, conf) == 0);
-    assert(opts_set(&app_config_spec,&config, "theme", "breeze-light"));
+    assert(wui_tk_options_set(&app_config_spec,&config, "theme", "breeze-light"));
     const char *theme = "theme";
-    assert(opts_save(&app_config_spec, &config, conf, &theme, 1));
+    assert(wui_tk_options_save(&app_config_spec, &config, conf, &theme, 1));
     assert(parse(&loaded, conf) == 0);
     assert(!strcmp(loaded.theme, "breeze-light"));
-    opts_destroy(&app_config_spec,&loaded);
-    opts_destroy(&app_config_spec,&config);
+    wui_tk_options_destroy(&app_config_spec,&loaded);
+    wui_tk_options_destroy(&app_config_spec,&config);
 }
 
 static void test_option_values(void)
@@ -474,33 +474,33 @@ static void test_option_values(void)
     struct app_config config;
     defaults(&config);
     char value[256];
-    assert(opts_format(&app_config_spec, &config, "font", value, sizeof(value)) && !value[0]);
-    assert(opts_format(&app_config_spec, &config, "theme", value, sizeof(value)) && !value[0]);
-    assert(opts_format(&app_config_spec, &config, "font-size", value, sizeof(value)));
+    assert(wui_tk_options_format(&app_config_spec, &config, "font", value, sizeof(value)) && !value[0]);
+    assert(wui_tk_options_format(&app_config_spec, &config, "theme", value, sizeof(value)) && !value[0]);
+    assert(wui_tk_options_format(&app_config_spec, &config, "font-size", value, sizeof(value)));
     assert(!strcmp(value, "10"));
-    assert(!opts_format(&app_config_spec, &config, "font-size", value, 1));
-    assert(!opts_format(&app_config_spec, &config, "missing", value, sizeof(value)));
-    for (size_t i = 0; i < opts_option_count(&app_config_spec); i++) {
-        struct opts_option option;
-        assert(opts_option_at(&app_config_spec, i, &option));
-        assert(opts_format(&app_config_spec, &config, option.key, value, sizeof(value)));
-        if (option.kind != OPT_KIND_CHOICE) continue;
-        for (size_t j = 0; opts_choice_at(&app_config_spec, option.key, j); j++)
-            assert(opts_set(&app_config_spec,&config, option.key,
-                                  opts_choice_at(&app_config_spec, option.key, j)));
+    assert(!wui_tk_options_format(&app_config_spec, &config, "font-size", value, 1));
+    assert(!wui_tk_options_format(&app_config_spec, &config, "missing", value, sizeof(value)));
+    for (size_t i = 0; i < wui_tk_options_count(&app_config_spec); i++) {
+        wui_tk_opts_option option;
+        assert(wui_tk_options_at(&app_config_spec, i, &option));
+        assert(wui_tk_options_format(&app_config_spec, &config, option.key, value, sizeof(value)));
+        if (option.kind != WUI_TK_OPT_KIND_CHOICE) continue;
+        for (size_t j = 0; wui_tk_options_choice_at(&app_config_spec, option.key, j); j++)
+            assert(wui_tk_options_set(&app_config_spec,&config, option.key,
+                                  wui_tk_options_choice_at(&app_config_spec, option.key, j)));
     }
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    assert(!strcmp(opts_choice_at(&app_config_spec, "hinting", 0), "auto"));
-    assert(!strcmp(opts_choice_at(&app_config_spec, "hinting", 1), "none"));
-    assert(!opts_choice_at(&app_config_spec, "hinting", 2));
-    assert(!strcmp(opts_choice_at(&app_config_spec, "antialias", 0), "auto"));
-    assert(!strcmp(opts_choice_at(&app_config_spec, "antialias", 1), "grayscale"));
-    assert(!strcmp(opts_choice_at(&app_config_spec, "antialias", 2), "mono"));
-    assert(!opts_choice_at(&app_config_spec, "antialias", 3));
-    assert(!opts_set(&app_config_spec,&config, "hinting", "full"));
-    assert(!opts_set(&app_config_spec,&config, "antialias", "rgb"));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 0), "auto"));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 1), "none"));
+    assert(!wui_tk_options_choice_at(&app_config_spec, "hinting", 2));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 0), "auto"));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 1), "grayscale"));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 2), "mono"));
+    assert(!wui_tk_options_choice_at(&app_config_spec, "antialias", 3));
+    assert(!wui_tk_options_set(&app_config_spec,&config, "hinting", "full"));
+    assert(!wui_tk_options_set(&app_config_spec,&config, "antialias", "rgb"));
 #endif
-    opts_destroy(&app_config_spec,&config);
+    wui_tk_options_destroy(&app_config_spec,&config);
 }
 
 static void test_hinting_names(void)
@@ -573,25 +573,25 @@ static void test_hinting_names(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct app_config s;
         defaults(&s);
-        bool ok = opts_set(&app_config_spec,&s, cases[i].key, cases[i].in);
+        bool ok = wui_tk_options_set(&app_config_spec,&s, cases[i].key, cases[i].in);
         if (!cases[i].out) {
             if (ok)
                 fprintf(stderr, "%s = %s: accepted\n", cases[i].key, cases[i].in);
             assert(!ok);
-            assert(!opts_validate(&app_config_spec, cases[i].key, cases[i].in));
+            assert(!wui_tk_options_validate(&app_config_spec, cases[i].key, cases[i].in));
         } else {
             char name[64];
-            assert(ok && opts_validate(&app_config_spec, cases[i].key, cases[i].in));
-            assert(opts_format(&app_config_spec, &s, cases[i].key, name, sizeof(name)));
+            assert(ok && wui_tk_options_validate(&app_config_spec, cases[i].key, cases[i].in));
+            assert(wui_tk_options_format(&app_config_spec, &s, cases[i].key, name, sizeof(name)));
             if (strcmp(name, cases[i].out))
                 fprintf(stderr, "%s = %s: %s\n", cases[i].key, cases[i].in, name);
             assert(!strcmp(name, cases[i].out));
-            assert(opts_set(&app_config_spec,&s, cases[i].key, name));
+            assert(wui_tk_options_set(&app_config_spec,&s, cases[i].key, name));
             char again[64];
-            assert(opts_format(&app_config_spec, &s, cases[i].key, again, sizeof(again)));
+            assert(wui_tk_options_format(&app_config_spec, &s, cases[i].key, again, sizeof(again)));
             assert(!strcmp(again, name));
         }
-        opts_destroy(&app_config_spec,&s);
+        wui_tk_options_destroy(&app_config_spec,&s);
     }
 
     const struct { const char *key; const char *const *names; } choices[] = {
@@ -608,10 +608,10 @@ static void test_hinting_names(void)
     for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); i++) {
         size_t j = 0;
         for (; choices[i].names[j]; j++) {
-            const char *got = opts_choice_at(&app_config_spec, choices[i].key, j);
+            const char *got = wui_tk_options_choice_at(&app_config_spec, choices[i].key, j);
             assert(got && !strcmp(got, choices[i].names[j]));
         }
-        assert(!opts_choice_at(&app_config_spec, choices[i].key, j));
+        assert(!wui_tk_options_choice_at(&app_config_spec, choices[i].key, j));
     }
 }
 

@@ -74,8 +74,8 @@ void *aligned_alloc(size_t align, size_t n)
 }
 #endif
 
-static struct font_instance *fonts[2];
-static struct renderer *oracle;
+static wui_tk_font_instance *fonts[2];
+static wui_tk_renderer *oracle;
 
 /* ---- Many renderers on one sequence of frames ------------------------ */
 
@@ -83,8 +83,8 @@ static struct renderer *oracle;
 
 struct subject {
     const char *name;
-    struct render_options opt;
-    struct renderer *r;
+    wui_tk_renderer_desc opt;
+    wui_tk_renderer *r;
     struct tcanvas canvas[2];
 };
 
@@ -99,16 +99,16 @@ struct bench {
 static void bench_open(struct bench *b)
 {
     static const struct subject subjects[] = {
-        { .name = "64K/0", .opt = { .threads = RENDER_NONE, .cache_bytes = 64 << 10 } },
-        { .name = "64K/3", .opt = { .threads = 3, .cache_bytes = 64 << 10 } },
-        { .name = "default/0", .opt = { .threads = RENDER_NONE } },
-        { .name = "default/3", .opt = { .threads = 3 } },
-        { .name = "none/3", .opt = { .threads = 3, .cache_bytes = RENDER_NONE } },
+        { .name = "64K/0", .opt = { .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = 64 << 10 } },
+        { .name = "64K/3", .opt = { .cpu_threads = 3, .cache_bytes = 64 << 10 } },
+        { .name = "default/0", .opt = { .cpu_threads = WUI_TK_RENDER_NONE } },
+        { .name = "default/3", .opt = { .cpu_threads = 3 } },
+        { .name = "none/3", .opt = { .cpu_threads = 3, .cache_bytes = WUI_TK_RENDER_NONE } },
     };
     *b = (struct bench){ .n = MAX_SUBJECTS };
     for (int i = 0; i < b->n; i++) {
         b->s[i] = subjects[i];
-        b->s[i].r = renderer_create(&b->s[i].opt);
+        b->s[i].r = wui_tk_renderer_create(&b->s[i].opt);
         TCHECK(b->s[i].r, "renderer %s", b->s[i].name);
     }
 }
@@ -116,7 +116,7 @@ static void bench_open(struct bench *b)
 static void bench_close(struct bench *b)
 {
     for (int i = 0; i < b->n; i++) {
-        renderer_destroy(b->s[i].r);
+        wui_tk_renderer_destroy(b->s[i].r);
         for (int k = 0; k < 2; k++)
             if (b->s[i].canvas[k].px)
                 tcanvas_free(&b->s[i].canvas[k]);
@@ -126,7 +126,7 @@ static void bench_close(struct bench *b)
 
 /* Draws one frame on canvas `slot` of every subject and compares. */
 static void bench_frame(struct bench *b, int slot, const struct render_frame *fr,
-                        struct vector2i size, const char *what)
+                        wui_tk_vec2i size, const char *what)
 {
     size_t n = (size_t)size.x * (size_t)size.y;
     if (n > b->cap) {
@@ -140,7 +140,7 @@ static void bench_frame(struct bench *b, int slot, const struct render_frame *fr
         struct tcanvas *c = &b->s[i].canvas[slot];
         if (!c->px)
             tcanvas_init(c, size.x, size.y);
-        else if (!vector2i_eq(c->size, size))
+        else if (!wui_tk_vec2i_eq(c->size, size))
             tcanvas_resize(c, size.x, size.y);
         tdraw(b->s[i].r, c, fr);
         char msg[96];
@@ -150,17 +150,17 @@ static void bench_frame(struct bench *b, int slot, const struct render_frame *fr
     b->frames++;
 }
 
-static struct vector2i term_size(struct font_instance *fi, int cols, int rows)
+static wui_tk_vec2i term_size(wui_tk_font_instance *fi, int cols, int rows)
 {
-    const struct font_metrics *m = font_instance_metrics(fi);
-    return (struct vector2i){ .x = cols * m->cell_w + 5, .y = rows * m->cell_h + 3 };
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
+    return (wui_tk_vec2i){ .x = cols * m->cell_w + 5, .y = rows * m->cell_h + 3 };
 }
 
-static void draw_term(struct bench *b, int slot, struct tterm *tt, struct font_instance *fi,
+static void draw_term(struct bench *b, int slot, struct tterm *tt, wui_tk_font_instance *fi,
                       bool repaint, const char *what)
 {
     const struct terminal_frame *f = tterm_frame(tt, true);
-    struct vector2i size = term_size(fi, tt_cols(tt->t), tt_rows(tt->t));
+    wui_tk_vec2i size = term_size(fi, tt_cols(tt->t), tt_rows(tt->t));
     struct render_frame fr = tframe(f, fi, size);
     fr.repaint = repaint;
     bench_frame(b, slot, &fr, size, what);
@@ -251,11 +251,12 @@ static void idle(void)
     draw_term(&b, 0, &tt, fonts[0], true, "warm up");
     for (int i = 0; i < 60; i++) {
         const struct terminal_frame *f = tterm_frame(&tt, true);
-        struct vector2i size = term_size(fonts[0], 90, 24);
+        wui_tk_vec2i size = term_size(fonts[0], 90, 24);
         struct render_frame fr = tframe(f, fonts[0], size);
         for (int s = 0; s < b.n; s++) {
-            struct render_result res = tdraw(b.s[s].r, &b.s[s].canvas[0], &fr);
-            TCHECK(!res.damage.any, "%s: an idle frame damages", b.s[s].name);
+            wui_tk_grid_result res = tdraw(b.s[s].r, &b.s[s].canvas[0], &fr);
+            TCHECK(wui_tk_damage_is_empty(&res.damage), "%s: an idle frame damages",
+                   b.s[s].name);
         }
     }
     draw_term(&b, 0, &tt, fonts[0], true, "repaint after idle");
@@ -266,20 +267,23 @@ static void idle(void)
 /* ---- Steady state allocates nothing ----------------------------------- */
 
 struct steady {
-    struct renderer *r;
+    wui_tk_renderer *r;
     struct tcanvas canvas;
     long frames;
 };
 
-static struct render_result steady_draw(struct steady *s, const struct render_frame *fr,
-                                        bool history)
+static wui_tk_grid_result steady_draw(struct steady *s, const struct render_frame *fr,
+                                      bool history)
 {
     atomic_store(&counting, true);
-    struct render_result res;
+    wui_tk_grid_result res;
     if (history) {
         res = tdraw(s->r, &s->canvas, fr);
     } else {
-        struct framebuffer fb = { .pixels = s->canvas.px, .size = s->canvas.size };
+        wui_tk_framebuffer fb = {
+            .pixels = s->canvas.px,
+            .size = s->canvas.size,
+        };
         res = render_draw(s->r, &fb, fr);
     }
     atomic_store(&counting, false);
@@ -292,17 +296,19 @@ static struct render_result steady_draw(struct steady *s, const struct render_fr
  * cache. Then the counter must stay at zero.
  */
 static void steady_case(const char *name, int threads, int cols, int rows,
-                        void (*step)(struct tterm *tt, struct ui_scene *scene, int i,
+                        void (*step)(struct tterm *tt, wui_tk_scene *scene, int i,
                                      bool *fresh, bool *history))
 {
-    struct steady s = { .r = renderer_create(&(struct render_options){ .threads = threads }) };
+    struct steady s = {
+        .r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .cpu_threads = threads }),
+    };
     TCHECK(s.r, "renderer");
     struct tterm tt;
     tterm_open(&tt, cols, rows);
-    struct vector2i size = term_size(fonts[0], cols, rows);
+    wui_tk_vec2i size = term_size(fonts[0], cols, rows);
     tcanvas_init(&s.canvas, size.x, size.y);
-    struct ui_scene scene = {0};
-    ui_scene_init(&scene);
+    wui_tk_scene scene = {0};
+    TCHECK(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
     long counted = 0;
     for (int i = 0; i < 400; i++) {
         bool fresh = false, history = true;
@@ -321,13 +327,13 @@ static void steady_case(const char *name, int threads, int cols, int rows,
     long n = atomic_load(&allocs);
     printf("steady %-10s %ld frames, %ld allocations\n", name, counted, n);
     TCHECK(n == 0, "%s: %ld allocations in %ld steady frames", name, n, counted);
-    ui_scene_destroy(&scene);
+    wui_tk_scene_destroy(&scene);
     tcanvas_free(&s.canvas);
     tterm_close(&tt);
-    renderer_destroy(s.r);
+    wui_tk_renderer_destroy(s.r);
 }
 
-static void step_typing(struct tterm *tt, struct ui_scene *scene, int i, bool *fresh,
+static void step_typing(struct tterm *tt, wui_tk_scene *scene, int i, bool *fresh,
                         bool *history)
 {
     (void)scene;
@@ -338,7 +344,7 @@ static void step_typing(struct tterm *tt, struct ui_scene *scene, int i, bool *f
     tterm_feed(tt, i % 2 ? "\033[2;3Hb" : "\033[2;3Ha");
 }
 
-static void step_full(struct tterm *tt, struct ui_scene *scene, int i, bool *fresh,
+static void step_full(struct tterm *tt, wui_tk_scene *scene, int i, bool *fresh,
                       bool *history)
 {
     (void)scene;
@@ -350,7 +356,7 @@ static void step_full(struct tterm *tt, struct ui_scene *scene, int i, bool *fre
     *fresh = true;
 }
 
-static void step_scroll(struct tterm *tt, struct ui_scene *scene, int i, bool *fresh,
+static void step_scroll(struct tterm *tt, wui_tk_scene *scene, int i, bool *fresh,
                         bool *history)
 {
     (void)fresh;
@@ -359,26 +365,28 @@ static void step_scroll(struct tterm *tt, struct ui_scene *scene, int i, bool *f
                                          "\033[3mepsilon WAVA\033[0m\r\n" };
     tterm_feed(tt, lines[i % 3]);
     /* A scrollbar that moves on each scroll. */
-    ui_scene_destroy(scene);
-    ui_scene_init(scene);
-    TCHECK(ui_scene_rounded_rect(scene, trect(300, 10 + (i % 5) * 7, 5, 40), 2, 0x80A6ADC8u),
+    TCHECK(wui_tk_scene_reset(scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
+    TCHECK(wui_tk_scene_add_rounded_rect_px(scene,
+               trect(300, 10 + (i % 5) * 7, 5, 40), 2,
+               wui_tk_color_from_argb32(0x80A6ADC8u)) == WUI_TK_OK,
            "scrollbar");
 }
 
-static void step_overlay(struct tterm *tt, struct ui_scene *scene, int i, bool *fresh,
+static void step_overlay(struct tterm *tt, wui_tk_scene *scene, int i, bool *fresh,
                          bool *history)
 {
     (void)fresh;
     (void)history;
     if (i == 0)
         tterm_feed(tt, "\033[3mWWWW fjord\033[0m \xef\x84\x95 text under the overlay");
-    ui_scene_destroy(scene);
-    ui_scene_init(scene);
-    TCHECK(ui_scene_blend_rect(scene, trect(13 + (i % 4) * 9, 2, 33, 30), 0xFF2050A0u, 100),
+    TCHECK(wui_tk_scene_reset(scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
+    TCHECK(wui_tk_scene_add_blend_rect_px(scene,
+               trect(13 + (i % 4) * 9, 2, 33, 30),
+               wui_tk_color_from_argb32(0xFF2050A0u), 100) == WUI_TK_OK,
            "overlay");
 }
 
-static void step_no_history(struct tterm *tt, struct ui_scene *scene, int i, bool *fresh,
+static void step_no_history(struct tterm *tt, wui_tk_scene *scene, int i, bool *fresh,
                             bool *history)
 {
     (void)scene;
@@ -390,16 +398,20 @@ static void step_no_history(struct tterm *tt, struct ui_scene *scene, int i, boo
 
 int main(void)
 {
-    TCHECK(render_init(), "render_init");
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    fonts[0] = font_instance_default();
-    const struct font_desc desc = {
-        .size = { .pt = font_instance_size_pt(fonts[0]), .scale_120 = 180 },
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    fonts[0] = wui_tk_font_instance_default();
+    const wui_tk_font_instance_desc desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(fonts[0]), .scale_120 = 180 },
     };
-    fonts[1] = font_instance_acquire(&desc);
+    fonts[1] = wui_tk_font_instance_acquire(&desc);
     TCHECK(fonts[0] && fonts[1], "fonts");
-    oracle = renderer_create(&(struct render_options){
-        .threads = RENDER_NONE, .cache_bytes = RENDER_NONE });
+    oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(oracle, "oracle");
 
     mixed_workload();
@@ -416,9 +428,11 @@ int main(void)
     puts("steady state allocation checks skipped under a sanitizer");
 #endif
 
-    renderer_destroy(oracle);
-    font_instance_unref(fonts[1]);
-    render_shutdown();
+    wui_tk_renderer_destroy(oracle);
+    wui_tk_font_instance_unref(fonts[1]);
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     puts("PASS: pixels do not depend on the cell cache or the threads");
     return 0;
 }

@@ -2,7 +2,7 @@
 
 #include "pty/internal.h"
 #include "pty/sync.h"
-#include "platform/platform.h"
+#include <wui_tk/platform.h>
 
 #include <sys/socket.h>
 

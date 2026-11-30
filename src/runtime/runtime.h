@@ -4,12 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "paint/scene.h"
-#include "util/geom.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
 
 struct app_runtime;
-struct font_instance;
-struct renderer;
 struct wsap_vtcore;
 struct yasl_loop;
 
@@ -18,11 +18,11 @@ struct yasl_loop;
  * ui_yasl, so the app and the window host share it.
  *
  * Returns NULL when `renderer` is NULL or the memory is missing. */
-struct app_runtime *app_runtime_create(struct renderer *renderer,
+struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
                                        struct yasl_loop *loop);
 void app_runtime_destroy(struct app_runtime *rt);
 /* Returns the borrowed renderer, or NULL when `rt` is NULL. */
-struct renderer *app_runtime_renderer(struct app_runtime *rt);
+wui_tk_renderer *app_runtime_renderer(struct app_runtime *rt);
 
 /* Records a GPU frame at `now_ms`, a monotonic time in milliseconds on the
  * clock of yasl_time_ns(), and starts the idle timer. When 500 ms have passed
@@ -37,9 +37,9 @@ void app_runtime_trim_heap(void);
 /* Renders `scene` into `pixels` for the drag image of a tab, repainting
  * every pixel. `pixels` holds size.x * size.y words in 0xAARRGGBB order. `ud`
  * is the app_runtime. Returns false only when `ud` is NULL. */
-bool app_runtime_paint_scene(void *ud, struct font_instance *font,
-                             uint32_t *pixels, struct vector2i size,
-                             const struct ui_scene *scene);
+bool app_runtime_paint_scene(void *ud, wui_tk_font_instance *font,
+                             uint32_t *pixels, wui_tk_vec2i size,
+                             const wui_tk_scene *scene);
 
 /*
  * Captures a thumbnail of `term` into `*state` and `*image`, at most `width`
@@ -51,9 +51,9 @@ bool app_runtime_paint_scene(void *ud, struct font_instance *font,
  * with the same `state` or until that release.
  */
 bool app_runtime_thumbnail_capture(void *ud, void **state,
-                                   struct font_instance *font,
+                                   wui_tk_font_instance *font,
                                    struct wsap_vtcore *term, int width,
-                                   struct ui_image *image);
+                                   wui_tk_image_ref *image);
 /* Frees a state that app_runtime_thumbnail_capture() allocated. NULL does
  * nothing. */
 void app_runtime_thumbnail_release(void *state);

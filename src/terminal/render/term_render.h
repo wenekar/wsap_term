@@ -14,26 +14,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "render/gpu/gpu.h"
-#include "render/render.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/gpu.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
 
-struct font_instance;
 struct terminal_frame;
 
 struct render_grid {
     const struct terminal_frame *frame;
-    struct font_instance *font;
-    struct rect2i rect;
+    wui_tk_font_instance *font;
+    wui_tk_rect2i rect;
 };
 
-/* Terminal content and UI for one app frame. See struct renderer_frame for
+/* Terminal content and UI for one app frame. See wui_tk_grid_frame for
  * the UI fields. The grid is empty if its terminal frame is NULL or invalid. */
 struct render_frame {
     struct render_grid grid;
-    const struct ui_scene *graphics, *behind_text, *behind_cells;
-    const struct ui_scene *ui;
-    struct font_instance *ui_font;
-    const struct ui_damage *ui_damage;
+    const wui_tk_scene *graphics, *behind_text, *behind_cells;
+    const wui_tk_scene *ui;
+    wui_tk_font_instance *ui_font;
+    const wui_tk_damage *ui_damage;
     uint32_t base;
     bool repaint;
     bool cpu_only;
@@ -59,8 +62,8 @@ struct render_frame {
  *   for all three. It is a test and debug knob.
  * - NULL r, fb, or frame returns a zero result and draws nothing.
  */
-struct render_result render_draw(struct renderer *r, struct framebuffer *fb,
-                                 const struct render_frame *frame);
+wui_tk_grid_result render_draw(wui_tk_renderer *r, wui_tk_framebuffer *fb,
+                               const struct render_frame *frame);
 
 /*
  * Paints the cells [span_begin, span_begin + span_cols) of the cursor row
@@ -78,7 +81,7 @@ struct render_result render_draw(struct renderer *r, struct framebuffer *fb,
  * span is outside the row, or when the font metrics or memory are missing.
  * Main thread, outside render_draw().
  */
-bool render_cursor_cell(struct renderer *r, struct font_instance *font,
+bool render_cursor_cell(wui_tk_renderer *r, wui_tk_font_instance *font,
                         const struct terminal_frame *tf,
                         int span_begin, int span_cols,
                         uint32_t *out, size_t max_px,
@@ -88,8 +91,9 @@ bool render_cursor_cell(struct renderer *r, struct font_instance *font,
  * Draws directly through the GPU backend for tests, resolving the grid
  * from the terminal frame.
  */
-enum render_gpu_status render_gpu_draw(struct render_gpu *g, struct render_surface *s,
-                                       struct framebuffer *fb,
+wui_tk_gpu_grid_status render_gpu_draw(wui_tk_gpu_context *g,
+                                       wui_tk_grid_surface *s,
+                                       wui_tk_framebuffer *fb,
                                        const struct render_frame *frame);
 
 #endif

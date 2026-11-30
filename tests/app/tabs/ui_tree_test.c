@@ -7,58 +7,59 @@
 #include "app/tabs/internal.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
-#include "ui/debug.h"
-#include "ui/surface.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/native_input.h"
-#include "ui/yasl/testing.h"
-#include "yasl/yasl.h"
+#include <wui_tk/audit.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/scene.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
+#include <yasl/yasl.h>
 #include <wsap_vtcore/wsap_vtcore.h>
-#include "paint/scene.h"
 #include "session/session.h"
 
-static void apply_test_scale(struct window *w, struct vector2i viewport)
+static void apply_test_scale(wui_tk_yasl_window *w, wui_tk_vec2i viewport)
 {
-    ui_surface_set_scale(window_ui_surface(w), (struct css_scale_context){
+    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
         .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
     });
-    ui_surface_resize(window_ui_surface(w), viewport);
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), viewport);
 }
 
-static struct window *open_terminal_window(struct test_app *a,
-                                           struct vector2i viewport)
+static wui_tk_yasl_window *open_terminal_window(struct test_app *a,
+                                           wui_tk_vec2i viewport)
 {
     test_app_init(a, "/bin/cat", viewport);
-    struct window *w = test_terminal_window(a->app);
+    wui_tk_yasl_window *w = test_terminal_window(a->app);
     assert(w);
     apply_test_scale(w, viewport);
     return w;
 }
 
-static void close_terminal_window(struct window *w, struct test_app *a)
+static void close_terminal_window(wui_tk_yasl_window *w, struct test_app *a)
 {
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(a);
 }
 
-static void settle_tabbar(struct window *w, struct vector2i viewport)
+static void settle_tabbar(wui_tk_yasl_window *w, wui_tk_vec2i viewport)
 {
     (void)viewport;
-    uint64_t now = window_frame_time_ms(w);
+    uint64_t now = wui_tk_yasl_window_frame_time_ms(w);
     uint64_t end = now + 2000;
     while (now < end) {
-        ui_surface_tick(window_ui_surface(w), now);
-        ui_surface_prepare(window_ui_surface(w));
-        uint64_t next = ui_surface_next_deadline(window_ui_surface(w));
+        wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), now);
+        wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+        uint64_t next = wui_tk_surface_next_deadline(wui_tk_yasl_ui_surface(w));
         if (!next)
             break;
         now = next > now ? next : now + 16;
     }
 }
 
-static struct window *open_two_tabs(struct test_app *a, struct vector2i viewport)
+static wui_tk_yasl_window *open_two_tabs(struct test_app *a, wui_tk_vec2i viewport)
 {
-    struct window *w = open_terminal_window(a, viewport);
+    wui_tk_yasl_window *w = open_terminal_window(a, viewport);
     assert(app_tabs_new(w));
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
@@ -66,7 +67,7 @@ static struct window *open_two_tabs(struct test_app *a, struct vector2i viewport
     return w;
 }
 
-static void fill_scrollback(struct window *w)
+static void fill_scrollback(wui_tk_yasl_window *w)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
@@ -75,20 +76,20 @@ static void fill_scrollback(struct window *w)
 }
 
 /* Returns true when `widget` is `subtree` or one of its descendants. */
-static bool in_subtree(const struct ui_widget *subtree,
-                       const struct ui_widget *widget)
+static bool in_subtree(const wui_tk_widget *subtree,
+                       const wui_tk_widget *widget)
 {
-    for (const struct ui_widget *w = widget; w; w = w->parent)
+    for (const wui_tk_widget *w = widget; w; w = w->parent)
         if (w == subtree)
             return true;
     return false;
 }
 
 /* Returns true when scene operation `index` belongs to `subtree`. */
-static bool op_in_subtree(const struct ui_debug_view *view, int index,
-                          const struct ui_widget *subtree)
+static bool op_in_subtree(const wui_tk_debug_view *view, int index,
+                          const wui_tk_widget *subtree)
 {
-    return in_subtree(subtree, ui_debug_op_owner(view, index));
+    return in_subtree(subtree, wui_tk_debug_op_owner(view, index));
 }
 
 /* Returns the count of scene operations of `subtree`, and writes the first and
@@ -100,45 +101,45 @@ static bool op_in_subtree(const struct ui_debug_view *view, int index,
  * surface to build a standalone scene: a widget belongs to one surface. The
  * composed block is thus the whole check, and it does not compare operation
  * fields with a second build. */
-static int subtree_ops(const struct ui_debug_view *view,
-                       const struct ui_widget *subtree, int *first, int *last)
+static int subtree_ops(const wui_tk_debug_view *view,
+                       const wui_tk_widget *subtree, int *first, int *last)
 {
     int count = 0;
     *first = -1;
     *last = -1;
-    for (int i = 0; i < view->scene->n_ops; i++) {
-        if (!op_in_subtree(view, i, subtree))
+    for (uint32_t i = 0; i < view->scene->op_count; i++) {
+        if (!op_in_subtree(view, (int)i, subtree))
             continue;
         if (*first < 0)
-            *first = i;
-        *last = i;
+            *first = (int)i;
+        *last = (int)i;
         count++;
     }
     assert(count == 0 || *last - *first + 1 == count);
     return count;
 }
 
-static void open_menu(struct window *w, const ui_menu_item *items, int n,
-                      struct vector2i at, ui_action_fn fn, void *userdata,
-                      ui_menu_submenu_fn submenu)
+static void open_menu(wui_tk_yasl_window *w, const wui_tk_menu_item *items, int n,
+                      wui_tk_vec2i at, wui_tk_action_fn fn, void *userdata,
+                      wui_tk_menu_submenu_provider_fn submenu)
 {
-    ui_menu_set_action_handler(window_ui_menu(w), fn, userdata);
-    ui_menu_set_submenu_provider(window_ui_menu(w), submenu, NULL);
-    assert(ui_menu_open(window_ui_menu(w), items, n));
-    ui_menu_layer_set_origin(window_ui_menu_layer(w), at);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_menu_set_action_handler(wui_tk_yasl_ui_menu(w), fn, userdata);
+    wui_tk_menu_set_submenu_provider(wui_tk_yasl_ui_menu(w), submenu, NULL);
+    assert(wui_tk_menu_open(wui_tk_yasl_ui_menu(w), items, n));
+    wui_tk_menu_layer_set_origin(wui_tk_yasl_ui_menu_layer(w), at);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
 }
 
-static struct vector2i center(struct rect2i r)
+static wui_tk_vec2i center(wui_tk_rect2i r)
 {
-    return (struct vector2i){ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
+    return (wui_tk_vec2i){ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
 }
 
 /* The view holds the pointer while it selects text. A press that reaches the
  * view captures the pointer on the input widget. */
-static bool view_has_pointer(struct window *w, struct terminal *content)
+static bool view_has_pointer(wui_tk_yasl_window *w, struct terminal *content)
 {
-    return ui_surface_captured(window_ui_surface(w)) ==
+    return wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) ==
            terminal_input_widget(content);
 }
 
@@ -150,26 +151,26 @@ static const struct wsap_vtcore_span *selection_rows(struct terminal *content)
     return wsap_vtcore_snapshot_selections(source.snapshot);
 }
 
-static struct ui_event make_pointer(enum ui_pointer_kind kind,
-                                     struct vector2i pos, int button)
+static wui_tk_ui_event make_pointer(wui_tk_pointer_kind kind,
+                                     wui_tk_vec2i pos, int button)
 {
-    return ui_event_pointer((struct ui_pointer_event){
+    return wui_tk_ui_event_pointer((wui_tk_pointer_event){
         .kind = kind, .pos = pos, .button = button,
     }, 0);
 }
 
-static struct ui_list *menu_list(struct window *w, int depth)
+static wui_tk_list *menu_list(wui_tk_yasl_window *w, int depth)
 {
-    return &window_ui_menu(w)->levels[depth].list;
+    return &wui_tk_yasl_ui_menu(w)->levels[depth].list;
 }
 
 static void composed_root_exists_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 800, .y = 600 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 800, .y = 600 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
 
-    assert(ui_surface_root(window_ui_surface(w)) == window_ui_root(w));
+    assert(wui_tk_surface_root(wui_tk_yasl_ui_surface(w)) == wui_tk_yasl_ui_root(w));
 
     close_terminal_window(w, &a);
 }
@@ -177,52 +178,52 @@ static void composed_root_exists_test(void)
 static void layout_places_children_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 800, .y = 600 };
-    struct window *w = open_two_tabs(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 800, .y = 600 };
+    wui_tk_yasl_window *w = open_two_tabs(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     struct terminal *content = app_tabs_active(w);
 
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
-    assert(tab_h == ui_tabbar_bar_height(&tabs->tabbar));
+    assert(tab_h == wui_tk_tabbar_bar_height(&tabs->tabbar));
 
-    struct ui_widget *tb = ui_tabbar_widget(&tabs->tabbar);
+    wui_tk_widget *tb = wui_tk_tabbar_widget(&tabs->tabbar);
     assert(tb->bounds.x == 0 && tb->bounds.y == 0);
     assert(tb->bounds.width == viewport.x && tb->bounds.height == tab_h);
 
-    struct rect2i want_content = {
-        .pos = { .x = 0, .y = tab_h },
-        .size = { .x = viewport.x,
-                  .y = viewport.y - tab_h },
+    wui_tk_rect2i want_content = {
+        .x = 0, .y = tab_h,
+        .width = viewport.x,
+        .height = viewport.y - tab_h,
     };
-    struct ui_widget *sv = terminal_widget(content);
-    assert(sv->bounds.x == want_content.pos.x);
-    assert(sv->bounds.y == want_content.pos.y);
-    assert(sv->bounds.width == want_content.size.x);
-    assert(sv->bounds.height == want_content.size.y);
-    assert(rect2i_eq(terminal_input_widget(content)->bounds, want_content));
+    wui_tk_widget *sv = terminal_widget(content);
+    assert(sv->bounds.x == want_content.x);
+    assert(sv->bounds.y == want_content.y);
+    assert(sv->bounds.width == want_content.width);
+    assert(sv->bounds.height == want_content.height);
+    assert(wui_tk_rect2i_eq(terminal_input_widget(content)->bounds, want_content));
 
     close_terminal_window(w, &a);
 }
 
 /* Returns true when no title bar area of `w` meets `r`. */
-static bool areas_avoid(struct window *w, struct rect2i r)
+static bool areas_avoid(wui_tk_yasl_window *w, wui_tk_rect2i r)
 {
     int n;
-    const struct rect2i *areas = window_titlebar_areas(w, &n);
+    const wui_tk_rect2i *areas = wui_tk_yasl_window_titlebar_areas(w, &n);
     for (int i = 0; i < n; i++)
-        if (!rect2i_is_empty(rect2i_intersect(areas[i], r)))
+        if (!wui_tk_rect2i_is_empty(wui_tk_rect2i_intersect(areas[i], r)))
             return false;
     return true;
 }
 
 /* Returns true when a title bar area of `w` holds `p`. */
-static bool areas_hold(struct window *w, struct vector2i p)
+static bool areas_hold(wui_tk_yasl_window *w, wui_tk_vec2i p)
 {
     int n;
-    const struct rect2i *areas = window_titlebar_areas(w, &n);
+    const wui_tk_rect2i *areas = wui_tk_yasl_window_titlebar_areas(w, &n);
     for (int i = 0; i < n; i++)
-        if (rect2i_contains(areas[i], p))
+        if (wui_tk_rect2i_contains(areas[i], p))
             return true;
     return false;
 }
@@ -237,60 +238,60 @@ static bool areas_hold(struct window *w, struct vector2i p)
 static void titlebar_overlay_strip_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 1200, .y = 800 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 1200, .y = 800 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
-    struct window_titlebar tb = {
+    wui_tk_yasl_titlebar tb = {
         .height = 56, .controls = { .x = 14, .y = 16, .width = 108, .height = 24 },
     };
-    window_test_set_titlebar(w, tb);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_yasl_window_test_set_titlebar(w, tb);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
 
     assert(app_tabs_bar_height(w) == tb.height);
-    assert(window_titlebar_style(w) == YASL_TITLEBAR_TRANSPARENT);
-    struct ui_widget *content = terminal_widget(app_tabs_active(w));
+    assert(wui_tk_yasl_window_titlebar_style(w) == WUI_TK_YASL_TITLEBAR_TRANSPARENT);
+    wui_tk_widget *content = terminal_widget(app_tabs_active(w));
     assert(content->bounds.y == tb.height && content->bounds.height == viewport.y - tb.height);
     int n;
-    const struct rect2i *areas = window_titlebar_areas(w, &n);
-    assert(n == 1 && rect2i_eq(areas[0], (struct rect2i){ .width = viewport.x, .height = tb.height }));
+    const wui_tk_rect2i *areas = wui_tk_yasl_window_titlebar_areas(w, &n);
+    assert(n == 1 && wui_tk_rect2i_eq(areas[0], (wui_tk_rect2i){ .width = viewport.x, .height = tb.height }));
 
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     int strip = app_tabs_bar_height(w);
-    assert(strip == geom_max_i(tb.height, ui_tabbar_bar_height(&tabs->tabbar)));
-    assert(window_titlebar_style(w) == YASL_TITLEBAR_BUTTONS);
+    assert(strip == wui_tk_max_i32(tb.height, wui_tk_tabbar_bar_height(&tabs->tabbar)));
+    assert(wui_tk_yasl_window_titlebar_style(w) == WUI_TK_YASL_TITLEBAR_BUTTONS);
     content = terminal_widget(app_tabs_active(w));
     assert(content->bounds.y == strip && content->bounds.height == viewport.y - strip);
     int inset = tb.controls.x * 2 + tb.controls.width;
-    struct rect2i r;
+    wui_tk_rect2i r;
     int right = 0;
     for (int i = 0; i < 2; i++) {
-        assert(ui_tabbar_tab_rect(&tabs->tabbar, i, &r));
+        assert(wui_tk_tabbar_tab_rect(&tabs->tabbar, i, &r));
         assert(r.x >= inset && r.y >= 0 && r.y + r.height <= strip);
         assert(areas_avoid(w, r));
-        right = geom_max_i(right, r.x + r.width);
+        right = wui_tk_max_i32(right, r.x + r.width);
     }
-    assert(ui_tabbar_new_tab_rect(&tabs->tabbar, &r) && areas_avoid(w, r));
-    right = geom_max_i(right, r.x + r.width);
+    assert(wui_tk_tabbar_new_tab_rect(&tabs->tabbar, &r) && areas_avoid(w, r));
+    right = wui_tk_max_i32(right, r.x + r.width);
     /* The window buttons, the gap before the tabs, and the empty strip end
      * move the window. */
-    assert(areas_hold(w, (struct vector2i){ .x = 1, .y = 1 }));
-    assert(areas_hold(w, (struct vector2i){ .x = inset - 1, .y = strip / 2 }));
-    assert(areas_hold(w, (struct vector2i){ .x = right + 1, .y = strip / 2 }));
-    assert(areas_hold(w, (struct vector2i){ .x = viewport.x - 1, .y = strip - 1 }));
-    assert(!areas_hold(w, (struct vector2i){ .x = viewport.x / 2, .y = strip }));
+    assert(areas_hold(w, (wui_tk_vec2i){ .x = 1, .y = 1 }));
+    assert(areas_hold(w, (wui_tk_vec2i){ .x = inset - 1, .y = strip / 2 }));
+    assert(areas_hold(w, (wui_tk_vec2i){ .x = right + 1, .y = strip / 2 }));
+    assert(areas_hold(w, (wui_tk_vec2i){ .x = viewport.x - 1, .y = strip - 1 }));
+    assert(!areas_hold(w, (wui_tk_vec2i){ .x = viewport.x / 2, .y = strip }));
 
-    window_test_set_titlebar(w, (struct window_titlebar){0});
-    ui_surface_prepare(window_ui_surface(w));
-    assert(window_titlebar_style(w) == YASL_TITLEBAR_SYSTEM);
+    wui_tk_yasl_window_test_set_titlebar(w, (wui_tk_yasl_titlebar){0});
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_yasl_window_titlebar_style(w) == WUI_TK_YASL_TITLEBAR_SYSTEM);
     int bar = app_tabs_bar_height(w);
-    assert(bar > 0 && bar == ui_tabbar_bar_height(&tabs->tabbar));
-    assert(ui_tabbar_widget(&tabs->tabbar)->bounds.x == 0);
+    assert(bar > 0 && bar == wui_tk_tabbar_bar_height(&tabs->tabbar));
+    assert(wui_tk_tabbar_widget(&tabs->tabbar)->bounds.x == 0);
     assert(terminal_widget(app_tabs_active(w))->bounds.y == bar);
-    window_titlebar_areas(w, &n);
+    wui_tk_yasl_window_titlebar_areas(w, &n);
     assert(n == 0);
 
     close_terminal_window(w, &a);
@@ -303,39 +304,39 @@ static void titlebar_overlay_strip_test(void)
 static void scale_change_with_titlebar_test(void)
 {
     struct test_app a;
-    struct window *w = open_terminal_window(&a, (struct vector2i){ .x = 1200, .y = 800 });
+    wui_tk_yasl_window *w = open_terminal_window(&a, (wui_tk_vec2i){ .x = 1200, .y = 800 });
     assert(app_tabs_new(w));
-    struct yasl_surface_info info = {
+    wui_tk_yasl_geometry_info info = {
         .width = 600, .height = 400, .pixel_width = 1200, .pixel_height = 800, .scale = 2.0,
         .titlebar_height = 32,
         .controls_x = 9, .controls_y = 9, .controls_width = 60, .controls_height = 14,
     };
-    window_test_apply_geometry(w, &info);
-    ui_surface_prepare(window_ui_surface(w));
-    float cell_2x = window_ui_scale(w).cell_h;
-    assert(window_titlebar(w).height == 64);
+    wui_tk_yasl_window_test_apply_geometry(w, &info);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    float cell_2x = wui_tk_yasl_ui_scale(w).cell_h;
+    assert(wui_tk_yasl_window_titlebar(w).height == 64);
 
     info.pixel_width = 600;
     info.pixel_height = 400;
     info.scale = 1.0;
-    window_test_apply_geometry(w, &info);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(ui_surface_scale(window_ui_surface(w)).dpi_scale == 1.0f);
-    float cell_1x = window_ui_scale(w).cell_h;
+    wui_tk_yasl_window_test_apply_geometry(w, &info);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_surface_scale(wui_tk_yasl_ui_surface(w)).dpi_scale == 1.0f);
+    float cell_1x = wui_tk_yasl_ui_scale(w).cell_h;
     assert(cell_1x > 0 && cell_1x * 1.5f < cell_2x);
-    assert(window_titlebar(w).height == 32);
+    assert(wui_tk_yasl_window_titlebar(w).height == 32);
     int strip = app_tabs_bar_height(w);
     assert(strip >= 32);
-    struct ui_widget *content = terminal_widget(app_tabs_active(w));
+    wui_tk_widget *content = terminal_widget(app_tabs_active(w));
     assert(content->bounds.y == strip && content->bounds.height == 400 - strip);
 
     info.pixel_width = 1200;
     info.pixel_height = 800;
     info.scale = 2.0;
-    window_test_apply_geometry(w, &info);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(window_ui_scale(w).cell_h == cell_2x);
-    assert(window_titlebar(w).height == 64);
+    wui_tk_yasl_window_test_apply_geometry(w, &info);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_yasl_ui_scale(w).cell_h == cell_2x);
+    assert(wui_tk_yasl_window_titlebar(w).height == 64);
 
     close_terminal_window(w, &a);
 }
@@ -343,26 +344,26 @@ static void scale_change_with_titlebar_test(void)
 static void tabbar_scene_in_chrome_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_two_tabs(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_two_tabs(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
 
-    static struct ui_scene composed;
-    assert(ui_surface_build_scene(window_ui_surface(w), &composed));
-    struct ui_debug_view view = {
-        .root = ui_surface_root(window_ui_surface(w)),
-        .surface = window_ui_surface(w),
+    static wui_tk_scene composed;
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &composed) == WUI_TK_OK);
+    wui_tk_debug_view view = {
+        .root = wui_tk_surface_root(wui_tk_yasl_ui_surface(w)),
+        .surface = wui_tk_yasl_ui_surface(w),
         .scene = &composed,
     };
-    struct ui_widget *tabbar = ui_tabbar_widget(&tabs->tabbar);
+    wui_tk_widget *tabbar = wui_tk_tabbar_widget(&tabs->tabbar);
     int first, last;
     int ops = subtree_ops(&view, tabbar, &first, &last);
     assert(ops > 0);
     for (int i = first; i <= last; i++) {
         assert(op_in_subtree(&view, i, tabbar));
-        assert(composed.ops[i].rect.y < tab_h);
+        assert(composed.ops[i].bounds_px.y < tab_h);
     }
 
     close_terminal_window(w, &a);
@@ -371,8 +372,8 @@ static void tabbar_scene_in_chrome_test(void)
 static void scrollbar_scene_in_chrome_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     fill_scrollback(w);
     struct terminal *content = app_tabs_active(w);
@@ -380,24 +381,24 @@ static void scrollbar_scene_in_chrome_test(void)
     apply_test_scale(w, viewport);
     int tab_h = app_tabs_bar_height(w);
 
-    struct ui_scene prepared = {0};
-    assert(ui_surface_build_scene(window_ui_surface(w), &prepared));
-    ui_scene_destroy(&prepared);
-    static struct ui_scene composed;
-    assert(ui_surface_build_scene(window_ui_surface(w), &composed));
-    struct ui_debug_view view = {
-        .root = ui_surface_root(window_ui_surface(w)),
-        .surface = window_ui_surface(w),
+    wui_tk_scene prepared = {0};
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &prepared) == WUI_TK_OK);
+    wui_tk_scene_destroy(&prepared);
+    static wui_tk_scene composed;
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &composed) == WUI_TK_OK);
+    wui_tk_debug_view view = {
+        .root = wui_tk_surface_root(wui_tk_yasl_ui_surface(w)),
+        .surface = wui_tk_yasl_ui_surface(w),
         .scene = &composed,
     };
-    struct ui_widget *sv = terminal_widget(content);
+    wui_tk_widget *sv = terminal_widget(content);
     assert(sv->bounds.y == tab_h);
     int first, last;
     int ops = subtree_ops(&view, sv, &first, &last);
     assert(ops > 0);
     for (int i = first; i <= last; i++) {
         assert(op_in_subtree(&view, i, sv));
-        assert(composed.ops[i].rect.y >= tab_h);
+        assert(composed.ops[i].bounds_px.y >= tab_h);
     }
 
     close_terminal_window(w, &a);
@@ -406,39 +407,39 @@ static void scrollbar_scene_in_chrome_test(void)
 static void palette_scene_at_rect_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     assert(app_tabs_new(w));
 
-    struct ui_palette_cmd cmds[1] = { { .label = "Test Command", .action = 1 } };
-    assert(ui_palette_open(&tabs->palette, cmds, 1));
+    wui_tk_palette_cmd cmds[1] = { { .label = "Test Command", .action = 1 } };
+    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 1));
 
-    static struct ui_scene composed;
-    assert(ui_surface_build_scene(window_ui_surface(w), &composed));
+    static wui_tk_scene composed;
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &composed) == WUI_TK_OK);
 
-    struct ui_widget *palette = ui_palette_widget(&tabs->palette);
-    struct rect2i prect = palette->bounds;
+    wui_tk_widget *palette = wui_tk_cmd_palette_widget(&tabs->palette);
+    wui_tk_rect2i prect = palette->bounds;
     /* The palette is centered, so a zero size means it is invisible. */
     assert(prect.width > 0 && prect.height > 0);
     assert(prect.x >= 0 && prect.y >= 0);
     assert(prect.x + prect.width <= viewport.x);
     assert(prect.y + prect.height <= viewport.y);
 
-    struct ui_debug_view view = {
-        .root = ui_surface_root(window_ui_surface(w)),
-        .surface = window_ui_surface(w),
+    wui_tk_debug_view view = {
+        .root = wui_tk_surface_root(wui_tk_yasl_ui_surface(w)),
+        .surface = wui_tk_yasl_ui_surface(w),
         .scene = &composed,
     };
     int first, last;
     int ops = subtree_ops(&view, palette, &first, &last);
     assert(ops > 0);
     /* The palette floats above the window, so its operations come last. */
-    assert(last == composed.n_ops - 1);
+    assert(last == (int)composed.op_count - 1);
     for (int i = first; i <= last; i++)
         assert(op_in_subtree(&view, i, palette));
-    assert(composed.ops[first].rect.x >= prect.x);
-    assert(composed.ops[first].rect.y >= prect.y);
+    assert(composed.ops[first].bounds_px.x >= prect.x);
+    assert(composed.ops[first].bounds_px.y >= prect.y);
 
     close_terminal_window(w, &a);
 }
@@ -446,19 +447,19 @@ static void palette_scene_at_rect_test(void)
 static void dispatch_reaches_tabbar_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_two_tabs(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_two_tabs(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     app_tabs_select(w, 1);
     assert(app_tabs_active_index(w) == 1);
 
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
-    struct rect2i tab0_rect;
-    assert(ui_tabbar_tab_rect(&tabs->tabbar, 0, &tab0_rect));
+    wui_tk_rect2i tab0_rect;
+    assert(wui_tk_tabbar_tab_rect(&tabs->tabbar, 0, &tab0_rect));
 
-    struct ui_event ev = make_pointer(UI_POINTER_PRESS, center(tab0_rect), 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
+    wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_PRESS, center(tab0_rect), 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
     assert(app_tabs_active_index(w) == 0);
 
     close_terminal_window(w, &a);
@@ -467,16 +468,16 @@ static void dispatch_reaches_tabbar_test(void)
 static void dispatch_reaches_term_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     apply_test_scale(w, viewport);
     struct terminal *content = app_tabs_active(w);
     assert(!view_has_pointer(w, content));
 
-    struct ui_event ev = make_pointer(UI_POINTER_PRESS,
-                                       (struct vector2i){ .x = 10, .y = 100 }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
+    wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_PRESS,
+                                       (wui_tk_vec2i){ .x = 10, .y = 100 }, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
     assert(view_has_pointer(w, content));
 
     close_terminal_window(w, &a);
@@ -485,18 +486,18 @@ static void dispatch_reaches_term_view_test(void)
 static void primary_grid_press_selects_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     apply_test_scale(w, viewport);
     struct terminal *content = app_tabs_active(w);
 
     /* Mouse reporting is off, so a plain press selects text. */
-    struct ui_event ev = make_pointer(UI_POINTER_PRESS,
-                                       (struct vector2i){ .x = 10, .y = 100 }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
+    wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_PRESS,
+                                       (wui_tk_vec2i){ .x = 10, .y = 100 }, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
     assert(view_has_pointer(w, content));
-    assert(ui_surface_cursor(window_ui_surface(w)) == UI_CURSOR_TEXT);
+    assert(wui_tk_surface_cursor(wui_tk_yasl_ui_surface(w)) == WUI_TK_CURSOR_TEXT_INPUT);
 
     close_terminal_window(w, &a);
 }
@@ -504,35 +505,35 @@ static void primary_grid_press_selects_test(void)
 static void terminal_pointer_shape_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     apply_test_scale(w, viewport);
     struct wsap_vtcore *t = terminal_session(app_tabs_active(w))->term;
     static const struct {
         const char *sequence;
-        enum ui_cursor cursor;
+        wui_tk_cursor cursor;
     } cases[] = {
-        { "", UI_CURSOR_TEXT },
-        { "\033]22;pointer\033\\", UI_CURSOR_POINTER },
-        { "\033]22;default\033\\", UI_CURSOR_DEFAULT },
-        { "\033]22;\033\\", UI_CURSOR_TEXT },
+        { "", WUI_TK_CURSOR_TEXT_INPUT },
+        { "\033]22;pointer\033\\", WUI_TK_CURSOR_HAND },
+        { "\033]22;default\033\\", WUI_TK_CURSOR_ARROW },
+        { "\033]22;\033\\", WUI_TK_CURSOR_TEXT_INPUT },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         wsap_vtcore_feed(t, cases[i].sequence, strlen(cases[i].sequence), 0);
-        struct ui_event ev = make_pointer(UI_POINTER_MOTION,
-            (struct vector2i){ .x = 10, .y = 100 }, 0);
-        ui_surface_dispatch(window_ui_surface(w), &ev);
-        assert(ui_surface_cursor(window_ui_surface(w)) == cases[i].cursor);
+        wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_MOTION,
+            (wui_tk_vec2i){ .x = 10, .y = 100 }, 0);
+        wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev);
+        assert(wui_tk_surface_cursor(wui_tk_yasl_ui_surface(w)) == cases[i].cursor);
     }
     close_terminal_window(w, &a);
 }
 
-static bool menu_test_activate(struct ui_widget *source,
-                              const struct ui_action *action, void *ud)
+static bool menu_test_activate(wui_tk_widget *source,
+                              const wui_tk_action *action, void *ud)
 {
     (void)source;
-    if (action->kind != UI_ACTION_ACTIVATE)
+    if (action->kind != WUI_TK_ACTION_ACTIVATE)
         return false;
     *(int *)ud = action->id;
     return true;
@@ -541,23 +542,23 @@ static bool menu_test_activate(struct ui_widget *source,
 static void palette_text_event_updates_query_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     assert(app_tabs_new(w));
 
-    struct ui_palette_cmd cmds[2] = {
+    wui_tk_palette_cmd cmds[2] = {
         { .label = "Alpha", .action = 1 },
         { .label = "Beta", .action = 2 },
     };
-    assert(ui_palette_open(&tabs->palette, cmds, 2));
-    struct ui_widget *input = ui_input_widget(&tabs->palette.input);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(ui_surface_focused(window_ui_surface(w)) == input);
+    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 2));
+    wui_tk_widget *input = wui_tk_input_widget(&tabs->palette.input);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == input);
 
-    struct ui_event ev = ui_event_text("z", 1, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
-    assert(!strcmp(ui_palette_query(&tabs->palette), "z"));
+    wui_tk_ui_event ev = wui_tk_ui_event_text("z", 1, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
+    assert(!strcmp(wui_tk_cmd_palette_query(&tabs->palette), "z"));
 
     close_terminal_window(w, &a);
 }
@@ -565,24 +566,24 @@ static void palette_text_event_updates_query_test(void)
 static void focused_menu_level_key_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
 
-    ui_menu_item items[2] = {
+    wui_tk_menu_item items[2] = {
         { .label = "Copy", .action = 1 },
         { .label = "Paste", .action = 2 },
     };
-    open_menu(w, items, 2, (struct vector2i){ .x = 10, .y = 10 }, NULL, NULL,
+    open_menu(w, items, 2, (wui_tk_vec2i){ .x = 10, .y = 10 }, NULL, NULL,
               NULL);
-    struct ui_widget *lvl = ui_menu_level_widget(window_ui_menu(w), 0);
-    assert(ui_surface_focused(window_ui_surface(w)) == lvl);
+    wui_tk_widget *lvl = wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), 0);
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == lvl);
 
-    struct ui_event ev = ui_event_key(
-        (struct ui_key_event){ .key = UI_KEY_DOWN }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
-    assert(ui_list_selected(menu_list(w, 0)) == 1);
+    wui_tk_ui_event ev = wui_tk_ui_event_key(
+        (wui_tk_key_event){ .key = WUI_TK_UI_KEY_DOWN }, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
+    assert(wui_tk_list_selected(menu_list(w, 0)) == 1);
 
     close_terminal_window(w, &a);
 }
@@ -590,20 +591,20 @@ static void focused_menu_level_key_test(void)
 static void menu_level_pointer_consumed_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
 
     static int activated;
     activated = -1;
-    ui_menu_item items[1] = { { .label = "Copy", .action = 7 } };
-    open_menu(w, items, 1, (struct vector2i){ .x = 10, .y = 10 },
+    wui_tk_menu_item items[1] = { { .label = "Copy", .action = 7 } };
+    open_menu(w, items, 1, (wui_tk_vec2i){ .x = 10, .y = 10 },
               menu_test_activate, &activated, NULL);
-    struct vector2i at = center(ui_list_item_rect(menu_list(w, 0), 0));
-    struct ui_event press = make_pointer(UI_POINTER_PRESS, at, 0);
-    struct ui_event release = make_pointer(UI_POINTER_RELEASE, at, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &press));
-    assert(ui_surface_dispatch(window_ui_surface(w), &release));
+    wui_tk_vec2i at = center(wui_tk_list_item_rect(menu_list(w, 0), 0));
+    wui_tk_ui_event press = make_pointer(WUI_TK_POINTER_PRESS, at, 0);
+    wui_tk_ui_event release = make_pointer(WUI_TK_POINTER_RELEASE, at, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &press));
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &release));
     assert(activated == 7);
 
     close_terminal_window(w, &a);
@@ -612,20 +613,20 @@ static void menu_level_pointer_consumed_test(void)
 static void captured_pointer_translation_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_two_tabs(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_two_tabs(&a, viewport);
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
     struct terminal *content = app_tabs_active(w);
 
     int y0 = tab_h + 8, y1 = tab_h + 24;
-    struct ui_event press = make_pointer(UI_POINTER_PRESS,
-                                          (struct vector2i){ .x = 10, .y = y0 }, 0);
-    struct ui_event move = make_pointer(UI_POINTER_MOTION,
-                                         (struct vector2i){ .x = 10, .y = y1 }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &press));
+    wui_tk_ui_event press = make_pointer(WUI_TK_POINTER_PRESS,
+                                          (wui_tk_vec2i){ .x = 10, .y = y0 }, 0);
+    wui_tk_ui_event move = make_pointer(WUI_TK_POINTER_MOTION,
+                                         (wui_tk_vec2i){ .x = 10, .y = y1 }, 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &press));
     assert(view_has_pointer(w, content));
-    assert(ui_surface_dispatch(window_ui_surface(w), &move));
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &move));
     const struct wsap_vtcore_span *spans = selection_rows(content);
     assert(spans);
     assert(spans[0].end > spans[0].begin);
@@ -634,10 +635,10 @@ static void captured_pointer_translation_test(void)
     close_terminal_window(w, &a);
 }
 
-static const ui_menu_item *menu_test_submenu(void *ud, int action, int *n)
+static const wui_tk_menu_item *menu_test_submenu(void *ud, int action, int32_t *n)
 {
     (void)ud; (void)action;
-    static const ui_menu_item items[] = {
+    static const wui_tk_menu_item items[] = {
         { .label = "Sub A", .action = 10 },
         { .label = "Sub B", .action = 11 },
     };
@@ -648,27 +649,27 @@ static const ui_menu_item *menu_test_submenu(void *ud, int action, int *n)
 static void menu_hover_reaches_parent_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
 
-    ui_menu_item items[2] = {
+    wui_tk_menu_item items[2] = {
         { .label = "Copy", .action = 1 },
-        { .label = "More", .action = 2, .flags = UI_LIST_ITEM_SUBMENU },
+        { .label = "More", .action = 2, .flags = WUI_TK_LIST_ITEM_SUBMENU },
     };
-    open_menu(w, items, 2, (struct vector2i){ .x = 10, .y = 10 }, NULL, NULL,
+    open_menu(w, items, 2, (wui_tk_vec2i){ .x = 10, .y = 10 }, NULL, NULL,
               menu_test_submenu);
-    ui_list_select(menu_list(w, 0), 1);
-    struct ui_event right = ui_event_key(
-        (struct ui_key_event){ .key = UI_KEY_RIGHT }, 0);
-    ui_surface_dispatch(window_ui_surface(w), &right);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(ui_menu_level_count(window_ui_menu(w)) == 2);
+    wui_tk_list_select(menu_list(w, 0), 1);
+    wui_tk_ui_event right = wui_tk_ui_event_key(
+        (wui_tk_key_event){ .key = WUI_TK_UI_KEY_RIGHT }, 0);
+    wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &right);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_menu_level_count(wui_tk_yasl_ui_menu(w)) == 2);
 
-    struct ui_event mv = make_pointer(UI_POINTER_MOTION,
-                                       center(ui_list_item_rect(menu_list(w, 0), 0)), 0);
-    ui_surface_dispatch(window_ui_surface(w), &mv);
-    assert(ui_list_hovered(menu_list(w, 0)) == 0);
+    wui_tk_ui_event mv = make_pointer(WUI_TK_POINTER_MOTION,
+                                       center(wui_tk_list_item_rect(menu_list(w, 0), 0)), 0);
+    wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &mv);
+    assert(wui_tk_list_hovered(menu_list(w, 0)) == 0);
 
     close_terminal_window(w, &a);
 }
@@ -676,39 +677,39 @@ static void menu_hover_reaches_parent_test(void)
 static void inline_submenu_holds_focus_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
 
-    ui_menu_item items[2] = {
+    wui_tk_menu_item items[2] = {
         { .label = "Copy", .action = 1 },
-        { .label = "More", .action = 2, .flags = UI_LIST_ITEM_SUBMENU },
+        { .label = "More", .action = 2, .flags = WUI_TK_LIST_ITEM_SUBMENU },
     };
-    open_menu(w, items, 2, (struct vector2i){ .x = 10, .y = 10 }, NULL, NULL,
+    open_menu(w, items, 2, (wui_tk_vec2i){ .x = 10, .y = 10 }, NULL, NULL,
               menu_test_submenu);
-    ui_list_select(menu_list(w, 0), 1);
-    struct ui_surface *keys = window_ui_key_surface(w);
-    assert(keys == window_ui_surface(w));
-    struct ui_event right = ui_event_key(
-        (struct ui_key_event){ .key = UI_KEY_RIGHT }, 0);
-    assert(ui_surface_dispatch(keys, &right));
-    window_menu_sync(w);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(ui_menu_level_count(window_ui_menu(w)) == 2);
-    assert(window_ui_menu_popups(w) == 0);
+    wui_tk_list_select(menu_list(w, 0), 1);
+    wui_tk_surface *keys = wui_tk_yasl_ui_key_surface(w);
+    assert(keys == wui_tk_yasl_ui_surface(w));
+    wui_tk_ui_event right = wui_tk_ui_event_key(
+        (wui_tk_key_event){ .key = WUI_TK_UI_KEY_RIGHT }, 0);
+    assert(wui_tk_surface_dispatch(keys, &right));
+    wui_tk_yasl_menu_sync(w);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_menu_level_count(wui_tk_yasl_ui_menu(w)) == 2);
+    assert(wui_tk_yasl_ui_menu_popups(w) == 0);
 
-    struct ui_widget *top = ui_menu_level_widget(window_ui_menu(w), 1);
+    wui_tk_widget *top = wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), 1);
     assert(top);
-    assert(ui_widget_surface(top) == window_ui_surface(w));
-    assert(ui_widget_has_focus(ui_menu_level_widget(window_ui_menu(w), 0)));
-    struct ui_event down = ui_event_key(
-        (struct ui_key_event){ .key = UI_KEY_DOWN }, 0);
-    assert(ui_surface_dispatch(keys, &down));
-    assert(ui_list_selected(menu_list(w, 1)) == 1);
+    assert(wui_tk_widget_surface(top) == wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_widget_has_focus(wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), 0)));
+    wui_tk_ui_event down = wui_tk_ui_event_key(
+        (wui_tk_key_event){ .key = WUI_TK_UI_KEY_DOWN }, 0);
+    assert(wui_tk_surface_dispatch(keys, &down));
+    assert(wui_tk_list_selected(menu_list(w, 1)) == 1);
 
-    window_menu_close(w);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(ui_surface_focused(window_ui_surface(w)) == NULL);
+    wui_tk_yasl_menu_close(w);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == NULL);
 
     close_terminal_window(w, &a);
 }
@@ -716,8 +717,8 @@ static void inline_submenu_holds_focus_test(void)
 static void close_tab_releases_scrollbar_capture_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     assert(app_tabs_new(w));
     fill_scrollback(w);
@@ -728,25 +729,25 @@ static void close_tab_releases_scrollbar_capture_test(void)
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
 
-    ui_surface_prepare(window_ui_surface(w));
-    struct ui_widget *sv = terminal_widget(content);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    wui_tk_widget *sv = terminal_widget(content);
     assert(sv->bounds.y == tab_h);
-    struct ui_event press = make_pointer(UI_POINTER_PRESS,
-        (struct vector2i){ .x = rect2i_end(sv->bounds).x - 2,
+    wui_tk_ui_event press = make_pointer(WUI_TK_POINTER_PRESS,
+        (wui_tk_vec2i){ .x = wui_tk_rect2i_end(sv->bounds).x - 2,
                            .y = sv->bounds.y + sv->bounds.height / 2 }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &press));
-    assert(ui_surface_captured(window_ui_surface(w)) == sv);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &press));
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == sv);
 
     app_tabs_close(w, app_tabs_active_index(w));
-    assert(ui_surface_captured(window_ui_surface(w)) == NULL);
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == NULL);
     settle_tabbar(w, viewport);
-    app_tabs_service(&a.app->tabs, window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
+    app_tabs_service(&a.app->tabs, wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
     assert(app_tabs_count(w) == 1);
-    assert(ui_surface_captured(window_ui_surface(w)) == NULL);
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == NULL);
 
-    struct ui_event move = make_pointer(UI_POINTER_MOTION,
-                                         (struct vector2i){ .x = 10, .y = 100 }, 0);
-    ui_surface_dispatch(window_ui_surface(w), &move);
+    wui_tk_ui_event move = make_pointer(WUI_TK_POINTER_MOTION,
+                                         (wui_tk_vec2i){ .x = 10, .y = 100 }, 0);
+    wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &move);
 
     close_terminal_window(w, &a);
 }
@@ -754,8 +755,8 @@ static void close_tab_releases_scrollbar_capture_test(void)
 static void closed_window_frees_queued_paste_test(void)
 {
     struct test_app a;
-    struct window *w = open_terminal_window(&a, (struct vector2i){ .x = 640, .y = 400 });
-    window_native_input(w, &(struct yasl_event){
+    wui_tk_yasl_window *w = open_terminal_window(&a, (wui_tk_vec2i){ .x = 640, .y = 400 });
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = YASL_EVENT_CLIPBOARD, .action = YASL_TRANSFER_OK,
         .text = "queued paste", .length = 12,
     });
@@ -765,13 +766,13 @@ static void closed_window_frees_queued_paste_test(void)
 static void right_press_reaches_term_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
 
-    struct ui_event press = make_pointer(UI_POINTER_PRESS,
-                                          (struct vector2i){ .x = 10, .y = 100 }, 2);
-    assert(ui_surface_dispatch(window_ui_surface(w), &press));
+    wui_tk_ui_event press = make_pointer(WUI_TK_POINTER_PRESS,
+                                          (wui_tk_vec2i){ .x = 10, .y = 100 }, 2);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &press));
 
     close_terminal_window(w, &a);
 }
@@ -779,20 +780,20 @@ static void right_press_reaches_term_view_test(void)
 static void surface_tick_reaches_tabbar_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 800, .y = 600 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 800, .y = 600 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     assert(app_tabs_new(w));
     assert(app_tabs_new(w));
 
-    uint64_t now = window_frame_time_ms(w);
-    int steady = ui_tabbar_steady_height(&tabs->tabbar);
+    uint64_t now = wui_tk_yasl_window_frame_time_ms(w);
+    int steady = wui_tk_tabbar_steady_height(&tabs->tabbar);
     assert(steady > 0);
-    assert(ui_surface_tick(window_ui_surface(w), now + UI_TABBAR_RESIZE_ANIM_MS / 2));
-    int growing = ui_tabbar_height(&tabs->tabbar);
+    assert(wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), now + WUI_TK_TABBAR_RESIZE_ANIM_MS / 2));
+    int growing = wui_tk_tabbar_height(&tabs->tabbar);
     assert(growing > 0 && growing < steady);
-    ui_surface_tick(window_ui_surface(w), now + UI_TABBAR_RESIZE_ANIM_MS);
-    assert(ui_tabbar_height(&tabs->tabbar) == steady);
+    wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), now + WUI_TK_TABBAR_RESIZE_ANIM_MS);
+    assert(wui_tk_tabbar_height(&tabs->tabbar) == steady);
 
     close_terminal_window(w, &a);
 }
@@ -800,91 +801,91 @@ static void surface_tick_reaches_tabbar_test(void)
 static void menu_level_fresh_bounds_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     struct terminal *content = app_tabs_active(w);
 
-    ui_menu_item items[1] = { { .label = "Copy", .action = 1 } };
-    open_menu(w, items, 1, (struct vector2i){ .x = 100, .y = 100 }, NULL, NULL,
+    wui_tk_menu_item items[1] = { { .label = "Copy", .action = 1 } };
+    open_menu(w, items, 1, (wui_tk_vec2i){ .x = 100, .y = 100 }, NULL, NULL,
               NULL);
-    struct ui_widget *lvl = ui_menu_level_widget(window_ui_menu(w), 0);
+    wui_tk_widget *lvl = wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), 0);
     assert(lvl);
-    struct rect2i want = lvl->bounds;
+    wui_tk_rect2i want = lvl->bounds;
     assert(want.x == 100 && want.y == 100);
-    assert(want.size.x > 0 && want.size.y > 0);
-    struct ui_event ev = make_pointer(UI_POINTER_PRESS, center(want), 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &ev));
-    assert(lvl->bounds.pos.x == want.pos.x && lvl->bounds.pos.y == want.pos.y);
-    assert(lvl->bounds.size.x == want.size.x &&
-           lvl->bounds.size.y == want.size.y);
+    assert(want.width > 0 && want.height > 0);
+    wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_PRESS, center(want), 0);
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
+    assert(lvl->bounds.x == want.x && lvl->bounds.y == want.y);
+    assert(lvl->bounds.width == want.width &&
+           lvl->bounds.height == want.height);
     assert(!view_has_pointer(w, content));
-    ui_menu_close(window_ui_menu(w));
+    wui_tk_menu_close(wui_tk_yasl_ui_menu(w));
 
     close_terminal_window(w, &a);
 }
 
-static struct ui_widget *rebuild_child(struct ui_widget *parent, struct window *w,
+static wui_tk_widget *rebuild_child(wui_tk_widget *parent, wui_tk_yasl_window *w,
                                        size_t index)
 {
-    static struct ui_scene scene;
-    assert(ui_surface_build_scene(window_ui_surface(w), &scene));
-    return ui_widget_child_at(parent, index);
+    static wui_tk_scene scene;
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &scene) == WUI_TK_OK);
+    return wui_tk_widget_child_at(parent, index);
 }
 
 static void chrome_is_in_widget_tree_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     assert(app_tabs_new(w));
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
     struct terminal *content = app_tabs_active(w);
 
-    struct ui_widget *root = &tabs->root;
-    struct ui_widget *palette = ui_palette_widget(&tabs->palette);
-    assert(rebuild_child(window_ui_root(w), w, 0) == root);
-    struct ui_widget *sv = terminal_widget(content);
+    wui_tk_widget *root = &tabs->root;
+    wui_tk_widget *palette = wui_tk_cmd_palette_widget(&tabs->palette);
+    assert(rebuild_child(wui_tk_yasl_ui_root(w), w, 0) == root);
+    wui_tk_widget *sv = terminal_widget(content);
     assert(rebuild_child(root, w, 0) == sv);
-    assert(rebuild_child(root, w, 1) == ui_tabbar_widget(&tabs->tabbar));
+    assert(rebuild_child(root, w, 1) == wui_tk_tabbar_widget(&tabs->tabbar));
     assert(rebuild_child(sv, w, 0) == terminal_input_widget(content));
-    assert(ui_widget_child_count(root) == 2);
+    assert(wui_tk_widget_child_count(root) == 2);
     /* The tab preview and the palette float above the root. The surface
      * places, paints, and hit-tests them. */
-    struct ui_surface *screen = window_ui_surface(w);
-    assert(ui_surface_overlay_count(screen) == 2);
-    assert(ui_surface_overlay_at(screen, 0) ==
-           ui_tab_preview_widget(&tabs->preview));
-    assert(ui_surface_overlay_at(screen, 1) == palette);
-    assert(ui_widget_is_hidden(palette));
-    struct ui_palette_cmd cmd = { .label = "Test", .action = 1 };
-    assert(ui_palette_open(&tabs->palette, &cmd, 1));
-    assert(!ui_widget_is_hidden(palette));
-    ui_palette_close(&tabs->palette);
-    assert(ui_widget_is_hidden(palette));
+    wui_tk_surface *screen = wui_tk_yasl_ui_surface(w);
+    assert(wui_tk_surface_overlay_count(screen) == 2);
+    assert(wui_tk_surface_overlay_at(screen, 0) ==
+           wui_tk_tab_preview_widget(&tabs->preview));
+    assert(wui_tk_surface_overlay_at(screen, 1) == palette);
+    assert(wui_tk_widget_is_hidden(palette));
+    wui_tk_palette_cmd cmd = { .label = "Test", .action = 1 };
+    assert(wui_tk_cmd_palette_open(&tabs->palette, &cmd, 1));
+    assert(!wui_tk_widget_is_hidden(palette));
+    wui_tk_cmd_palette_close(&tabs->palette);
+    assert(wui_tk_widget_is_hidden(palette));
 
     app_tabs_select(w, 0);
     struct terminal *first = app_tabs_active(w);
     assert(first != content);
     assert(rebuild_child(sv, w, 0) == terminal_input_widget(content));
-    struct ui_widget *swapped = rebuild_child(root, w, 0);
+    wui_tk_widget *swapped = rebuild_child(root, w, 0);
     assert(swapped == terminal_widget(first));
     assert(swapped != sv);
 
-    struct ui_widget *layer = ui_menu_layer_widget(window_ui_menu_layer(w));
-    assert(rebuild_child(window_ui_root(w), w, 1) == layer);
-    assert(ui_widget_is_hidden(layer));
-    ui_menu_item items[1] = { { .label = "Copy", .action = 1 } };
-    open_menu(w, items, 1, (struct vector2i){ .x = 10, .y = 10 }, NULL, NULL,
+    wui_tk_widget *layer = wui_tk_menu_layer_widget(wui_tk_yasl_ui_menu_layer(w));
+    assert(rebuild_child(wui_tk_yasl_ui_root(w), w, 1) == layer);
+    assert(wui_tk_widget_is_hidden(layer));
+    wui_tk_menu_item items[1] = { { .label = "Copy", .action = 1 } };
+    open_menu(w, items, 1, (wui_tk_vec2i){ .x = 10, .y = 10 }, NULL, NULL,
               NULL);
-    struct ui_widget *level = ui_menu_level_widget(window_ui_menu(w), 0);
-    assert(rebuild_child(layer, w, 0) == level && !ui_widget_is_hidden(layer));
+    wui_tk_widget *level = wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), 0);
+    assert(rebuild_child(layer, w, 0) == level && !wui_tk_widget_is_hidden(layer));
 
-    ui_menu_close(window_ui_menu(w));
-    assert(rebuild_child(window_ui_root(w), w, 0) == root);
-    assert(ui_widget_child_count(layer) == 0 && ui_widget_is_hidden(layer));
+    wui_tk_menu_close(wui_tk_yasl_ui_menu(w));
+    assert(rebuild_child(wui_tk_yasl_ui_root(w), w, 0) == root);
+    assert(wui_tk_widget_child_count(layer) == 0 && wui_tk_widget_is_hidden(layer));
 
     close_terminal_window(w, &a);
 }
@@ -892,82 +893,82 @@ static void chrome_is_in_widget_tree_test(void)
 static void idle_window_requests_no_frame(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_terminal_window(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_terminal_window(&a, viewport);
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
 
-    static struct ui_scene scene;
-    assert(ui_surface_build_scene(window_ui_surface(w), &scene));
-    (void)ui_surface_take_frame_request(window_ui_surface(w));
+    static wui_tk_scene scene;
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &scene) == WUI_TK_OK);
+    (void)wui_tk_surface_take_frame_request(wui_tk_yasl_ui_surface(w));
     for (int i = 0; i < 3; i++) {
-        assert(ui_surface_build_scene(window_ui_surface(w), &scene));
-        assert(!ui_surface_frame_pending(window_ui_surface(w)));
+        assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &scene) == WUI_TK_OK);
+        assert(!wui_tk_surface_frame_pending(wui_tk_yasl_ui_surface(w)));
     }
-    assert(ui_surface_build_scene(window_ui_surface(w), &scene));
-    assert(!ui_surface_frame_pending(window_ui_surface(w)));
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &scene) == WUI_TK_OK);
+    assert(!wui_tk_surface_frame_pending(wui_tk_yasl_ui_surface(w)));
 
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
-    assert(ui_surface_build_scene(window_ui_surface(w), &scene));
-    assert(ui_surface_frame_pending(window_ui_surface(w)));
+    assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &scene) == WUI_TK_OK);
+    assert(wui_tk_surface_frame_pending(wui_tk_yasl_ui_surface(w)));
     close_terminal_window(w, &a);
 }
 
-static struct window *open_scrolled_terminal(struct test_app *a,
-                                             struct vector2i viewport)
+static wui_tk_yasl_window *open_scrolled_terminal(struct test_app *a,
+                                             wui_tk_vec2i viewport)
 {
-    struct window *w = open_terminal_window(a, viewport);
+    wui_tk_yasl_window *w = open_terminal_window(a, viewport);
     assert(app_tabs_new(w));
     fill_scrollback(w);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     return w;
 }
 
-static bool send_pointer(struct window *w, enum ui_pointer_kind kind,
-                         struct vector2i pos, int button, unsigned mods)
+static bool send_pointer(wui_tk_yasl_window *w, wui_tk_pointer_kind kind,
+                         wui_tk_vec2i pos, int button, unsigned mods)
 {
-    struct ui_event ev = ui_event_pointer((struct ui_pointer_event){
+    wui_tk_ui_event ev = wui_tk_ui_event_pointer((wui_tk_pointer_event){
         .kind = kind, .pos = pos, .button = button, .mods = mods,
     }, 0);
-    bool handled = ui_surface_dispatch(window_ui_surface(w), &ev);
-    ui_surface_prepare(window_ui_surface(w));
+    bool handled = wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     return handled;
 }
 
-static struct vector2i bar_point(struct window *w)
+static wui_tk_vec2i bar_point(wui_tk_yasl_window *w)
 {
     struct terminal *content = app_tabs_active(w);
-    struct rect2i sv = terminal_widget(content)->bounds;
-    return (struct vector2i){ .x = rect2i_end(sv).x - 4,
+    wui_tk_rect2i sv = terminal_widget(content)->bounds;
+    return (wui_tk_vec2i){ .x = wui_tk_rect2i_end(sv).x - 4,
                               .y = sv.y + sv.height / 2 };
 }
 
 static void hover_reveals_bar_in_every_mode_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *content = app_tabs_active(w);
     struct wsap_vtcore *t = terminal_session(content)->term;
-    struct vector2i on_bar = bar_point(w);
+    wui_tk_vec2i on_bar = bar_point(w);
     assert(!terminal_scrollbar_visible(content));
 
-    send_pointer(w, UI_POINTER_MOTION, on_bar, 0, 0);
+    send_pointer(w, WUI_TK_POINTER_MOTION, on_bar, 0, 0);
     assert(terminal_scrollbar_visible(content));
-    assert(ui_surface_cursor(window_ui_surface(w)) == UI_CURSOR_DEFAULT);
-    send_pointer(w, UI_POINTER_LEAVE, on_bar, 0, 0);
+    assert(wui_tk_surface_cursor(wui_tk_yasl_ui_surface(w)) == WUI_TK_CURSOR_ARROW);
+    send_pointer(w, WUI_TK_POINTER_LEAVE, on_bar, 0, 0);
     terminal_hide_scrollbar(content);
 
     const char mouse_any[] = "\x1b[?1003h\x1b[?1006h";
     wsap_vtcore_feed(t, mouse_any, strlen(mouse_any), 0);
     assert(wsap_vtcore_modes(t).mouse != WSAP_VTCORE_MOUSE_OFF);
-    send_pointer(w, UI_POINTER_MOTION, on_bar, 0, 0);
+    send_pointer(w, WUI_TK_POINTER_MOTION, on_bar, 0, 0);
     assert(terminal_scrollbar_visible(content));
-    send_pointer(w, UI_POINTER_LEAVE, on_bar, 0, 0);
+    send_pointer(w, WUI_TK_POINTER_LEAVE, on_bar, 0, 0);
     terminal_hide_scrollbar(content);
 
-    send_pointer(w, UI_POINTER_MOTION, on_bar, 0, UI_MOD_SHIFT);
+    send_pointer(w, WUI_TK_POINTER_MOTION, on_bar, 0, WUI_TK_UI_MOD_SHIFT);
     assert(terminal_scrollbar_visible(content));
 
     close_terminal_window(w, &a);
@@ -976,18 +977,18 @@ static void hover_reveals_bar_in_every_mode_test(void)
 static void hidden_bar_press_reaches_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *content = app_tabs_active(w);
-    struct ui_widget *view = terminal_input_widget(content);
+    wui_tk_widget *view = terminal_input_widget(content);
     assert(!terminal_scrollbar_visible(content));
 
-    assert(send_pointer(w, UI_POINTER_PRESS, bar_point(w), 0, 0));
-    assert(ui_surface_captured(window_ui_surface(w)) == view);
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, bar_point(w), 0, 0));
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == view);
     assert(view_has_pointer(w, content));
     assert(!terminal_scrollbar_visible(content));
     assert(wsap_vtcore_scrollback(terminal_session(content)->term).offset == 0);
-    send_pointer(w, UI_POINTER_RELEASE, bar_point(w), 0, 0);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, bar_point(w), 0, 0);
 
     close_terminal_window(w, &a);
 }
@@ -995,22 +996,22 @@ static void hidden_bar_press_reaches_view_test(void)
 static void shown_bar_press_scrolls_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *content = app_tabs_active(w);
     struct wsap_vtcore *t = terminal_session(content)->term;
     terminal_show_scrollbar(content);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     assert(terminal_scrollbar_visible(content));
     assert(wsap_vtcore_scrollback(t).offset == 0);
 
-    struct vector2i top = { .x = bar_point(w).x,
+    wui_tk_vec2i top = { .x = bar_point(w).x,
                             .y = terminal_widget(content)->bounds.y + 2 };
-    assert(send_pointer(w, UI_POINTER_PRESS, top, 0, 0));
-    assert(ui_surface_captured(window_ui_surface(w)) == terminal_widget(content));
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, top, 0, 0));
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == terminal_widget(content));
     assert(wsap_vtcore_scrollback(t).offset > 0);
     assert(terminal_scrollbar_visible(content));
-    send_pointer(w, UI_POINTER_RELEASE, top, 0, 0);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, top, 0, 0);
 
     close_terminal_window(w, &a);
 }
@@ -1018,34 +1019,34 @@ static void shown_bar_press_scrolls_view_test(void)
 static void shown_bar_shift_and_secondary_press_reach_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *content = app_tabs_active(w);
-    struct ui_widget *view = terminal_input_widget(content);
+    wui_tk_widget *view = terminal_input_widget(content);
     struct wsap_vtcore *term = terminal_session(content)->term;
     terminal_show_scrollbar(content);
-    ui_surface_prepare(window_ui_surface(w));
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
 
-    assert(send_pointer(w, UI_POINTER_PRESS, bar_point(w), 0, UI_MOD_SHIFT));
-    assert(ui_surface_captured(window_ui_surface(w)) == view);
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, bar_point(w), 0, WUI_TK_UI_MOD_SHIFT));
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == view);
     assert(view_has_pointer(w, content));
     assert(wsap_vtcore_scrollback(term).offset == 0);
-    send_pointer(w, UI_POINTER_RELEASE, bar_point(w), 0, UI_MOD_SHIFT);
-    assert(ui_surface_captured(window_ui_surface(w)) == NULL);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, bar_point(w), 0, WUI_TK_UI_MOD_SHIFT);
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) == NULL);
 
-    assert(send_pointer(w, UI_POINTER_PRESS, bar_point(w), 2, 0));
-    assert(ui_surface_captured(window_ui_surface(w)) != terminal_widget(content));
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, bar_point(w), 2, 0));
+    assert(wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) != terminal_widget(content));
     assert(wsap_vtcore_scrollback(term).offset == 0);
-    send_pointer(w, UI_POINTER_RELEASE, bar_point(w), 2, 0);
-    window_menu_close(w);
-    ui_surface_prepare(window_ui_surface(w));
+    send_pointer(w, WUI_TK_POINTER_RELEASE, bar_point(w), 2, 0);
+    wui_tk_yasl_menu_close(w);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
 
     const char mouse_on[] = "\x1b[?1000h\x1b[?1006h";
     wsap_vtcore_feed(term, mouse_on, strlen(mouse_on), 0);
     /* The mouse is reported to the program, so no local text selection. */
-    assert(send_pointer(w, UI_POINTER_PRESS, (struct vector2i){ .x = 10, .y = 100 }, 0, 0));
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0));
     assert(!view_has_pointer(w, content));
-    send_pointer(w, UI_POINTER_RELEASE, (struct vector2i){ .x = 10, .y = 100 }, 0, 0);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0);
 
     close_terminal_window(w, &a);
 }
@@ -1053,31 +1054,31 @@ static void shown_bar_shift_and_secondary_press_reach_view_test(void)
 static void bar_press_keeps_tab_focus_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct app_tabs *tabs = app_tabs_of(w);
     assert(app_tabs_new(w));
     settle_tabbar(w, viewport);
     app_tabs_select(w, 0);
-    ui_surface_prepare(window_ui_surface(w));
-    struct ui_widget *bar = ui_tabbar_widget(&tabs->tabbar);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    wui_tk_widget *bar = wui_tk_tabbar_widget(&tabs->tabbar);
     struct terminal *content = app_tabs_active(w);
 
-    ui_surface_focus(window_ui_surface(w), bar);
+    wui_tk_surface_focus(wui_tk_yasl_ui_surface(w), bar);
     terminal_show_scrollbar(content);
-    ui_surface_prepare(window_ui_surface(w));
-    assert(send_pointer(w, UI_POINTER_PRESS, bar_point(w), 0, 0));
-    assert(ui_surface_focused(window_ui_surface(w)) == bar);
-    send_pointer(w, UI_POINTER_RELEASE, bar_point(w), 0, 0);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, bar_point(w), 0, 0));
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == bar);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, bar_point(w), 0, 0);
 
     terminal_hide_scrollbar(content);
-    assert(send_pointer(w, UI_POINTER_PRESS, bar_point(w), 0, 0));
-    assert(ui_surface_focused(window_ui_surface(w)) == bar);
-    send_pointer(w, UI_POINTER_RELEASE, bar_point(w), 0, 0);
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, bar_point(w), 0, 0));
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == bar);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, bar_point(w), 0, 0);
 
-    assert(send_pointer(w, UI_POINTER_PRESS, (struct vector2i){ .x = 10, .y = 100 }, 0, 0));
-    assert(ui_surface_focused(window_ui_surface(w)) == NULL);
-    send_pointer(w, UI_POINTER_RELEASE, (struct vector2i){ .x = 10, .y = 100 }, 0, 0);
+    assert(send_pointer(w, WUI_TK_POINTER_PRESS, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0));
+    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == NULL);
+    send_pointer(w, WUI_TK_POINTER_RELEASE, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0);
 
     close_terminal_window(w, &a);
 }
@@ -1085,16 +1086,16 @@ static void bar_press_keeps_tab_focus_test(void)
 static void wheel_over_bar_scrolls_view_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *content = app_tabs_active(w);
     struct wsap_vtcore *t = terminal_session(content)->term;
     assert(!terminal_scrollbar_visible(content));
 
-    struct ui_event wheel = ui_event_pointer((struct ui_pointer_event){
-        .kind = UI_POINTER_SCROLL, .pos = bar_point(w), .scroll_lines = 3,
+    wui_tk_ui_event wheel = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_SCROLL, .pos = bar_point(w), .scroll_lines = 3,
     }, 0);
-    assert(ui_surface_dispatch(window_ui_surface(w), &wheel));
+    assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &wheel));
     assert(wsap_vtcore_scrollback(t).offset == 3);
     assert(terminal_scrollbar_visible(content));
 
@@ -1106,8 +1107,8 @@ static void wheel_over_bar_scrolls_view_test(void)
 static void tab_change_hides_bar_test(void)
 {
     struct test_app a;
-    struct vector2i viewport = { .x = 640, .y = 400 };
-    struct window *w = open_scrolled_terminal(&a, viewport);
+    wui_tk_vec2i viewport = { .x = 640, .y = 400 };
+    wui_tk_yasl_window *w = open_scrolled_terminal(&a, viewport);
     struct terminal *first = app_tabs_active(w);
     terminal_show_scrollbar(first);
     assert(terminal_scrollbar_visible(first));

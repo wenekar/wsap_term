@@ -14,7 +14,8 @@
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
 
 /* A content that has a title and a window, and no widget. */
 struct dummy_content {
@@ -22,7 +23,7 @@ struct dummy_content {
 };
 
 static int dummy_destroys;
-static const struct window *dummy_window;
+static const wui_tk_yasl_window *dummy_window;
 
 static void dummy_destroy(void *content)
 {
@@ -30,7 +31,7 @@ static void dummy_destroy(void *content)
     dummy_destroys++;
 }
 
-static void dummy_set_window(void *content, struct window *window)
+static void dummy_set_window(void *content, wui_tk_yasl_window *window)
 {
     (void)content;
     dummy_window = window;
@@ -65,9 +66,9 @@ static const struct app_tab_content_ops DUMMY_OPS = {
 static void mixed_contents_test(void)
 {
     struct test_app a;
-    test_app_init(&a, "/bin/cat", (struct vector2i){ .x = 800, .y = 600 });
-    struct window *source = test_terminal_window(a.app);
-    struct window *target = test_terminal_window(a.app);
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
+    wui_tk_yasl_window *source = test_terminal_window(a.app);
+    wui_tk_yasl_window *target = test_terminal_window(a.app);
     assert(source && target);
 
     /* One tab of the dummy kind. It has no widget, so the root mounts no
@@ -89,7 +90,7 @@ static void mixed_contents_test(void)
     /* Switch between the two kinds. */
     app_tabs_select(source, 0);
     assert(app_tabs_active(source) == &dummy);
-    const char *title = window_title(source);
+    const char *title = wui_tk_yasl_window_title(source);
     assert(title && !strcmp(title, "dummy"));
     app_tabs_select(source, 1);
     assert(app_tabs_active(source) == terminal_content);
@@ -107,7 +108,7 @@ static void mixed_contents_test(void)
     assert(app_tabs_count(target) == 0);
     app_tabs_close(source, 0);
     assert(app_tabs_count(source) == 0);
-    window_host_reap(&a.app->host);
+    wui_tk_yasl_host_reap(&a.app->host);
     assert(dummy_destroys == 1);
     assert(a.app->tabs.count == 0);
     test_app_fini(&a);

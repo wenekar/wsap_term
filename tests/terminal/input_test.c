@@ -11,17 +11,20 @@
 #include "app/tabs/tabs.h"
 #include "helpers/terminal_window.h"
 #include "terminal/internal.h"
-#include "input/keybind.h"
+#include <wui_tk/audit.h>
+#include <wui_tk/css.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/input.h>
+#include <wui_tk/view.h>
+#include <yasl/yasl.h>
 #include "session/session.h"
-#include "ui/debug.h"
-#include "ui/yasl/internal.h"
-#include "ui/yasl/native_input.h"
-#include "ui/yasl/testing.h"
 
-static void commit(struct window *w, const char *value, uint64_t key_id,
+static void commit(wui_tk_yasl_window *w, const char *value, uint64_t key_id,
                     enum yasl_event_type type)
 {
-    window_native_input(w, &(struct yasl_event){
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = type,
         .text = value,
         .length = strlen(value),
@@ -29,21 +32,21 @@ static void commit(struct window *w, const char *value, uint64_t key_id,
     });
 }
 
-static void text(struct window *w, const char *value)
+static void text(wui_tk_yasl_window *w, const char *value)
 {
     commit(w, value, 0, YASL_EVENT_TEXT_EDIT);
 }
 
-static void drain(struct window *w)
+static void drain(wui_tk_yasl_window *w)
 {
-    struct input_event input;
-    while (input_queue_take(&w->input, &input)) {
-        window_ui_test_route(w, &input);
-        input_event_release(&input);
+    wui_tk_input_event input;
+    while (wui_tk_input_queue_take(wui_tk_yasl_window_input_queue(w), &input)) {
+        wui_tk_yasl_ui_test_route(w, &input);
+        wui_tk_input_event_release(&input);
     }
 }
 
-static void key_text(struct window *w, enum yasl_key code, unsigned mods,
+static void key_text(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                 uint32_t label, uint32_t shifted, const char *value,
                 unsigned action, enum yasl_event_type type)
 {
@@ -59,16 +62,16 @@ static void key_text(struct window *w, enum yasl_key code, unsigned mods,
             .consumed_mods = value ? mods & (YASL_MOD_ALT | YASL_MOD_CTRL | YASL_MOD_SUPER) : 0,
         },
     };
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     if (value)
         commit(w, value, event.key.text_id, type);
     event.action = YASL_KEY_RELEASE;
     event.key.text_id = 0;
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     drain(w);
 }
 
-static void key(struct window *w, enum yasl_key code, unsigned mods,
+static void key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                 uint32_t label, uint32_t shifted, const char *value, unsigned action)
 {
     key_text(w, code, mods, label, shifted, value, action, YASL_EVENT_TEXT_EDIT);
@@ -77,7 +80,7 @@ static void key(struct window *w, enum yasl_key code, unsigned mods,
 /* Sends one key in the shape that the Wayland and X11 backends send it.
  * A COMMIT key is followed by its TEXT event. A NONE key has no text event,
  * because native text input inserted nothing. */
-static void native_key(struct window *w, enum yasl_key code, unsigned mods,
+static void native_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                        uint32_t label, uint32_t shifted,
                        enum yasl_key_text text_input, const char *value)
 {
@@ -92,21 +95,21 @@ static void native_key(struct window *w, enum yasl_key code, unsigned mods,
             .text_id = text_input == YASL_KEY_TEXT_COMMIT ? ++text_id : 0,
         },
     };
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     if (event.key.text_id)
         commit(w, value, event.key.text_id, YASL_EVENT_TEXT);
     event.action = YASL_KEY_RELEASE;
     event.key.text_id = 0;
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     drain(w);
 }
 
 /* Sends one key event with no text and drains it. A repeat sends no
  * release, as a held key does. */
-static void raw_key(struct window *w, enum yasl_key code, unsigned mods,
+static void raw_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                     uint32_t label, uint32_t shifted, unsigned action)
 {
-    window_native_input(w, &(struct yasl_event){
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = YASL_EVENT_KEY,
         .action = action,
         .mods = mods,
@@ -118,16 +121,16 @@ static void raw_key(struct window *w, enum yasl_key code, unsigned mods,
     drain(w);
 }
 
-static void composing_key(struct window *w, enum yasl_key code, const char *value)
+static void composing_key(wui_tk_yasl_window *w, enum yasl_key code, const char *value)
 {
     struct yasl_event event = {
         .type = YASL_EVENT_KEY, .action = YASL_KEY_PRESS,
         .key = { .key = code, .codepoint = 'e', .text_input = YASL_KEY_TEXT_COMPOSITION },
     };
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     if (value) text(w, value);
     event.action = YASL_KEY_RELEASE;
-    window_native_input(w, &event);
+    wui_tk_yasl_window_native_input(w, &event);
     drain(w);
 }
 
@@ -152,8 +155,8 @@ static void expect(int fd, const char *value)
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
-    struct window *w = test_terminal_window(app.app);
+    test_app_init(&app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_yasl_window *w = test_terminal_window(app.app);
     assert(w && app_tabs_new(w));
     struct terminal *content = app_tabs_active(w);
     struct session *session = terminal_session(content);
@@ -223,7 +226,7 @@ int main(void)
     /* Each window owns its keymap. A chord that one window binds runs only
      * in that window. The same chord reaches the shell of the other
      * window. */
-    struct window *other = test_terminal_window(app.app);
+    wui_tk_yasl_window *other = test_terminal_window(app.app);
     assert(other && app_tabs_new(other));
     struct terminal *other_content = app_tabs_active(other);
     struct session *other_session = terminal_session(other_content);
@@ -236,76 +239,76 @@ int main(void)
     assert(session_write_queue_bind(&other_session->input_writer,
                                     other_session->loop, other_fds[1]));
 
-    assert(input_keymap_apply_spec(&w->keymap, "alt+8=debug_overlay"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "alt+8=debug_overlay"));
     key(w, YASL_KEY_8, YASL_MOD_ALT, '8', '(', "[", YASL_KEY_PRESS);
     expect(fds[0], "");
     key(other, YASL_KEY_8, YASL_MOD_ALT, '8', '(', "[", YASL_KEY_PRESS);
     expect(other_fds[0], "[");
-    input_keymap_reset(&w->keymap, INPUT_KEYBIND_LEGACY);
+    wui_tk_keymap_reset(wui_tk_yasl_window_keymap_mut(w), WUI_TK_KEYBIND_LEGACY);
 
     /* The legacy style binds no bare letter, so the shell gets the letter. */
     assert(wsap_vtcore_feed(session->term, "\033[<u", 5, 0));
     native_key(w, YASL_KEY_C, 0, 'c', 'C', YASL_KEY_TEXT_COMMIT, "c");
     expect(fds[0], "c");
 
-    struct ui_surface *ui = window_ui_surface(w);
-    ui_surface_set_scale(ui, (struct css_scale_context){
+    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(w);
+    wui_tk_surface_set_scale(ui, (wui_tk_css_scale_ctx){
         .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
     });
-    ui_surface_resize(ui, (struct vector2i){ .x = 800, .y = 480 });
-    struct ui_scene *scene = window_ui_scene_scratch(w);
-    assert(ui_surface_build_scene(ui, scene));
-    struct ui_debug_view view = {
-        .root = ui_surface_root(ui), .surface = ui, .scene = scene,
+    wui_tk_surface_resize(ui, (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_scene *scene = wui_tk_yasl_ui_scene_scratch(w);
+    assert(wui_tk_surface_build_scene(ui, scene) == WUI_TK_OK);
+    wui_tk_debug_view view = {
+        .root = wui_tk_surface_root(ui), .surface = ui, .scene = scene,
     };
-    assert(ui_debug_lint_scene(&view, NULL, 0) == 0);
+    assert(wui_tk_debug_lint_scene(&view, NULL, 0) == 0);
 
     /* Test double-width and double-height rows in the app. */
     assert(wsap_vtcore_feed(session->term, "\033[1;1H\033#6DoubleWidth\r\n\033#3DoubleTop\r\n\033#4DoubleBottom\r\n", 53, 0));
     assert(wsap_vtcore_snapshot_update(content->snapshot, session->term));
-    struct rect2i vrect = terminal_view_rect(content);
-    const struct font_metrics *met = terminal_font_metrics(content);
+    wui_tk_rect2i vrect = terminal_view_rect(content);
+    const wui_tk_cell_metrics *met = terminal_font_metrics(content);
     /* Cell on row 0 (double width): x position at 2 * cw + 2 must map to column 1 */
-    struct vector2i pt = { .x = vrect.pos.x + 2 * met->cell_w + 2, .y = vrect.pos.y + 4 };
-    struct vector2i c = terminal_cell_at(content, pt);
+    wui_tk_vec2i pt = { .x = vrect.x + 2 * met->cell_w + 2, .y = vrect.y + 4 };
+    wui_tk_vec2i c = terminal_cell_at(content, pt);
     assert(c.x == 1 && c.y == 0);
     /* Cell on row 1 (double height top half): x position at 4 * cw + 2 must map to column 2 */
-    pt.y = vrect.pos.y + met->cell_h + 4;
-    pt.x = vrect.pos.x + 4 * met->cell_w + 2;
+    pt.y = vrect.y + met->cell_h + 4;
+    pt.x = vrect.x + 4 * met->cell_w + 2;
     c = terminal_cell_at(content, pt);
     assert(c.x == 2 && c.y == 1);
 
     /* A click past the right edge of a wide row stays on its last column. */
     int wide_cols = wsap_vtcore_size(session->term).x / 2;
-    pt.y = vrect.pos.y + 4;
-    pt.x = vrect.pos.x + (wide_cols + 5) * 2 * met->cell_w;
+    pt.y = vrect.y + 4;
+    pt.x = vrect.x + (wide_cols + 5) * 2 * met->cell_w;
     c = terminal_cell_at(content, pt);
     assert(c.x == wide_cols - 1 && c.y == 0);
 
     /* The two halves of a wide cell start a different selection. The exact
      * span comes from the terminal core's half-cell rules. */
     {
-        struct rect2i v = terminal_view_rect(content);
+        wui_tk_rect2i v = terminal_view_rect(content);
         int half = met->cell_w / 2;
         char *picked[2] = { NULL, NULL };
         for (int pass = 0; pass < 2; pass++) {
-            int x = v.pos.x + (pass ? half + 1 : 1);
-            struct ui_event down = ui_event_pointer((struct ui_pointer_event){
-                .kind = UI_POINTER_PRESS, .pos = { .x = x, .y = v.pos.y + 4 },
+            int x = v.x + (pass ? half + 1 : 1);
+            wui_tk_ui_event down = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+                .kind = WUI_TK_POINTER_PRESS, .pos = { .x = x, .y = v.y + 4 },
             }, 0);
-            assert(ui_surface_dispatch(ui, &down));
-            struct ui_event drag = ui_event_pointer((struct ui_pointer_event){
-                .kind = UI_POINTER_MOTION,
-                .pos = { .x = v.pos.x + 4 * met->cell_w + 1, .y = v.pos.y + 4 },
+            assert(wui_tk_surface_dispatch(ui, &down));
+            wui_tk_ui_event drag = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+                .kind = WUI_TK_POINTER_MOTION,
+                .pos = { .x = v.x + 4 * met->cell_w + 1, .y = v.y + 4 },
             }, 10);
-            assert(ui_surface_dispatch(ui, &drag));
+            assert(wui_tk_surface_dispatch(ui, &drag));
             assert(wsap_vtcore_has_selection(session->term));
             picked[pass] = wsap_vtcore_selection_text(session->term);
             assert(picked[pass]);
-            struct ui_event up = ui_event_pointer((struct ui_pointer_event){
-                .kind = UI_POINTER_RELEASE, .pos = drag.data.pointer.pos,
+            wui_tk_ui_event up = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+                .kind = WUI_TK_POINTER_RELEASE, .pos = drag.data.pointer.pos,
             }, 20);
-            ui_surface_dispatch(ui, &up);
+            wui_tk_surface_dispatch(ui, &up);
         }
         assert(strcmp(picked[0], picked[1]) != 0);
         wsap_vtcore_text_free(picked[0]);
@@ -313,30 +316,30 @@ int main(void)
     }
 
     /* UI inspector lint check on scene with double-size rows */
-    assert(ui_surface_build_scene(ui, scene));
-    assert(ui_debug_lint_scene(&view, NULL, 0) == 0);
+    assert(wui_tk_surface_build_scene(ui, scene) == WUI_TK_OK);
+    assert(wui_tk_debug_lint_scene(&view, NULL, 0) == 0);
 
     /* A chord that the shell owns sends the key that the user pressed.
      * alt+u = undo sends ESC u, not ^Z. */
-    assert(input_keymap_apply_spec(&w->keymap, "alt+u = undo"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "alt+u = undo"));
     native_key(w, YASL_KEY_U, YASL_MOD_ALT, 'u', 'U', YASL_KEY_TEXT_NONE, NULL);
     expect(fds[0], "\033u");
 
     /* TR_Q types `[` with alt+8. The terminal takes a key that the shell
      * owns, so the shell gets the text of the key also when the key is
      * bound to undo. */
-    assert(input_keymap_apply_spec(&w->keymap, "alt+8 = undo"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "alt+8 = undo"));
     key(w, YASL_KEY_8, YASL_MOD_ALT, '8', '(', "[", YASL_KEY_PRESS);
     expect(fds[0], "[");
-    assert(input_keymap_apply_spec(&w->keymap, "alt+8 = none"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "alt+8 = none"));
 
     /* f5 = cut sends the f5 sequence, not ^X. */
-    assert(input_keymap_apply_spec(&w->keymap, "f5 = cut"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "f5 = cut"));
     key(w, YASL_KEY_F5, 0, 0, 0, NULL, YASL_KEY_PRESS);
     expect(fds[0], "\033[15~");
 
     /* Kitty keyboard mode encodes ctrl+z = undo as the kitty key. */
-    assert(input_keymap_apply_spec(&w->keymap, "ctrl+z = undo"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "ctrl+z = undo"));
     assert(wsap_vtcore_feed(session->term, "\033[>1u", 5, 0));
     key(w, YASL_KEY_Z, YASL_MOD_CTRL, 'z', 'Z', NULL, YASL_KEY_PRESS);
     expect(fds[0], "\033[122;5u");
@@ -350,23 +353,23 @@ int main(void)
 
     /* A shortcut with no key sends nothing. The debug socket `shortcut
      * undo` takes this path. */
-    struct input_event keyless = {
-        .kind = INPUT_SHORTCUT,
-        .shortcut = { .action = INPUT_COMMAND_UNDO },
+    wui_tk_input_event keyless = {
+        .kind = WUI_TK_INPUT_KIND_SHORTCUT,
+        .shortcut = { .action = WUI_TK_COMMAND_UNDO },
     };
-    window_ui_test_route(w, &keyless);
+    wui_tk_yasl_ui_test_route(w, &keyless);
     expect(fds[0], "");
 
     /* f2 = copy with no selection sends the key, not SIGINT. */
     assert(!wsap_vtcore_has_selection(session->term));
-    assert(input_keymap_apply_spec(&w->keymap, "f2 = copy"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "f2 = copy"));
     key(w, YASL_KEY_F2, 0, 0, 0, NULL, YASL_KEY_PRESS);
     expect(fds[0], "\033OQ");
 
     /* A held copy chord with a selection copies once. The press clears the
      * selection, but its repeats and its release still belong to the copy,
      * so the shell gets no ^C. */
-    assert(input_keymap_apply_spec(&w->keymap, "ctrl+c = copy"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "ctrl+c = copy"));
     assert(wsap_vtcore_feed(session->term, "copy me", 7, 0));
     terminal_select_all(content);
     assert(wsap_vtcore_has_selection(session->term));
@@ -397,30 +400,30 @@ int main(void)
      * view. Its chord runs the scoped command and does not reach the
      * shell. */
     {
-        struct ui_surface *keys = window_ui_key_surface(w);
-        struct ui_widget *target = ui_surface_key_target(keys);
+        struct wui_tk_surface *keys = wui_tk_yasl_ui_key_surface(w);
+        struct wui_tk_widget *target = wui_tk_surface_key_target(keys);
         assert(target && target->parent);
-        uint8_t scope = input_command_scope_new();
-        assert(scope != INPUT_COMMAND_SCOPE_APP);
-        struct input_command_registry reg;
-        input_command_registry_init(&reg);
-        input_command_id id = input_command_add(&reg, scope, "probe_k", "Probe K");
-        assert(id != INPUT_COMMAND_NONE);
-        assert(input_keymap_apply_spec_registry(&w->keymap, &reg, scope,
+        uint8_t scope = wui_tk_command_scope_new();
+        assert(scope != WUI_TK_COMMAND_SCOPE_APP);
+        wui_tk_command_registry reg;
+        wui_tk_command_registry_init(&reg);
+        wui_tk_command_id id = wui_tk_command_add(&reg, scope, "probe_k", "Probe K");
+        assert(id != WUI_TK_COMMAND_NONE);
+        assert(wui_tk_keymap_apply_spec_registry(wui_tk_yasl_window_keymap_mut(w), &reg, scope,
                                                 "ctrl+k = probe_k"));
         raw_key(w, YASL_KEY_K, YASL_MOD_CTRL, 'k', 'K', YASL_KEY_PRESS);
         raw_key(w, YASL_KEY_K, YASL_MOD_CTRL, 'k', 'K', YASL_KEY_RELEASE);
         expect(fds[0], "\x0b");
         target->parent->command_scope = scope;
-        assert(ui_surface_command_scope(keys) == scope);
+        assert(wui_tk_surface_command_scope(keys) == scope);
         raw_key(w, YASL_KEY_K, YASL_MOD_CTRL, 'k', 'K', YASL_KEY_PRESS);
         raw_key(w, YASL_KEY_K, YASL_MOD_CTRL, 'k', 'K', YASL_KEY_RELEASE);
         expect(fds[0], "");
         target->parent->command_scope = 0;
-        assert(input_keymap_apply_spec_registry(&w->keymap, &reg, scope,
+        assert(wui_tk_keymap_apply_spec_registry(wui_tk_yasl_window_keymap_mut(w), &reg, scope,
                                                 "ctrl+k = none"));
-        input_command_registry_free(&reg);
-        input_command_scope_release(scope);
+        wui_tk_command_registry_free(&reg);
+        wui_tk_command_scope_release(scope);
     }
 
     /* A repeat of the copy chord with no press in this view still belongs
@@ -436,7 +439,7 @@ int main(void)
     /* In the kitty mode that reports releases, a second app chord inside a
      * held copy does not drop the record of the copy. The shell gets no
      * release of either chord. */
-    assert(input_keymap_apply_spec(&w->keymap, "f3 = font_larger"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "f3 = font_larger"));
     assert(wsap_vtcore_feed(session->term, "\033[>2u", 5, 0));
     terminal_select_all(content);
     raw_key(w, YASL_KEY_C, YASL_MOD_CTRL, 'c', 'C', YASL_KEY_PRESS);
@@ -446,7 +449,7 @@ int main(void)
     raw_key(w, YASL_KEY_C, YASL_MOD_CTRL, 'c', 'C', YASL_KEY_RELEASE);
     expect(fds[0], "");
     assert(wsap_vtcore_feed(session->term, "\033[<u", 4, 0));
-    assert(input_keymap_apply_spec(&w->keymap, "f3 = none"));
+    assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "f3 = none"));
 
     /* A held tab chord switches the tab on its press. Its repeats and its
      * release reach the view of the new tab, which did not see the press.
@@ -468,8 +471,8 @@ int main(void)
                                             tab_fds[i][1]));
             assert(wsap_vtcore_feed(s->term, "\033[>2u", 5, 0));
         }
-        assert(input_keymap_apply_spec(&w->keymap, "ctrl+tab = next_tab"));
-        assert(input_keymap_apply_spec(&w->keymap, "ctrl+shift+w = close_tab"));
+        assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "ctrl+tab = next_tab"));
+        assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "ctrl+shift+w = close_tab"));
 
         app_tabs_select(w, 0);
         drain(w);
@@ -557,7 +560,7 @@ int main(void)
          * comes while the key is held does not take its release. */
         raw_key(other, YASL_KEY_F7, 0, 0, 0, YASL_KEY_PRESS);
         expect(moved_fds[0], "\033[18;1~");
-        assert(input_keymap_apply_spec(&other->keymap, "f7 = scroll_up"));
+        assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(other), "f7 = scroll_up"));
         raw_key(other, YASL_KEY_F7, 0, 0, 0, YASL_KEY_RELEASE);
         expect(moved_fds[0], "\033[18;1:3~");
 
@@ -565,13 +568,13 @@ int main(void)
         raw_key(other, YASL_KEY_F7, 0, 0, 0, YASL_KEY_PRESS);
         raw_key(other, YASL_KEY_F7, 0, 0, 0, YASL_KEY_RELEASE);
         expect(moved_fds[0], "");
-        assert(input_keymap_apply_spec(&other->keymap, "f7 = none"));
+        assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(other), "f7 = none"));
         close(moved_fds[0]);
         close(moved_fds[1]);
     }
 
-    window_close(other);
-    window_close(w);
+    wui_tk_yasl_window_close(other);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&app);
     close(other_fds[0]);
     close(other_fds[1]);

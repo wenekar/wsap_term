@@ -1,15 +1,15 @@
 #define _POSIX_C_SOURCE 200809L
 #include "bench.h"
 #include "app/style.h"
-#include "font/font.h"
-#include "font/glyph_cache.h"
-#include "paint/scene.h"
-#include "render/scene_paint.h"
-#include "ui/css.h"
-#include "ui/damage.h"
-#include "ui/surface.h"
-#include "ui/ui.h"
-#include "ui/widgets/tabbar.h"
+#include <wui_tk/css.h>
+#include <wui_tk/damage.h>
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
+#include <wui_tk/ui.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 
 #include <errno.h>
 #include <math.h>
@@ -24,83 +24,83 @@ static const struct { const char *name, *env; } scenarios[] = {
 enum { IDLE, HOVER, TAB_OPEN, MENU, SCENARIO_COUNT = 4, WARMUP = 50 };
 
 struct fixture {
-    struct ui_surface surface;
-    struct ui_widget root;
-    struct ui_tabbar tabbar;
-    struct ui_list list;
-    struct ui_scene scene;
-    struct ui_damage_tracker damage;
-    struct ui_tab_label tabs[51];
+    wui_tk_surface surface;
+    struct wui_tk_widget root;
+    wui_tk_tabbar tabbar;
+    wui_tk_list list;
+    wui_tk_scene scene;
+    wui_tk_damage_tracker damage;
+    wui_tk_tab_label tabs[51];
     char names[51][24];
-    struct vector2i size;
+    wui_tk_vec2i size;
     uint32_t *pixels;
     uint64_t now_ms;
 };
 
 static bool setup(struct fixture *f, int scenario)
 {
-    f->size = (struct vector2i){ .x = scenario == MENU ? 400 : 1920, .y = 600 };
+    f->size = (wui_tk_vec2i){ .x = scenario == MENU ? 400 : 1920, .y = 600 };
     f->pixels = malloc((size_t)f->size.x * f->size.y * sizeof(*f->pixels));
     if (!f->pixels) return false;
-    ui_surface_init(&f->surface, NULL, NULL);
-    ui_surface_set_sheet(&f->surface, app_style_sheet());
-    ui_surface_set_scale(&f->surface, (struct css_scale_context){
+    wui_tk_surface_init(&f->surface, NULL, NULL);
+    wui_tk_surface_set_sheet(&f->surface, app_style_sheet());
+    wui_tk_surface_set_scale(&f->surface, (wui_tk_css_scale_ctx){
         .dpi_scale = 1, .cell_w = 8, .cell_h = 16,
     });
-    ui_widget_init(&f->root, NULL, NULL);
+    wui_tk_widget_init(&f->root, NULL, NULL);
     int n = scenario == MENU ? 20 : scenario == TAB_OPEN ? 51 : 12;
     for (int i = 0; i < n; i++) {
         snprintf(f->names[i], sizeof(f->names[i]),
                  scenario == MENU ? "Menu item %02d" : "tab%02d", i);
-        f->tabs[i] = (struct ui_tab_label){ .text = f->names[i], .active = i == 0 };
+        f->tabs[i] = (wui_tk_tab_label){ .text = f->names[i], .active = i == 0 };
     }
-    struct ui_widget *child;
+    struct wui_tk_widget *child;
     if (scenario == MENU) {
-        ui_list_init(&f->list);
-        child = ui_list_widget(&f->list);
+        wui_tk_list_init(&f->list);
+        child = wui_tk_list_widget(&f->list);
     } else {
-        ui_tabbar_init(&f->tabbar);
-        child = ui_tabbar_widget(&f->tabbar);
+        wui_tk_tabbar_init(&f->tabbar);
+        child = wui_tk_tabbar_widget(&f->tabbar);
     }
-    if (!ui_widget_add_child(&f->root, child)) return false;
+    if (!wui_tk_widget_add_child(&f->root, child)) return false;
     if (scenario == MENU) {
-        struct ui_list_item items[20];
+        wui_tk_list_item items[20];
         for (int i = 0; i < 20; i++)
-            items[i] = (struct ui_list_item){ .label = f->names[i], .action = i };
-        if (!ui_list_set_items(&f->list, items, 20)) return false;
+            items[i] = (wui_tk_list_item){ .label = f->names[i], .action = i };
+        if (!wui_tk_list_set_items(&f->list, items, 20)) return false;
     } else {
-        ui_tabbar_set_tabs(&f->tabbar, f->tabs, scenario == TAB_OPEN ? 50 : 12);
+        wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, scenario == TAB_OPEN ? 50 : 12);
     }
-    if (!ui_surface_set_root(&f->surface, &f->root)) return false;
-    ui_surface_resize(&f->surface, f->size);
+    if (!wui_tk_surface_set_root(&f->surface, &f->root)) return false;
+    wui_tk_surface_resize(&f->surface, f->size);
     f->now_ms = 500;
-    ui_surface_tick(&f->surface, f->now_ms);
+    wui_tk_surface_tick(&f->surface, f->now_ms);
     return true;
 }
 
 static bool input(struct fixture *f, int scenario, int frame)
 {
     if (scenario == HOVER) {
-        struct rect2i tab;
-        if (!ui_tabbar_tab_rect(&f->tabbar, frame % 12, &tab)) return false;
-        struct ui_event event = ui_event_pointer((struct ui_pointer_event){
-            .kind = UI_POINTER_MOTION,
+        wui_tk_rect2i tab;
+        if (!wui_tk_tabbar_tab_rect(&f->tabbar, frame % 12, &tab)) return false;
+        wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+            .kind = WUI_TK_POINTER_MOTION,
             .pos = { .x = tab.x + tab.width / 2, .y = tab.y + tab.height / 2 },
         }, f->now_ms);
-        return ui_surface_dispatch(&f->surface, &event);
+        return wui_tk_surface_dispatch(&f->surface, &event);
     }
-    if (scenario == TAB_OPEN && frame % UI_TABBAR_RESIZE_ANIM_MS == 0) {
+    if (scenario == TAB_OPEN && frame % WUI_TK_TABBAR_RESIZE_ANIM_MS == 0) {
         if (frame) {
-            if (!ui_tabbar_remove_tab(&f->tabbar, 50)) return false;
-            ui_tabbar_set_tabs(&f->tabbar, f->tabs, 50);
+            if (!wui_tk_tabbar_remove_tab(&f->tabbar, 50)) return false;
+            wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, 50);
             f->now_ms += 1000;
-            ui_surface_tick(&f->surface, f->now_ms);
-            ui_surface_prepare(&f->surface);
+            wui_tk_surface_tick(&f->surface, f->now_ms);
+            wui_tk_surface_prepare(&f->surface);
         }
-        if (!ui_tabbar_insert_tab(&f->tabbar, 50)) return false;
-        ui_tabbar_set_tabs(&f->tabbar, f->tabs, 51);
-        ui_surface_prepare(&f->surface);
-        return ui_tabbar_begin_open(&f->tabbar, 50, f->now_ms);
+        if (!wui_tk_tabbar_insert_tab(&f->tabbar, 50)) return false;
+        wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, 51);
+        wui_tk_surface_prepare(&f->surface);
+        return wui_tk_tabbar_begin_open(&f->tabbar, 50, f->now_ms);
     }
     return true;
 }
@@ -112,24 +112,27 @@ static bool run(int scenario, double *samples, int n)
     if (!setup(&f, scenario)) goto done;
     for (int i = -WARMUP; i < n; i++) {
         if (!input(&f, scenario, i + WARMUP)) goto done;
-        (void)ui_surface_take_frame_request(&f.surface);
+        (void)wui_tk_surface_take_frame_request(&f.surface);
         uint64_t start = bench_now_ns();
-        ui_surface_tick(&f.surface, ++f.now_ms);
-        ui_scene_init(&f.scene);
-        if (!ui_surface_build_scene(&f.surface, &f.scene) || !f.scene.n_ops) goto done;
-        struct ui_damage damage;
-        ui_damage_track(&f.damage, &f.scene, &damage);
-        if (!ui_scene_paint(font_instance_default(), f.pixels, f.size.x, f.size.y, &f.scene))
+        wui_tk_surface_tick(&f.surface, ++f.now_ms);
+        if (wui_tk_scene_reset(&f.scene, wui_tk_rect2f_make(0, 0, 0, 0)) != WUI_TK_OK)
             goto done;
+        if (wui_tk_surface_build_scene(&f.surface, &f.scene) != WUI_TK_OK || !f.scene.op_count ||
+            !wui_tk_scene_is_valid(&f.scene)) goto done;
+        wui_tk_damage damage;
+        wui_tk_damage_track(&f.damage, &f.scene, &damage);
+        wui_tk_render_scene_cpu_clipped(
+            &f.scene, wui_tk_font_instance_default(), NULL,
+            f.pixels, f.size.x, f.size.y, f.size.x, wui_tk_rect2i_make(0, 0, 0, 0));
         uint64_t elapsed = bench_now_ns() - start;
         if (i >= 0) samples[i] = (double)elapsed * 1e-3;
     }
     ok = true;
 done:
-    ui_surface_destroy(&f.surface);
-    ui_widget_destroy(&f.root);
-    ui_scene_destroy(&f.scene);
-    ui_damage_tracker_destroy(&f.damage);
+    wui_tk_surface_destroy(&f.surface);
+    wui_tk_widget_destroy(&f.root);
+    wui_tk_scene_destroy(&f.scene);
+    wui_tk_damage_tracker_destroy(&f.damage);
     free(f.pixels);
     return ok;
 }
@@ -197,7 +200,7 @@ int main(int argc, char **argv)
     }
     double *samples = malloc((size_t)frames * sizeof(*samples));
     if (!samples) return 2;
-    if (!font_system_init()) {
+    if (!wui_tk_cell_font_init()) {
         free(samples);
         return 2;
     }
@@ -218,7 +221,7 @@ int main(int argc, char **argv)
         }
         putchar('\n');
     }
-    font_system_shutdown();
+    wui_tk_cell_font_shutdown();
     free(samples);
     return result;
 }

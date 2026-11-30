@@ -125,7 +125,7 @@ static void test_spawn_term_env(void)
 static void test_window_pixels(void)
 {
     struct pty p = {0};
-    const struct vector2i cell = {.x = 8, .y = 16};
+    const wui_tk_vec2i cell = {.x = 8, .y = 16};
     assert(pty_spawn(&p, &(struct pty_spec){
         .grid = {.x = 80, .y = 24}, .cell_pixels = cell, .command = "/bin/cat",
     }) == 0);
@@ -133,7 +133,7 @@ static void test_window_pixels(void)
     int master = pty_master_fd(&p);
     assert(ioctl(master, TIOCGWINSZ, &size) == 0);
     assert(size.ws_xpixel == 640 && size.ws_ypixel == 384);
-    pty_resize(&p, (struct vector2i){.x = 120, .y = 40}, cell);
+    pty_resize(&p, (wui_tk_vec2i){.x = 120, .y = 40}, cell);
     assert(ioctl(master, TIOCGWINSZ, &size) == 0);
     assert(size.ws_xpixel == 960 && size.ws_ypixel == 640);
     pty_destroy(&p);

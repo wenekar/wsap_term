@@ -17,28 +17,30 @@
 #include <assert.h>
 #include <stdlib.h>
 
-#include "font/font.h"
-#include "render/render.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include <wsap_vtcore/wsap_vtcore.h>
 
-static struct font_instance *test_font_override;
+static wui_tk_font_instance *test_font_override;
 
-static inline struct font_instance *test_font(void)
+static inline wui_tk_font_instance *test_font(void)
 {
-    return test_font_override ? test_font_override : font_instance_default();
+    return test_font_override ? test_font_override : wui_tk_font_instance_default();
 }
 
-static struct renderer *test_oracle_renderer;
+static wui_tk_renderer *test_oracle_renderer;
 
 /* The oracle renderer: no cell cache and no workers. */
-static inline struct renderer *test_oracle(void)
+static inline wui_tk_renderer *test_oracle(void)
 {
     if (!test_oracle_renderer)
-        test_oracle_renderer = renderer_create(&(struct render_options){
-            .threads = RENDER_NONE,
-            .cache_bytes = RENDER_NONE,
+        test_oracle_renderer = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .cpu_threads = WUI_TK_RENDER_NONE,
+            .cache_bytes = WUI_TK_RENDER_NONE,
         });
     assert(test_oracle_renderer);
     return test_oracle_renderer;
@@ -74,18 +76,18 @@ static inline struct render_frame test_grid_frame(const struct terminal_frame *g
         .grid = {
             .frame = grid,
             .font = test_font(),
-            .rect = { .size = { .x = width, .y = height } },
+            .rect = { .width = width, .height = height },
         },
         .ui_font = test_font(),
     };
 }
 
 /* Paints `grid` with no history: every pixel, and no state kept. */
-static inline struct render_result test_draw_once(struct renderer *r, uint32_t *px,
+static inline wui_tk_grid_result test_draw_once(wui_tk_renderer *r, uint32_t *px,
                                                   int width, int height,
                                                   const struct terminal_frame *grid)
 {
-    struct framebuffer target = { .pixels = px, .size = { .x = width, .y = height } };
+    wui_tk_framebuffer target = { .pixels = px, .size = wui_tk_vec2i_make(width, height) };
     struct render_frame frame = test_grid_frame(grid, width, height);
     return render_draw(r, &target, &frame);
 }
@@ -100,57 +102,57 @@ static inline void test_render_paint_full(uint32_t *px, int width, int height,
     wsap_vtcore_snapshot_free(snap);
 }
 
-static struct framebuffer_history test_frame_history;
-static const struct renderer *test_frame_history_owner;
+static wui_tk_framebuffer_history test_frame_history;
+static const wui_tk_renderer *test_frame_history_owner;
 static const uint32_t *test_frame_history_pixels;
-static struct vector2i test_frame_history_size;
+static wui_tk_vec2i test_frame_history_size;
 
-static inline struct render_result test_renderer_paint(struct renderer *r, uint32_t *px,
+static inline wui_tk_grid_result test_renderer_paint(wui_tk_renderer *r, uint32_t *px,
                                                        int width, int height,
                                                        struct wsap_vtcore *term,
                                                        bool cursor_visible)
 {
-    struct vector2i size = { .x = width, .y = height };
+    wui_tk_vec2i size = { .x = width, .y = height };
     if (test_frame_history_owner != r) {
-        framebuffer_history_release(&test_frame_history);
+        wui_tk_framebuffer_history_release(&test_frame_history);
         test_frame_history_owner = r;
         test_frame_history_pixels = NULL;
     }
-    bool fresh = test_frame_history_pixels != px || !vector2i_eq(test_frame_history_size, size);
+    bool fresh = test_frame_history_pixels != px || !wui_tk_vec2i_eq(test_frame_history_size, size);
     test_frame_history_pixels = px;
     test_frame_history_size = size;
     struct wsap_vtcore_snapshot *snap = test_snapshot_of(term);
     struct terminal_frame grid;
     terminal_frame_init(&grid, snap, cursor_visible);
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = px,
         .size = size,
         .fresh = fresh,
         .history = &test_frame_history,
     };
     struct render_frame frame = test_grid_frame(&grid, width, height);
-    struct render_result result = render_draw(r, &target, &frame);
+    wui_tk_grid_result result = render_draw(r, &target, &frame);
     wsap_vtcore_snapshot_free(snap);
     return result;
 }
 
 /* Destroys `r`. It also drops the canvas history of test_renderer_paint(). */
-static inline void test_renderer_destroy(struct renderer *r)
+static inline void test_renderer_destroy(wui_tk_renderer *r)
 {
     if (test_frame_history_owner == r) {
-        framebuffer_history_release(&test_frame_history);
+        wui_tk_framebuffer_history_release(&test_frame_history);
         test_frame_history_owner = NULL;
         test_frame_history_pixels = NULL;
     }
-    renderer_destroy(r);
+    wui_tk_renderer_destroy(r);
 }
 
 static inline void test_frame_helpers_fini(void)
 {
-    framebuffer_history_release(&test_frame_history);
+    wui_tk_framebuffer_history_release(&test_frame_history);
     test_frame_history_owner = NULL;
     test_frame_history_pixels = NULL;
-    renderer_destroy(test_oracle_renderer);
+    wui_tk_renderer_destroy(test_oracle_renderer);
     test_oracle_renderer = NULL;
     test_frame_init(&(struct terminal_frame){0}, NULL, false);
 }

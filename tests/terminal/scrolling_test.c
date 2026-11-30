@@ -12,13 +12,14 @@
 #include "session/session.h"
 #include "terminal/internal.h"
 #include "terminal/terminal.h"
-#include "ui/event.h"
-#include "ui/surface.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/css.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/input.h>
+#include <wui_tk/view.h>
 
 static int scroll_pipe[2];
-static struct window *test_window;
+static wui_tk_yasl_window *test_window;
 
 static void feed(struct wsap_vtcore *term, const char *bytes)
 {
@@ -55,23 +56,23 @@ static void expect_no_bytes(void)
 
 static void scroll(int lines, float delta)
 {
-    struct rect2i view = terminal_view_rect(app_tabs_active(test_window));
+    wui_tk_rect2i view = terminal_view_rect(app_tabs_active(test_window));
     assert(view.width > 0 && view.height > 0);
-    struct vector2i pos = {
+    wui_tk_vec2i pos = {
         .x = view.x + view.width / 2,
         .y = view.y + view.height / 2,
     };
-    struct ui_surface *surface = window_ui_surface(test_window);
-    ui_surface_prepare(surface);
-    struct ui_event event = ui_event_pointer((struct ui_pointer_event){
-        .kind = UI_POINTER_SCROLL,
+    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(test_window);
+    wui_tk_surface_prepare(surface);
+    wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_SCROLL,
         .pos = pos,
-        .button = lines >= 0 ? UI_POINTER_WHEEL_BUTTON
-                             : UI_POINTER_WHEEL_BUTTON + 1,
+        .button = lines >= 0 ? WUI_TK_POINTER_WHEEL_UP
+                             : WUI_TK_POINTER_WHEEL_DOWN,
         .scroll_lines = lines,
         .scroll_delta = delta,
-    }, window_frame_time_ms(test_window));
-    assert(ui_surface_dispatch(surface, &event));
+    }, wui_tk_yasl_window_frame_time_ms(test_window));
+    assert(wui_tk_surface_dispatch(surface, &event));
 }
 
 static void expect_arrows(char key, unsigned lines)
@@ -91,14 +92,15 @@ static void expect_arrows(char key, unsigned lines)
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
-    struct window *w = test_terminal_window(app.app);
+    test_app_init(&app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_yasl_window *w = test_terminal_window(app.app);
     assert(w);
     test_window = w;
-    ui_surface_set_scale(window_ui_surface(w), (struct css_scale_context){
+    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+    wui_tk_surface_set_scale(surface, (wui_tk_css_scale_ctx){
         .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
     });
-    ui_surface_resize(window_ui_surface(w), (struct vector2i){ .x = 800, .y = 480 });
+    wui_tk_surface_resize(surface, (wui_tk_vec2i){ .x = 800, .y = 480 });
     assert(app_tabs_new(w));
     struct session *session = terminal_session(app_tabs_active(w));
     assert(session);
@@ -134,7 +136,7 @@ int main(void)
     scroll(30, 0.0f);
     expect_no_bytes();
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&app);
     close(scroll_pipe[0]);
     close(scroll_pipe[1]);

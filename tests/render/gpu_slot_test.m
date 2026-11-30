@@ -5,9 +5,8 @@
 #include <stdio.h>
 #include <unistd.h>
 
-#include "paint/framebuffer.h"
-#include "render/gpu/gpu.h"
-#include "render/render.h"
+#include <wui_tk/gpu.h>
+#include <wui_tk/grid.h>
 #include "terminal/render/term_render.h"
 
 /*
@@ -109,11 +108,12 @@ enum { CANVAS = 64 };
 
 struct fixture {
     id<MTLDevice> device;
-    struct render_gpu *gpu;
+    wui_tk_gpu_context *gpu;
     TestDrawable *drawable;
     uint32_t *pixels;
     /* The drawable that the next frame gets, or NULL for none. */
     TestDrawable *next;
+    wui_tk_gpu_target_desc desc;
     int acquires;
 };
 
@@ -122,12 +122,18 @@ static void *acquire(void *ud)
 {
     struct fixture *f = ud;
     f->acquires++;
-    return f->next;
+    if (!f->next)
+        return NULL;
+    f->desc = (wui_tk_gpu_target_desc){
+        .metal_layer = (__bridge void *)f->next.layer,
+        .userdata = (__bridge void *)f->next,
+    };
+    return &f->desc;
 }
 
 /* Draws one frame with no grid and no UI: the backend clears the drawable.
  * `drawable` is what the layer offers the frame, or NULL for none. */
-static enum render_gpu_status draw_with(struct fixture *f, struct framebuffer *fb,
+static wui_tk_gpu_grid_status draw_with(struct fixture *f, wui_tk_framebuffer *fb,
                                         TestDrawable *drawable)
 {
     static const struct render_frame frame = { .base = 0xFF203040u, .repaint = true };
@@ -138,27 +144,27 @@ static enum render_gpu_status draw_with(struct fixture *f, struct framebuffer *f
     return render_gpu_draw(f->gpu, NULL, fb, &frame);
 }
 
-static enum render_gpu_status draw(struct fixture *f, struct framebuffer *fb)
+static wui_tk_gpu_grid_status draw(struct fixture *f, wui_tk_framebuffer *fb)
 {
     return draw_with(f, fb, f->drawable);
 }
 
 /* Draws until the backend had a free slot, so the checks below do not depend on
  * how many frames the GPU still reads. */
-static enum render_gpu_status draw_in_slot(struct fixture *f, struct framebuffer *fb)
+static wui_tk_gpu_grid_status draw_in_slot(struct fixture *f, wui_tk_framebuffer *fb)
 {
     for (int attempt = 0; attempt < 2000; attempt++) {
-        enum render_gpu_status status = draw(f, fb);
-        if (f->acquires || status != RENDER_GPU_DROPPED)
+        wui_tk_gpu_grid_status status = draw(f, fb);
+        if (f->acquires || status != WUI_TK_GPU_GRID_DROPPED)
             return status;
         usleep(1000);
     }
-    return RENDER_GPU_UNUSED;
+    return WUI_TK_GPU_GRID_UNUSED;
 }
 
-static struct framebuffer frame_of(struct fixture *f)
+static wui_tk_framebuffer frame_of(struct fixture *f)
 {
-    return (struct framebuffer){
+    return (wui_tk_framebuffer){
         .pixels = f->pixels,
         .size = { .x = CANVAS, .y = CANVAS },
         .fresh = true,
@@ -172,25 +178,28 @@ static struct framebuffer frame_of(struct fixture *f)
 static void test_late_acquire(struct fixture *f)
 {
     frame_tests_ran++;
-    struct framebuffer fb = frame_of(f);
+    wui_tk_framebuffer fb = frame_of(f);
     assert(!fb.drawable);
-    assert(draw_in_slot(f, &fb) == RENDER_GPU_PRESENTED);
+    assert(draw_in_slot(f, &fb) == WUI_TK_GPU_GRID_PRESENTED);
     assert(f->acquires == 1);
-    assert(fb.drawable == f->drawable);
+    assert(fb.drawable == &f->desc &&
+           ((const wui_tk_gpu_target_desc *)fb.drawable)->userdata == (__bridge void *)f->drawable);
 }
 
 /* No drawable means no frame, and the slot goes back to the renderer. */
 static void test_no_drawable(struct fixture *f)
 {
     frame_tests_ran++;
-    struct framebuffer fb = frame_of(f);
+    wui_tk_framebuffer fb = frame_of(f);
     for (int attempt = 0; attempt < 2000; attempt++) {
-        if (draw_with(f, &fb, NULL) == RENDER_GPU_DROPPED && f->acquires) {
+        if (draw_with(f, &fb, NULL) == WUI_TK_GPU_GRID_DROPPED && f->acquires) {
             assert(!fb.drawable);
             /* The slot came back: a later frame is presented. */
-            assert(draw_in_slot(f, &fb) == RENDER_GPU_PRESENTED);
+            assert(draw_in_slot(f, &fb) == WUI_TK_GPU_GRID_PRESENTED);
             assert(f->acquires == 1);
-            assert(fb.drawable == f->drawable);
+            assert(fb.drawable == &f->desc &&
+                   ((const wui_tk_gpu_target_desc *)fb.drawable)->userdata ==
+                       (__bridge void *)f->drawable);
             return;
         }
         usleep(1000);
@@ -206,16 +215,20 @@ static void test_size_race(struct fixture *f)
     TestDrawable *wrong = [[TestDrawable alloc] initWithDevice:f->device
                                                           size:CGSizeMake(CANVAS * 2, CANVAS * 2)];
     assert(wrong);
-    struct framebuffer fb = frame_of(f);
+    wui_tk_framebuffer fb = frame_of(f);
     for (int attempt = 0; attempt < 2000; attempt++) {
-        if (draw_with(f, &fb, wrong) == RENDER_GPU_DROPPED && f->acquires) {
-            assert(fb.drawable == wrong);
+        if (draw_with(f, &fb, wrong) == WUI_TK_GPU_GRID_DROPPED && f->acquires) {
+            assert(fb.drawable == &f->desc &&
+                   ((const wui_tk_gpu_target_desc *)fb.drawable)->userdata ==
+                       (__bridge void *)wrong);
             [wrong release];
             /* The slot came back: a frame of the frame size is presented, and
              * it takes the drawable of that size. */
-            assert(draw_in_slot(f, &fb) == RENDER_GPU_PRESENTED);
+            assert(draw_in_slot(f, &fb) == WUI_TK_GPU_GRID_PRESENTED);
             assert(f->acquires == 1);
-            assert(fb.drawable == f->drawable);
+            assert(fb.drawable == &f->desc &&
+                   ((const wui_tk_gpu_target_desc *)fb.drawable)->userdata ==
+                       (__bridge void *)f->drawable);
             return;
         }
         usleep(1000);
@@ -236,24 +249,26 @@ static void test_size_race(struct fixture *f)
 static void test_slot_pressure(struct fixture *f)
 {
     frame_tests_ran++;
-    struct framebuffer fb = frame_of(f);
+    wui_tk_framebuffer fb = frame_of(f);
     bool full = false;
     for (int attempt = 0; attempt < 400 && !full; attempt++) {
-        enum render_gpu_status status = draw(f, &fb);
-        if (status == RENDER_GPU_PRESENTED) {
+        wui_tk_gpu_grid_status status = draw(f, &fb);
+        if (status == WUI_TK_GPU_GRID_PRESENTED) {
             /* A presented frame takes one drawable, after the frame data. */
             assert(f->acquires == 1);
-            assert(fb.drawable == f->drawable);
+            assert(fb.drawable == &f->desc &&
+                   ((const wui_tk_gpu_target_desc *)fb.drawable)->userdata ==
+                       (__bridge void *)f->drawable);
             continue;
         }
-        assert(status == RENDER_GPU_DROPPED);
+        assert(status == WUI_TK_GPU_GRID_DROPPED);
         /* The frame of this size dropped before it took a drawable, so no slot
          * was free. */
         assert(!f->acquires);
         assert(!fb.drawable);
         full = true;
         /* The slots come back when the GPU is done, and the frame goes out. */
-        assert(draw_in_slot(f, &fb) == RENDER_GPU_PRESENTED);
+        assert(draw_in_slot(f, &fb) == WUI_TK_GPU_GRID_PRESENTED);
         assert(f->acquires == 1);
     }
     if (!full)
@@ -263,10 +278,12 @@ static void test_slot_pressure(struct fixture *f)
 int main(void)
 {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    struct render_gpu *gpu = render_gpu_new();
-    if (!device || !gpu) {
+    wui_tk_gpu_context *gpu = wui_tk_gpu_create(NULL);
+    wui_tk_gpu_native_handles handles = {0};
+    if (!device || !gpu || !wui_tk_gpu_get_native_handles(gpu, &handles) ||
+        handles.backend != WUI_TK_GPU_BACKEND_METAL) {
         fprintf(stderr, "skip: no Metal device\n");
-        render_gpu_free(gpu);
+        wui_tk_gpu_destroy(gpu);
         if (!gpu && device)
             [device release];
         return TEST_SKIP_STATUS;
@@ -288,7 +305,7 @@ int main(void)
 
     free(f.pixels);
     [f.drawable release];
-    render_gpu_free(f.gpu);
+    wui_tk_gpu_destroy(f.gpu);
     [device release];
     if (!frame_tests_ran) {
         fprintf(stderr, "gpu_slot_test: no frame test ran, skipped\n");

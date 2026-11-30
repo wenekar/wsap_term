@@ -10,12 +10,12 @@
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
-#include "font/font.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
 #include "session/session.h"
 #include "terminal/terminal.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/window.h"
-#include "yasl/yasl.h"
+#include <yasl/yasl.h>
 
 static int reply_pipe[2];
 
@@ -50,11 +50,11 @@ static void expect_no_reply(void)
 }
 
 /* CSI 14 t and CSI 16 t report the font cell size at each font change. */
-static void cell_pixels_test(struct window *w, struct session *session)
+static void cell_pixels_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
-    const struct font_metrics *m = font_instance_metrics(terminal_font(content));
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(terminal_font(content));
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(session->term);
     char want[64];
 
@@ -69,7 +69,7 @@ static void cell_pixels_test(struct window *w, struct session *session)
 
     terminal_adjust_font_size(content, 2);
     app_tabs_relayout(w);
-    m = font_instance_metrics(terminal_font(content));
+    m = wui_tk_font_instance_metrics(terminal_font(content));
     size = wsap_vtcore_size(session->term);
     snprintf(want, sizeof(want), "\033[6;%d;%dt", m->cell_h, m->cell_w);
     feed(session->term, "\033[16t");
@@ -82,7 +82,7 @@ static void cell_pixels_test(struct window *w, struct session *session)
 
 /* A theme change reports one color scheme. A host preference wins over the
  * theme colors. */
-static void color_scheme_test(struct window *w, struct session *session)
+static void color_scheme_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct wsap_vtcore_theme light, dark;
     wsap_vtcore_theme_default(&light);
@@ -117,7 +117,7 @@ static void color_scheme_test(struct window *w, struct session *session)
 }
 
 /* Text blink follows the app clock. The snapshot text does not change. */
-static void text_blink_test(struct window *w, struct session *session)
+static void text_blink_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
@@ -152,7 +152,7 @@ static void text_blink_test(struct window *w, struct session *session)
 }
 
 /* A frame without terminal_prepare() updates the snapshot itself. */
-static void frame_source_alone_test(struct window *w, struct session *session)
+static void frame_source_alone_test(wui_tk_yasl_window *w, struct session *session)
 {
     feed(session->term, "\033[2J\033[Hplain");
     struct terminal_frame_source source;
@@ -167,8 +167,8 @@ static void frame_source_alone_test(struct window *w, struct session *session)
 int main(void)
 {
     struct test_app app;
-    test_app_init(&app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
-    struct window *w = test_terminal_window(app.app);
+    test_app_init(&app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
+    wui_tk_yasl_window *w = test_terminal_window(app.app);
     assert(w && app_tabs_new(w));
     struct session *session = terminal_session(app_tabs_active(w));
     assert(session);
@@ -179,7 +179,7 @@ int main(void)
     text_blink_test(w, session);
     frame_source_alone_test(w, session);
 
-    window_close(w);
+    wui_tk_yasl_window_close(w);
     test_app_fini(&app);
     close(reply_pipe[0]);
     close(reply_pipe[1]);

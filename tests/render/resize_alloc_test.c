@@ -6,11 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ui/yasl/stats.h"
-#include "font/font.h"
+#include <wui_tk/color.h>
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/render.h>
 #include "yasl/yasl.h"
-#include "render/cpu/pool.h"
-#include "render/render.h"
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include "term_api.h"
@@ -90,36 +92,37 @@ static const int nsizes = (int)(sizeof(sizes) / sizeof(sizes[0]));
  * frame is fresh, as in the window. Every third frame has no history, as a
  * thumbnail has.
  */
-static void paint(struct frame_stats *st, struct renderer *r,
-                  struct framebuffer_history *history,
+static void paint(wui_tk_yasl_frame_stats *st, wui_tk_renderer *r,
+                  wui_tk_framebuffer_history *history,
                   const struct terminal_frame *grid, uint8_t *pool, int i,
                   int cw, int ch)
 {
     size_t off = (i & 1) ? (size_t)cw * 4 * (size_t)ch : 0;
-    frame_stats_tick(st);
-    render_begin(st);
-    struct framebuffer target = {
+    wui_tk_yasl_frame_stats_tick(st);
+    wui_tk_yasl_render_begin(st);
+    wui_tk_framebuffer target = {
         .pixels = (uint32_t *)(pool + off),
-        .size = { .x = cw, .y = ch },
+        .size = wui_tk_vec2i_make(cw, ch),
         .fresh = true,
         .history = i % 3 ? history : NULL,
     };
     struct render_frame frame = {
         .base = 0xFF202020u,
-        .grid = { .frame = grid, .rect = { .pos = { .y = 24 }, .size = target.size } },
+        .grid = { .frame = grid, .rect = { .y = 24, .width = target.size.x,
+                                           .height = target.size.y } },
     };
     (void)render_draw(r, &target, &frame);
-    render_end_and_count_frame(st);
+    wui_tk_yasl_render_end_and_count_frame(st);
 }
 
 /* Paints the warm-up and the churn. Returns the allocations of the churn. */
-static unsigned long churn(const struct render_options *opt, const struct terminal_frame *grid,
+static unsigned long churn(const wui_tk_renderer_desc *opt, const struct terminal_frame *grid,
                            uint8_t *pool, unsigned *resizes_out)
 {
-    struct renderer *r = renderer_create(opt);
+    wui_tk_renderer *r = wui_tk_renderer_create(opt);
     assert(r);
-    struct framebuffer_history history = {0};
-    struct frame_stats st = { .started_ns = yasl_time_ns(), .frame_min_ms = 1e18 };
+    wui_tk_framebuffer_history history = {0};
+    wui_tk_yasl_frame_stats st = { .started_ns = yasl_time_ns(), .frame_min_ms = 1e18 };
 
     for (int i = 0; i < nsizes * 6; i++)
         paint(&st, r, &history, grid, pool, i, sizes[i % nsizes][0], sizes[i % nsizes][1]);
@@ -139,15 +142,19 @@ static unsigned long churn(const struct render_options *opt, const struct termin
     }
     atomic_store(&counting, 0);
 
-    framebuffer_history_release(&history);
-    renderer_destroy(r);
+    wui_tk_framebuffer_history_release(&history);
+    wui_tk_renderer_destroy(r);
     *resizes_out = resizes;
     return atomic_load(&allocs);
 }
 
 int main(void)
 {
-    render_init();
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    assert(wui_tk_cell_font_init());
     struct wsap_vtcore *term = tt_new(100, 30);
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     assert(term && snap);
@@ -167,10 +174,10 @@ int main(void)
 
     static const struct {
         const char *name;
-        struct render_options opt;
+        wui_tk_renderer_desc opt;
     } cases[] = {
         { "default threads", {0} },
-        { "most workers", { .threads = POOL_WORKERS_MAX } },
+        { "most workers", { .cpu_threads = 15 } },
     };
     int failed = 0;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -195,6 +202,8 @@ int main(void)
     wsap_vtcore_snapshot_free(snap);
     wsap_vtcore_free(term);
     free(pool);
-    render_shutdown();
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     return failed;
 }

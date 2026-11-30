@@ -3,14 +3,14 @@
 
 #include <stdbool.h>
 
-#include "paint/scene.h"
+#include <wui_tk/font.h>
+#include <wui_tk/scene.h>
 
 struct app;
-struct font_instance;
 struct wsap_vtcore;
 
-bool app_thumbnail_capture(void *ud, void **state, struct font_instance *font,
-                           struct wsap_vtcore *term, int width, struct ui_image *image);
+bool app_thumbnail_capture(void *ud, void **state, wui_tk_font_instance *font,
+                           struct wsap_vtcore *term, int width, wui_tk_image_ref *image);
 void app_thumbnail_release(void *state);
 
 #endif

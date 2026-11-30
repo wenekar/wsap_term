@@ -6,8 +6,7 @@
 #include "pty/internal.h"
 #include "pty/shell.h"
 #include "pty/sync.h"
-#include "platform/platform.h"
-#include "util/proc.h"
+#include <wui_tk/platform.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,14 +39,14 @@ static void terminfo_dirs(char *out, size_t n)
         ti_strcat(out, n, ":");
     }
     char bundle_dir[4096];
-    if (platform_resource_dir(bundle_dir, sizeof(bundle_dir)) == 0) {
+    if (wui_tk_platform_resource_dir(bundle_dir, sizeof(bundle_dir)) == 0) {
         ti_strcat(out, n, bundle_dir);
         ti_strcat(out, n, "/terminfo:");
     }
 #ifdef WSAP_DATADIR
     ti_strcat(out, n, WSAP_DATADIR "/terminfo:");
 #endif
-    const char *home = proc_home_dir();
+    const char *home = wui_tk_proc_home_dir();
     if (home && home[0]) {
         ti_strcat(out, n, home);
         ti_strcat(out, n, "/.local/share/terminfo:");
@@ -74,7 +73,7 @@ static bool terminfo_resolves(const char *name, const char *dirs)
     const char *ti = getenv("TERMINFO");
     if (ti && ti[0] && ti_db_has(ti, strlen(ti), name))
         return true;
-    const char *home = proc_home_dir();
+    const char *home = wui_tk_proc_home_dir();
     if (home && home[0]) {
         char user_db[4096];
         int w = snprintf(user_db, sizeof(user_db), "%s/.terminfo", home);
@@ -115,14 +114,14 @@ static void set_terminal_env(struct pty_env *env, const char *preferred_locale)
         pty_env_get(env, "LC_CTYPE"))
         return;
     char locale[128];
-    platform_locale_default(locale, sizeof(locale));
+    wui_tk_platform_locale_default(locale, sizeof(locale));
     pty_env_set(env, "LANG", locale);
 }
 
 static void set_preload_env(struct pty_env *env)
 {
     char exe_dir[4096] = { 0 };
-    if (platform_exe_path(exe_dir, sizeof(exe_dir)) != 0)
+    if (wui_tk_platform_exe_path(exe_dir, sizeof(exe_dir)) != 0)
         return;
     char *last_slash = strrchr(exe_dir, '/');
     if (!last_slash)
@@ -271,7 +270,7 @@ int pty_plan_init(struct pty_plan *plan, const struct pty_spec *spec)
     if (spec->cwd && spec->cwd[0] && !(plan->cwd = strdup(spec->cwd)))
         return -1;
     char cur[4096];
-    const char *home = proc_home_dir();
+    const char *home = wui_tk_proc_home_dir();
     if (getcwd(cur, sizeof(cur)) && !strcmp(cur, "/") && home && home[0] &&
         !(plan->cwd_fallback = strdup(home)))
         return -1;

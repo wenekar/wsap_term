@@ -2,12 +2,15 @@
 #include <string.h>
 
 #include "app/tabs/internal.h"
-#include "ui/surface.h"
+#include <wui_tk/color.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 
-struct app_tabs *app_tabs_of(const struct window *w)
+struct app_tabs *app_tabs_of(const wui_tk_yasl_window *w)
 {
-    return w && window_ui_kind(w) == &app_tabs_kind
-        ? window_ui_content(w) : NULL;
+    return w && wui_tk_yasl_ui_kind(w) == &app_tabs_kind
+        ? wui_tk_yasl_ui_content(w) : NULL;
 }
 
 struct app_tab *app_tabs_entry(const struct app_tabs *tabs, int index)
@@ -45,17 +48,17 @@ int app_tabs_index_of(const struct app_tabs *tabs, app_tab_id id)
     return -1;
 }
 
-void *app_tabs_active(const struct window *w)
+void *app_tabs_active(const wui_tk_yasl_window *w)
 {
     return app_tabs_active_entry(app_tabs_of(w));
 }
 
-int app_tabs_count(const struct window *w)
+int app_tabs_count(const wui_tk_yasl_window *w)
 {
     return app_tabs_live_count(app_tabs_of(w));
 }
 
-int app_tabs_active_index(const struct window *w)
+int app_tabs_active_index(const wui_tk_yasl_window *w)
 {
     const struct app_tabs *tabs = app_tabs_of(w);
     return tabs ? tabs->active : -1;
@@ -63,17 +66,17 @@ int app_tabs_active_index(const struct window *w)
 
 static int bar_css_height(const struct app_tabs *tabs)
 {
-    return tabs ? ui_tabbar_bar_height(&tabs->tabbar) : 0;
+    return tabs ? wui_tk_tabbar_bar_height(&tabs->tabbar) : 0;
 }
 
 /* Returns the height of the title bar strip of `tabs` with or without the
  * tab bar, or 0 without a strip. */
 static int strip_height(const struct app_tabs *tabs, bool tabbar)
 {
-    int titlebar = tabs ? window_titlebar(tabs->window).height : 0;
+    int titlebar = tabs ? wui_tk_yasl_window_titlebar(tabs->window).height : 0;
     if (titlebar <= 0)
         return 0;
-    return tabbar ? geom_max_i(titlebar, bar_css_height(tabs)) : titlebar;
+    return tabbar ? wui_tk_max_i32(titlebar, bar_css_height(tabs)) : titlebar;
 }
 
 int app_tabs_strip_height(const struct app_tabs *tabs)
@@ -81,7 +84,7 @@ int app_tabs_strip_height(const struct app_tabs *tabs)
     return strip_height(tabs, tabs && tabs->count >= 2);
 }
 
-int app_tabs_bar_height(const struct window *w)
+int app_tabs_bar_height(const wui_tk_yasl_window *w)
 {
     const struct app_tabs *tabs = app_tabs_of(w);
     int strip = app_tabs_strip_height(tabs);
@@ -92,7 +95,7 @@ int app_tabs_bar_height(const struct window *w)
     return bar_css_height(tabs);
 }
 
-bool app_tabs_is(const struct window *w)
+bool app_tabs_is(const wui_tk_yasl_window *w)
 {
     return app_tabs_of(w) != NULL;
 }
@@ -102,7 +105,7 @@ void app_tabs_update_title(struct app_tabs *tabs)
     if (!tabs || !tabs->window)
         return;
     struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
-    window_set_title(tabs->window, app_tab_title(entry));
+    wui_tk_yasl_window_set_title(tabs->window, app_tab_title(entry));
 }
 
 void app_tabs_publish(struct app_tabs *tabs)
@@ -112,7 +115,7 @@ void app_tabs_publish(struct app_tabs *tabs)
     int n = tabs->count;
     if (n > tabs->labels_cap) {
         size_t want = (size_t)n < 8 ? 8 : (size_t)n;
-        struct ui_tab_label *labels =
+        wui_tk_tab_label *labels =
             realloc(tabs->labels, want * sizeof(*labels));
         if (!labels)
             return;
@@ -123,12 +126,12 @@ void app_tabs_publish(struct app_tabs *tabs)
         const struct app_tab *entry = app_tabs_entry(tabs, i);
         const char *text = !entry ? NULL
             : entry->content ? app_tab_title(entry) : entry->label;
-        tabs->labels[i] = (struct ui_tab_label){
+        tabs->labels[i] = (wui_tk_tab_label){
             .text = text && text[0] ? text : "",
             .active = i == tabs->active && app_tab_is_live(entry),
         };
     }
-    ui_tabbar_set_tabs(&tabs->tabbar, tabs->labels, n);
+    wui_tk_tabbar_set_tabs(&tabs->tabbar, tabs->labels, n);
 }
 
 void app_tabs_mount_content(struct app_tabs *tabs)
@@ -138,12 +141,12 @@ void app_tabs_mount_content(struct app_tabs *tabs)
     struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
     void *content = entry ? entry->content : NULL;
     const struct app_tab_content_ops *ops = entry ? entry->ops : NULL;
-    struct ui_surface *surface = tabs->window ? window_ui_surface(tabs->window) : NULL;
+    wui_tk_surface *surface = tabs->window ? wui_tk_yasl_ui_surface(tabs->window) : NULL;
     /* The keyboard falls back to the input widget of the active content. */
     if (surface)
-        ui_surface_set_default_focus(surface,
+        wui_tk_surface_set_default_focus(surface,
             ops && ops->input ? ops->input(content) : NULL);
-    struct ui_widget *want = ops && ops->widget ? ops->widget(content) : NULL;
+    wui_tk_widget *want = ops && ops->widget ? ops->widget(content) : NULL;
     if (want == tabs->mounted)
         return;
     if (tabs->mounted) {
@@ -152,17 +155,17 @@ void app_tabs_mount_content(struct app_tabs *tabs)
             app_tab_model_find(tabs->spec.model, tabs->mounted_content);
         if (gone && gone->content != content && gone->ops->unmount)
             gone->ops->unmount(gone->content);
-        ui_widget_remove_child(&tabs->root, tabs->mounted);
+        wui_tk_widget_remove_child(&tabs->root, tabs->mounted);
     }
     tabs->mounted = NULL;
     tabs->mounted_content = NULL;
     if (want) {
-        ui_widget_insert_child(&tabs->root, want,
-                               ui_tabbar_widget(&tabs->tabbar));
+        wui_tk_widget_insert_child(&tabs->root, want,
+                                   wui_tk_tabbar_widget(&tabs->tabbar));
         tabs->mounted = want;
         tabs->mounted_content = content;
     }
-    ui_widget_invalidate(&tabs->root, UI_WIDGET_INVALIDATE_MEASURE);
+    wui_tk_widget_invalidate_flags(&tabs->root, WUI_TK_WIDGET_INVALIDATE_MEASURE);
 }
 
 /* Runs an optional content call. A content leaves a call NULL when it has no
@@ -205,7 +208,7 @@ static int insert_entry(struct app_tabs *tabs, app_tab_id id, int slot)
     }
     if (slot < 0 || slot > tabs->count)
         slot = tabs->count;
-    if (!ui_tabbar_insert_tab(&tabs->tabbar, slot))
+    if (!wui_tk_tabbar_insert_tab(&tabs->tabbar, slot))
         return -1;
     memmove(&tabs->ids[slot + 1], &tabs->ids[slot],
             (size_t)(tabs->count - slot) * sizeof(*tabs->ids));
@@ -231,7 +234,7 @@ static app_tab_id detach_entry(struct app_tabs *tabs, int index)
             (size_t)(tabs->count - index - 1) * sizeof(*tabs->ids));
     tabs->count--;
     tabs->ids[tabs->count] = 0;
-    ui_tabbar_remove_tab(&tabs->tabbar, index);
+    wui_tk_tabbar_remove_tab(&tabs->tabbar, index);
     if (tabs->active > index)
         tabs->active--;
     else if (tabs->active == index)
@@ -251,19 +254,19 @@ static int next_live_entry(const struct app_tabs *tabs, int index)
     return -1;
 }
 
-void app_tabs_relayout(struct window *w)
+void app_tabs_relayout(wui_tk_yasl_window *w)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (!tabs)
         return;
     app_tabs_mount_content(tabs);
-    window_ui_relayout(w);
+    wui_tk_yasl_ui_relayout(w);
     app_tabs_commit_geometry(tabs);
 }
 
-static struct vector2i new_content_size(const struct app_tabs *tabs)
+static wui_tk_vec2i new_content_size(const struct app_tabs *tabs)
 {
-    struct vector2i size = window_size(tabs->window);
+    wui_tk_vec2i size = wui_tk_yasl_window_size(tabs->window);
     bool tabbar = tabs->count + 1 >= 2;
     int reserve = strip_height(tabs, tabbar);
     if (!reserve && tabbar)
@@ -295,15 +298,15 @@ void app_tabs_content_report(struct app_tab_model *model, void *content,
     case APP_TAB_CONTENT_OUTPUT:
         if (app_tabs_active_entry(tabs) != content)
             return;
-        if (window_surface(tabs->window))
-            window_redraw(tabs->window);
+        if (wui_tk_yasl_window_surface(tabs->window))
+            wui_tk_yasl_window_redraw(tabs->window);
         return;
     case APP_TAB_CONTENT_TITLE:
         if (app_tabs_active_entry(tabs) == content)
             app_tabs_update_title(tabs);
         app_tabs_publish(tabs);
-        if (window_surface(tabs->window))
-            window_redraw(tabs->window);
+        if (wui_tk_yasl_window_surface(tabs->window))
+            wui_tk_yasl_window_redraw(tabs->window);
         return;
     case APP_TAB_CONTENT_EXIT:
         if (!app_tab_is_live(entry))
@@ -321,7 +324,7 @@ static int active_font_size(const struct app_tabs *tabs)
         ? entry->ops->font_size(entry->content) : 0;
 }
 
-bool app_tabs_new_in(struct window *window, const char *cwd)
+bool app_tabs_new_in(wui_tk_yasl_window *window, const char *cwd)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!tabs || !tabs->spec.create_content || !tabs->spec.content_ops)
@@ -343,11 +346,11 @@ bool app_tabs_new_in(struct window *window, const char *cwd)
     tabs->active = slot;
     app_tabs_publish(tabs);
     if (app_tabs_live_count(tabs) > 1)
-        ui_tabbar_begin_open(&tabs->tabbar, slot, window_frame_time_ms(window));
+        wui_tk_tabbar_begin_open(&tabs->tabbar, slot, wui_tk_yasl_window_frame_time_ms(window));
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
-    if (window_surface(window))
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window))
+        wui_tk_yasl_window_redraw(window);
     return true;
 }
 
@@ -361,14 +364,14 @@ static const char *app_tabs_active_cwd(const struct app_tabs *tabs, char *out,
     return entry->ops->cwd(entry->content, out, size) ? out : NULL;
 }
 
-bool app_tabs_new(struct window *window)
+bool app_tabs_new(wui_tk_yasl_window *window)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     char cwd[4096];
     return app_tabs_new_in(window, app_tabs_active_cwd(tabs, cwd, sizeof(cwd)));
 }
 
-bool app_tabs_new_window(struct window *window)
+bool app_tabs_new_window(wui_tk_yasl_window *window)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!tabs || !tabs->spec.open_window)
@@ -376,36 +379,36 @@ bool app_tabs_new_window(struct window *window)
     char cwd_buf[4096];
     const char *cwd = app_tabs_active_cwd(tabs, cwd_buf, sizeof(cwd_buf));
     return tabs->spec.open_window(tabs->spec.ud, 0, cwd,
-                                  window_size(window)) != NULL;
+                                  wui_tk_yasl_window_size(window)) != NULL;
 }
 
-static void close_window_post(struct ui_surface *surface, void *userdata)
+static void close_window_post(wui_tk_surface *surface, void *userdata)
 {
     (void)surface;
-    window_close(userdata);
+    wui_tk_yasl_window_close(userdata);
 }
 
 /* Closes `window`. A close that runs inside a UI dispatch posts the call,
  * because the window surface frees its storage. */
-static void close_window_later(struct window *window)
+static void close_window_later(wui_tk_yasl_window *window)
 {
-    struct ui_surface *surface = window_ui_surface(window);
-    if (!surface || !ui_surface_busy(surface)) {
-        window_close(window);
+    wui_tk_surface *surface = wui_tk_yasl_ui_surface(window);
+    if (!surface || !wui_tk_surface_busy(surface)) {
+        wui_tk_yasl_window_close(window);
         return;
     }
     /* The close must not run inside the dispatch. Without memory for the
      * queue the window stays open. */
-    (void)ui_surface_post(surface, close_window_post, window);
+    (void)wui_tk_surface_post(surface, close_window_post, window);
 }
 
-void app_tabs_close(struct window *window, int index)
+void app_tabs_close(wui_tk_yasl_window *window, int index)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     struct app_tab *entry = app_tabs_entry(tabs, index);
     if (!app_tab_is_live(entry))
         return;
-    uint64_t now = window_frame_time_ms(window);
+    uint64_t now = wui_tk_yasl_window_frame_time_ms(window);
     bool active = index == tabs->active;
     /* The entry becomes a closing display entry. It keeps the content until
      * the app retires it, so no callback frees the content. */
@@ -416,7 +419,7 @@ void app_tabs_close(struct window *window, int index)
         tabs->active = next_live_entry(tabs, index);
     bool more = app_tabs_live_count(tabs) > 0;
     if (more)
-        ui_tabbar_begin_close(&tabs->tabbar, index, now);
+        wui_tk_tabbar_begin_close(&tabs->tabbar, index, now);
     app_tabs_publish(tabs);
     if (!more) {
         app_tabs_mount_content(tabs);
@@ -426,13 +429,13 @@ void app_tabs_close(struct window *window, int index)
     /* Keep the bar reservation until the app retires the closing entry. */
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
-    if (window_surface(window)) {
-        window_repaint_all(window);
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window)) {
+        wui_tk_yasl_window_repaint_all(window);
+        wui_tk_yasl_window_redraw(window);
     }
 }
 
-void app_tabs_select(struct window *window, int index)
+void app_tabs_select(wui_tk_yasl_window *window, int index)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!app_tab_is_live(app_tabs_entry(tabs, index)) || index == tabs->active)
@@ -441,13 +444,13 @@ void app_tabs_select(struct window *window, int index)
     app_tabs_publish(tabs);
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
-    if (window_surface(window)) {
-        window_repaint_all(window);
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window)) {
+        wui_tk_yasl_window_repaint_all(window);
+        wui_tk_yasl_window_redraw(window);
     }
 }
 
-void app_tabs_reorder(struct window *window, int from, int to)
+void app_tabs_reorder(wui_tk_yasl_window *window, int from, int to)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!tabs || from == to || from < 0 || to < 0 ||
@@ -464,8 +467,8 @@ void app_tabs_reorder(struct window *window, int from, int to)
         memmove(&tabs->ids[to + 1], &tabs->ids[to],
                 (size_t)(from - to) * sizeof(*tabs->ids));
     tabs->ids[to] = id;
-    ui_tabbar_move_tab(&tabs->tabbar, from, to);
-    ui_widget_invalidate(&tabs->root, UI_WIDGET_INVALIDATE_LAYOUT);
+    wui_tk_tabbar_move_tab(&tabs->tabbar, from, to);
+    wui_tk_widget_invalidate_flags(&tabs->root, WUI_TK_WIDGET_INVALIDATE_LAYOUT);
     if (tabs->active == from)
         tabs->active = to;
     else if (from < to && tabs->active > from && tabs->active <= to)
@@ -474,11 +477,11 @@ void app_tabs_reorder(struct window *window, int from, int to)
         tabs->active++;
     app_tabs_publish(tabs);
     app_tabs_update_title(tabs);
-    if (window_surface(window))
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window))
+        wui_tk_yasl_window_redraw(window);
 }
 
-app_tab_id app_tabs_unbind(struct window *window, int index)
+app_tab_id app_tabs_unbind(wui_tk_yasl_window *window, int index)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     struct app_tab *entry = app_tabs_entry(tabs, index);
@@ -489,10 +492,10 @@ app_tab_id app_tabs_unbind(struct window *window, int index)
      * of the destroyed UI. */
     if (tabs->mounted && tabs->mounted ==
             (entry->ops->widget ? entry->ops->widget(content) : NULL)) {
-        ui_widget_remove_child(&tabs->root, tabs->mounted);
+        wui_tk_widget_remove_child(&tabs->root, tabs->mounted);
         tabs->mounted = NULL;
         tabs->mounted_content = NULL;
-        ui_widget_invalidate(&tabs->root, UI_WIDGET_INVALIDATE_MEASURE);
+        wui_tk_widget_invalidate_flags(&tabs->root, WUI_TK_WIDGET_INVALIDATE_MEASURE);
     }
     /* The content now holds no window. Its reports find no window, so they
      * reach no view. */
@@ -510,14 +513,14 @@ app_tab_id app_tabs_unbind(struct window *window, int index)
     }
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
-    if (window_surface(window)) {
-        window_repaint_all(window);
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window)) {
+        wui_tk_yasl_window_repaint_all(window);
+        wui_tk_yasl_window_redraw(window);
     }
     return id;
 }
 
-bool app_tabs_bind(struct window *window, app_tab_id id, int slot)
+bool app_tabs_bind(wui_tk_yasl_window *window, app_tab_id id, int slot)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     struct app_tab *entry = tabs ? app_tab_model_get(tabs->spec.model, id) : NULL;
@@ -536,19 +539,19 @@ bool app_tabs_bind(struct window *window, app_tab_id id, int slot)
     tabs->active = at;
     app_tabs_publish(tabs);
     if (app_tabs_live_count(tabs) > 1)
-        ui_tabbar_begin_open(&tabs->tabbar, at, window_frame_time_ms(window));
+        wui_tk_tabbar_begin_open(&tabs->tabbar, at, wui_tk_yasl_window_frame_time_ms(window));
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
-    if (window_surface(window))
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window))
+        wui_tk_yasl_window_redraw(window);
     return true;
 }
 
-bool app_tabs_move(struct window *from, int index, struct window *to, int slot)
+bool app_tabs_move(wui_tk_yasl_window *from, int index, wui_tk_yasl_window *to, int slot)
 {
     struct app_tabs *source = app_tabs_of(from);
     struct app_tabs *target = app_tabs_of(to);
-    if (!source || !target || source == target || window_closed(to) ||
+    if (!source || !target || source == target || wui_tk_yasl_window_closed(to) ||
         source->spec.model != target->spec.model)
         return false;
     struct app_tab *entry = app_tabs_entry(source, index);
@@ -562,12 +565,12 @@ bool app_tabs_move(struct window *from, int index, struct window *to, int slot)
         return true;
     /* No window took the tab, so it returns to the source. The model destroys
      * the tab when the source is closed or refuses it. */
-    if (window_closed(from) || !app_tabs_bind(from, id, index))
+    if (wui_tk_yasl_window_closed(from) || !app_tabs_bind(from, id, index))
         app_tab_model_destroy(model, id);
     return false;
 }
 
-struct window *app_tabs_detach(struct window *window, int index)
+wui_tk_yasl_window *app_tabs_detach(wui_tk_yasl_window *window, int index)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!tabs || app_tabs_live_count(tabs) <= 1)
@@ -575,8 +578,8 @@ struct window *app_tabs_detach(struct window *window, int index)
     app_tab_id id = app_tabs_unbind(window, index);
     if (!id)
         return NULL;
-    struct window *next = tabs->spec.open_window
-        ? tabs->spec.open_window(tabs->spec.ud, id, NULL, window_size(window))
+    wui_tk_yasl_window *next = tabs->spec.open_window
+        ? tabs->spec.open_window(tabs->spec.ud, id, NULL, wui_tk_yasl_window_size(window))
         : NULL;
     if (!next && !app_tabs_bind(window, id, index)) {
         /* No window took the tab and the source did not take it back, so the
@@ -595,7 +598,7 @@ void app_tabs_release(struct app_tabs *tabs)
     /* The root goes after this call and takes its children with it. A tab
      * in flight keeps its widget, so unmount the content first. */
     if (tabs->mounted) {
-        ui_widget_remove_child(&tabs->root, tabs->mounted);
+        wui_tk_widget_remove_child(&tabs->root, tabs->mounted);
         tabs->mounted = NULL;
         tabs->mounted_content = NULL;
     }
@@ -617,21 +620,21 @@ void app_tabs_release(struct app_tabs *tabs)
     tabs->active = -1;
 }
 
-void app_tabs_set_theme(struct window *window,
+void app_tabs_set_theme(wui_tk_yasl_window *window,
                         const struct wsap_vtcore_theme *theme)
 {
     struct app_tabs *tabs = app_tabs_of(window);
     if (!tabs || !theme)
         return;
     tabs->spec.theme = theme;
-    ui_tabbar_set_bg_color(&tabs->tabbar, theme->bg);
+    wui_tk_tabbar_set_bg_color(&tabs->tabbar, wui_tk_color_from_argb32(theme->bg));
     for (int i = 0; i < tabs->count; i++) {
         const struct app_tab *entry = app_tabs_entry(tabs, i);
         if (entry && entry->content && entry->ops->set_theme)
             entry->ops->set_theme(entry->content, theme);
     }
-    window_set_background(window, theme->bg);
-    window_redraw(window);
+    wui_tk_yasl_window_set_background(window, theme->bg);
+    wui_tk_yasl_window_redraw(window);
 }
 
 /* Takes the due closing entries out of one window. Their tabs stay in the
@@ -651,9 +654,9 @@ static void retire_entries(struct app_tabs *tabs, uint64_t now_ms)
     /* The bar gives back the space of the closing entries. The content takes
      * it at the next layout. No frame follows by itself, so ask for one. */
     app_tabs_publish(tabs);
-    ui_widget_invalidate(&tabs->root, UI_WIDGET_INVALIDATE_MEASURE);
-    if (window_surface(tabs->window))
-        window_redraw(tabs->window);
+    wui_tk_widget_invalidate_flags(&tabs->root, WUI_TK_WIDGET_INVALIDATE_MEASURE);
+    if (wui_tk_yasl_window_surface(tabs->window))
+        wui_tk_yasl_window_redraw(tabs->window);
 }
 
 void app_tabs_service(struct app_tab_model *model, uint64_t now_ms)
@@ -665,7 +668,7 @@ void app_tabs_service(struct app_tab_model *model, uint64_t now_ms)
     for (int i = 0; i < model->count; i++) {
         const struct app_tab *entry = &model->tabs[i];
         if (!app_tab_is_live(entry) && entry->retire_at_ms <= now_ms &&
-            entry->window && !window_closed(entry->window))
+            entry->window && !wui_tk_yasl_window_closed(entry->window))
             retire_entries(app_tabs_of(entry->window), now_ms);
     }
     /* Then the model destroys each closing tab that no window holds. The tab

@@ -3,8 +3,10 @@
 #include <stdlib.h>
 
 #include "app/tabs/internal.h"
-#include "input/keybind.h"
-#include "ui/surface.h"
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/input.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 
 /* A palette row that has no command ID gets an action above the command ID
  * range, so a widget command ID cannot select a tab. */
@@ -14,21 +16,21 @@ enum palette_action {
     PALETTE_ACT_TAB_BASE,
 };
 
-static void fmt_shortcut(const struct window *w, input_command_id sc,
+static void fmt_shortcut(const wui_tk_yasl_window *w, wui_tk_command_id sc,
                          char *out, size_t sz)
 {
     out[0] = '\0';
-    const struct input_keymap *km = window_keymap(w);
+    const wui_tk_keymap *km = wui_tk_yasl_window_keymap(w);
     if (km)
-        input_keymap_format_action_chord(km, sc, out, sz);
+        wui_tk_keymap_format_action_chord(km, sc, out, sz);
 }
 
-static int add_cmd(struct ui_palette_cmd *cmds, char (*sc)[64], int n,
-                   const struct window *w, const char *label, int action,
-                   input_command_id sc_of)
+static int add_cmd(wui_tk_palette_cmd *cmds, char (*sc)[64], int n,
+                   const wui_tk_yasl_window *w, const char *label, int action,
+                   wui_tk_command_id sc_of)
 {
     fmt_shortcut(w, sc_of, sc[n], sizeof(sc[n]));
-    cmds[n] = (struct ui_palette_cmd){
+    cmds[n] = (wui_tk_palette_cmd){
         .label = label,
         .shortcut = sc[n][0] ? sc[n] : NULL,
         .action = action,
@@ -38,33 +40,33 @@ static int add_cmd(struct ui_palette_cmd *cmds, char (*sc)[64], int n,
 
 static void palette_toggle(struct app_tabs *tabs)
 {
-    struct window *w = tabs->window;
-    if (!w || window_closed(w))
+    wui_tk_yasl_window *w = tabs->window;
+    if (!w || wui_tk_yasl_window_closed(w))
         return;
-    if (ui_palette_is_open(&tabs->palette)) {
-        ui_palette_close(&tabs->palette);
+    if (wui_tk_cmd_palette_is_open(&tabs->palette)) {
+        wui_tk_cmd_palette_close(&tabs->palette);
         return;
     }
-    if (!window_surface(w))
+    if (!wui_tk_yasl_window_surface(w))
         return;
-    window_menu_close(w);
+    wui_tk_yasl_menu_close(w);
 
     enum { TAB_CMDS = 8, MAX_CMDS = 5 + TAB_CMDS + 8 };
-    struct ui_palette_cmd cmds[MAX_CMDS];
+    wui_tk_palette_cmd cmds[MAX_CMDS];
     char sc[MAX_CMDS][64];
     char *tab_labels[TAB_CMDS] = {0};
     int n = 0;
 
-    n = add_cmd(cmds, sc, n, w, "New Tab", INPUT_COMMAND_NEW_TAB,
-                INPUT_COMMAND_NEW_TAB);
-    n = add_cmd(cmds, sc, n, w, "Close Tab", INPUT_COMMAND_CLOSE_TAB,
-                INPUT_COMMAND_CLOSE_TAB);
-    n = add_cmd(cmds, sc, n, w, "Next Tab", INPUT_COMMAND_NEXT_TAB,
-                INPUT_COMMAND_NEXT_TAB);
-    n = add_cmd(cmds, sc, n, w, "Previous Tab", INPUT_COMMAND_PREV_TAB,
-                INPUT_COMMAND_PREV_TAB);
-    n = add_cmd(cmds, sc, n, w, "Last Tab", INPUT_COMMAND_LAST_TAB,
-                INPUT_COMMAND_LAST_TAB);
+    n = add_cmd(cmds, sc, n, w, "New Tab", WUI_TK_COMMAND_NEW_TAB,
+                WUI_TK_COMMAND_NEW_TAB);
+    n = add_cmd(cmds, sc, n, w, "Close Tab", WUI_TK_COMMAND_CLOSE_TAB,
+                WUI_TK_COMMAND_CLOSE_TAB);
+    n = add_cmd(cmds, sc, n, w, "Next Tab", WUI_TK_COMMAND_NEXT_TAB,
+                WUI_TK_COMMAND_NEXT_TAB);
+    n = add_cmd(cmds, sc, n, w, "Previous Tab", WUI_TK_COMMAND_PREV_TAB,
+                WUI_TK_COMMAND_PREV_TAB);
+    n = add_cmd(cmds, sc, n, w, "Last Tab", WUI_TK_COMMAND_LAST_TAB,
+                WUI_TK_COMMAND_LAST_TAB);
 
     int listed = 0;
     for (int i = 0; i < tabs->count && listed < TAB_CMDS; i++) {
@@ -77,49 +79,49 @@ static void palette_toggle(struct app_tabs *tabs)
             continue;
         }
         n = add_cmd(cmds, sc, n, w, tab_labels[listed],
-                    PALETTE_ACT_TAB_BASE + i, INPUT_COMMAND_NONE);
+                    PALETTE_ACT_TAB_BASE + i, WUI_TK_COMMAND_NONE);
         listed++;
     }
 
-    n = add_cmd(cmds, sc, n, w, "Copy", INPUT_COMMAND_COPY,
-                INPUT_COMMAND_COPY);
-    n = add_cmd(cmds, sc, n, w, "Paste", INPUT_COMMAND_PASTE,
-                INPUT_COMMAND_PASTE);
-    n = add_cmd(cmds, sc, n, w, "Select All", INPUT_COMMAND_SELECT_ALL,
-                INPUT_COMMAND_SELECT_ALL);
-    n = add_cmd(cmds, sc, n, w, "Zoom In", INPUT_COMMAND_FONT_LARGER,
-                INPUT_COMMAND_FONT_LARGER);
-    n = add_cmd(cmds, sc, n, w, "Zoom Out", INPUT_COMMAND_FONT_SMALLER,
-                INPUT_COMMAND_FONT_SMALLER);
+    n = add_cmd(cmds, sc, n, w, "Copy", WUI_TK_COMMAND_COPY,
+                WUI_TK_COMMAND_COPY);
+    n = add_cmd(cmds, sc, n, w, "Paste", WUI_TK_COMMAND_PASTE,
+                WUI_TK_COMMAND_PASTE);
+    n = add_cmd(cmds, sc, n, w, "Select All", WUI_TK_COMMAND_SELECT_ALL,
+                WUI_TK_COMMAND_SELECT_ALL);
+    n = add_cmd(cmds, sc, n, w, "Zoom In", WUI_TK_COMMAND_FONT_LARGER,
+                WUI_TK_COMMAND_FONT_LARGER);
+    n = add_cmd(cmds, sc, n, w, "Zoom Out", WUI_TK_COMMAND_FONT_SMALLER,
+                WUI_TK_COMMAND_FONT_SMALLER);
     n = add_cmd(cmds, sc, n, w, "Scroll to Bottom", PALETTE_ACT_SCROLL_BOTTOM,
-                INPUT_COMMAND_NONE);
+                WUI_TK_COMMAND_NONE);
     n = add_cmd(cmds, sc, n, w, "New Window", PALETTE_ACT_NEW_WINDOW,
-                INPUT_COMMAND_NONE);
-    n = add_cmd(cmds, sc, n, w, "Settings", INPUT_COMMAND_SETTINGS,
-                INPUT_COMMAND_SETTINGS);
+                WUI_TK_COMMAND_NONE);
+    n = add_cmd(cmds, sc, n, w, "Settings", WUI_TK_COMMAND_SETTINGS,
+                WUI_TK_COMMAND_SETTINGS);
 
-    ui_palette_open(&tabs->palette, cmds, n);
+    wui_tk_cmd_palette_open(&tabs->palette, cmds, n);
     for (int i = 0; i < TAB_CMDS; i++)
         free(tab_labels[i]);
 }
 
-static bool palette_action(struct ui_widget *source,
-                           const struct ui_action *action, void *ud)
+static bool palette_action(wui_tk_widget *source,
+                           const wui_tk_action *action, void *ud)
 {
     (void)source;
     struct app_tabs *tabs = ud;
-    struct window *w = tabs ? tabs->window : NULL;
-    if (!w || window_closed(w))
+    wui_tk_yasl_window *w = tabs ? tabs->window : NULL;
+    if (!w || wui_tk_yasl_window_closed(w))
         return false;
-    if (action->kind != UI_ACTION_ACTIVATE)
+    if (action->kind != WUI_TK_ACTION_ACTIVATE)
         return false;
     int id = action->id;
     if (id >= PALETTE_ACT_TAB_BASE) {
         app_tabs_select(w, id - PALETTE_ACT_TAB_BASE);
         return true;
     }
-    if (id > INPUT_COMMAND_NONE && id < INPUT_COMMAND_APP_COUNT) {
-        app_tabs_shortcut(w, (input_command_id)id);
+    if (id > WUI_TK_COMMAND_NONE && id < WUI_TK_COMMAND_APP_COUNT) {
+        app_tabs_shortcut(w, (wui_tk_command_id)id);
         return true;
     }
     switch (id) {
@@ -127,8 +129,8 @@ static bool palette_action(struct ui_widget *source,
         const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
         if (entry && entry->content && entry->ops->scroll_bottom) {
             entry->ops->scroll_bottom(entry->content);
-            if (window_surface(w))
-                window_redraw(w);
+            if (wui_tk_yasl_window_surface(w))
+                wui_tk_yasl_window_redraw(w);
         }
         break;
     }
@@ -141,63 +143,63 @@ static bool palette_action(struct ui_widget *source,
     return true;
 }
 
-static bool palette_swallow(struct ui_widget *widget,
-                            const struct ui_event *event, void *userdata)
+static bool palette_swallow(wui_tk_widget *widget,
+                            const wui_tk_ui_event *event, void *userdata)
 {
     (void)widget;
     (void)userdata;
     switch (event->kind) {
-    case UI_EVENT_PASTE:
-    case UI_EVENT_DROP_FILES:
+    case WUI_TK_EVENT_PASTE:
+    case WUI_TK_EVENT_DROP_FILES:
         return true;
-    case UI_EVENT_SHORTCUT:
-        return event->data.shortcut.action != INPUT_COMMAND_COMMAND_PALETTE;
+    case WUI_TK_EVENT_SHORTCUT:
+        return event->data.shortcut.action != WUI_TK_COMMAND_COMMAND_PALETTE;
     default:
         return false;
     }
 }
 
-static void tab_moved(struct app_tabs *tabs, const struct ui_action *action)
+static void tab_moved(struct app_tabs *tabs, const wui_tk_action *action)
 {
-    struct window *w = tabs->window;
-    ui_tab_preview_suppress(&tabs->preview);
+    wui_tk_yasl_window *w = tabs->window;
+    wui_tk_tab_preview_suppress(&tabs->preview);
     if (action->arg >= 0) {
         app_tabs_reorder(w, action->index, action->arg);
         return;
     }
-    struct window *next = app_tabs_detach(w, action->index);
-    if (next && window_surface(next))
-        window_place_under_pointer(next,
-            window_logical(w, (struct vector2i){ .x = action->pos.x }));
+    wui_tk_yasl_window *next = app_tabs_detach(w, action->index);
+    if (next && wui_tk_yasl_window_surface(next))
+        wui_tk_yasl_window_place_under_pointer(next,
+            wui_tk_yasl_window_logical(w, (wui_tk_vec2i){ .x = action->pos.x }));
 }
 
-static void handle_action(struct app_tabs *tabs, const struct ui_action *action)
+static void handle_action(struct app_tabs *tabs, const wui_tk_action *action)
 {
-    struct window *w = tabs->window;
+    wui_tk_yasl_window *w = tabs->window;
     /* The switch holds core kinds and the tab kinds, which start at
-     * UI_ACTION_USER. */
+     * WUI_TK_ACTION_USER. */
     switch ((int)action->kind) {
-    case UI_ACTION_ACTIVATE:
-        ui_tab_preview_suppress(&tabs->preview);
-        if (action->id == UI_TABBAR_NEW_TAB)
+    case WUI_TK_ACTION_ACTIVATE:
+        wui_tk_tab_preview_suppress(&tabs->preview);
+        if (action->id == WUI_TK_TABBAR_NEW_TAB)
             (void)app_tabs_new(w);
         else
             app_tabs_select(w, action->index);
         break;
-    case UI_ACTION_CLOSE:
-        ui_tab_preview_suppress(&tabs->preview);
+    case WUI_TK_ACTION_CLOSE:
+        wui_tk_tab_preview_suppress(&tabs->preview);
         app_tabs_close(w, action->index);
         break;
-    case UI_ACTION_HIGHLIGHT:
+    case WUI_TK_ACTION_HIGHLIGHT:
         app_tabs_preview_hover(tabs, action->index);
         break;
-    case UI_TAB_ACTION_DRAG:
+    case WUI_TK_TAB_ACTION_DRAG:
         app_tabs_preview_drag(tabs, action);
         break;
-    case UI_TAB_ACTION_TEAR_OFF:
+    case WUI_TK_TAB_ACTION_TEAR_OFF:
         (void)app_tabs_drag_begin(w, action->index, action->pos);
         break;
-    case UI_TAB_ACTION_MOVE:
+    case WUI_TK_TAB_ACTION_MOVE:
         tab_moved(tabs, action);
         break;
     default:
@@ -205,7 +207,7 @@ static void handle_action(struct app_tabs *tabs, const struct ui_action *action)
     }
 }
 
-static bool tabbar_action(struct ui_widget *source, const struct ui_action *action,
+static bool tabbar_action(wui_tk_widget *source, const wui_tk_action *action,
                           void *userdata)
 {
     (void)source;
@@ -218,12 +220,12 @@ static bool tabbar_action(struct ui_widget *source, const struct ui_action *acti
 
 void app_tabs_actions_init(struct app_tabs *tabs)
 {
-    ui_widget_set_action_handler(ui_tabbar_widget(&tabs->tabbar),
-                                 tabbar_action, tabs);
-    ui_widget_set_action_handler(ui_palette_widget(&tabs->palette),
-                                 palette_action, tabs);
-    ui_widget_set_event_handler(ui_palette_widget(&tabs->palette),
-                                palette_swallow, NULL);
+    wui_tk_widget_set_action_handler(wui_tk_tabbar_widget(&tabs->tabbar),
+                                     tabbar_action, tabs);
+    wui_tk_widget_set_action_handler(wui_tk_cmd_palette_widget(&tabs->palette),
+                                     palette_action, tabs);
+    wui_tk_widget_set_event_handler(wui_tk_cmd_palette_widget(&tabs->palette),
+                                    palette_swallow, NULL);
     app_tabs_preview_init(tabs);
 }
 
@@ -252,49 +254,49 @@ static int last_live(const struct app_tabs *tabs)
     return -1;
 }
 
-void app_tabs_shortcut(struct window *w, input_command_id sc)
+void app_tabs_shortcut(wui_tk_yasl_window *w, wui_tk_command_id sc)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (!tabs)
         return;
     int live = app_tabs_live_count(tabs);
     switch (sc) {
-    case INPUT_COMMAND_NEW_TAB:
+    case WUI_TK_COMMAND_NEW_TAB:
         (void)app_tabs_new(w);
         return;
-    case INPUT_COMMAND_CLOSE_TAB:
+    case WUI_TK_COMMAND_CLOSE_TAB:
         app_tabs_close(w, tabs->active);
         return;
-    case INPUT_COMMAND_NEXT_TAB:
+    case WUI_TK_COMMAND_NEXT_TAB:
         if (live > 1)
             app_tabs_select(w, next_live(tabs, tabs->active));
         return;
-    case INPUT_COMMAND_PREV_TAB:
+    case WUI_TK_COMMAND_PREV_TAB:
         if (live > 1)
             app_tabs_select(w, previous_live(tabs, tabs->active));
         return;
-    case INPUT_COMMAND_LAST_TAB:
+    case WUI_TK_COMMAND_LAST_TAB:
         app_tabs_select(w, last_live(tabs));
         return;
-    case INPUT_COMMAND_TAB_1:
-    case INPUT_COMMAND_TAB_2:
-    case INPUT_COMMAND_TAB_3:
-    case INPUT_COMMAND_TAB_4:
-    case INPUT_COMMAND_TAB_5:
-    case INPUT_COMMAND_TAB_6:
-    case INPUT_COMMAND_TAB_7:
-    case INPUT_COMMAND_TAB_8:
-        app_tabs_select(w, (int)sc - INPUT_COMMAND_TAB_1);
+    case WUI_TK_COMMAND_TAB_1:
+    case WUI_TK_COMMAND_TAB_2:
+    case WUI_TK_COMMAND_TAB_3:
+    case WUI_TK_COMMAND_TAB_4:
+    case WUI_TK_COMMAND_TAB_5:
+    case WUI_TK_COMMAND_TAB_6:
+    case WUI_TK_COMMAND_TAB_7:
+    case WUI_TK_COMMAND_TAB_8:
+        app_tabs_select(w, (int)sc - WUI_TK_COMMAND_TAB_1);
         return;
-    case INPUT_COMMAND_COMMAND_PALETTE:
+    case WUI_TK_COMMAND_COMMAND_PALETTE:
         palette_toggle(tabs);
         return;
-    case INPUT_COMMAND_FOCUS_TABS: {
+    case WUI_TK_COMMAND_FOCUS_TABS: {
         if (live > 1) {
-            struct ui_widget *bar = ui_tabbar_widget(&tabs->tabbar);
-            struct ui_surface *surface = window_ui_surface(w);
-            ui_surface_focus(surface,
-                ui_surface_focused(surface) == bar ? NULL : bar);
+            wui_tk_widget *bar = wui_tk_tabbar_widget(&tabs->tabbar);
+            wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+            wui_tk_surface_focus(surface,
+                wui_tk_surface_focused(surface) == bar ? NULL : bar);
         }
         return;
     }

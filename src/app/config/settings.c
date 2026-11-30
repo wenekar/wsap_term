@@ -3,14 +3,13 @@
 
 #include "app/config/config.h"
 #include "app/config/settings/choices.h"
-#include "theme/look.h"
-#include "platform/platform.h"
-#include "ui/describe.h"
-#include "ui/ui.h"
-#include "util/options.h"
-#include "ui/yasl/client.h"
-#include "ui/widget_ops.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/look.h>
+#include <wui_tk/platform.h>
+#include <wui_tk/str.h>
+#include <wui_tk/ui.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 
 #include <errno.h>
 #include <limits.h>
@@ -93,33 +92,33 @@ static const struct field_info INFO[] = {
 };
 
 struct settings_row {
-    struct opts_option option;
-    struct ui_box *row;
-    struct ui_label *error;
-    struct ui_input *input;
-    struct ui_dropdown *dropdown;
+    wui_tk_opts_option option;
+    wui_tk_box *row;
+    wui_tk_label *error;
+    wui_tk_input *input;
+    wui_tk_dropdown *dropdown;
     enum category category;
     enum settings_choice_source choice_source;
     char label[64], help_text[128], row_id[80];
     char title_key[96], help_key[96], error_key[96];
     char input_key[96], dropdown_key[96];
     char baseline[SETTINGS_VALUE_CAP];
-    struct ui_node_desc node, row_children[2], description_children[3];
-    struct ui_node_desc editor_children[2];
+    wui_tk_node_desc node, row_children[2], description_children[3];
+    wui_tk_node_desc editor_children[2];
     struct settings_choices choices;
     bool combo, choice, valid, dirty;
 };
 
 struct settings_form {
     struct settings_host host;
-    struct window *window;
-    struct ui_view *view;
-    struct ui_input *search;
-    struct ui_scrollview *scroll;
-    struct ui_label *status, *empty, *section[CATEGORY_COUNT];
-    struct ui_button *nav[CATEGORY_COUNT], *save;
+    wui_tk_yasl_window *window;
+    struct wui_tk_view *view;
+    wui_tk_input *search;
+    wui_tk_scrollview *scroll;
+    wui_tk_label *status, *empty, *section[CATEGORY_COUNT];
+    wui_tk_button *nav[CATEGORY_COUNT], *save;
     struct settings_row *rows;
-    struct ui_node_desc *field_nodes;
+    wui_tk_node_desc *field_nodes;
     size_t field_node_count, count;
     enum category category;
 };
@@ -129,26 +128,31 @@ static const char *const section_keys[] = {
     "section-terminal", "section-window",
 };
 
-static void identity(struct ui_widget *widget, const char *classes, const char *id)
+static void identity(wui_tk_widget *widget, const char *classes, const char *id)
 {
-    ui_widget_set_style_identity(widget, classes, id, NULL);
+    wui_tk_widget_set_style_identity(widget, classes, id, NULL);
 }
 
-static bool build_choices(struct settings_row *row, struct look *look,
+static bool build_choices(struct settings_row *row, wui_tk_look *look,
                           const char *antialias);
 
 static const char *row_value(const struct settings_row *row)
 {
-    return row->choice ? ui_dropdown_value(row->dropdown) : ui_input_text(row->input);
+    return row->choice ? wui_tk_dropdown_value(row->dropdown)
+                       : wui_tk_input_text(row->input);
 }
 
 static bool theme_valid(struct settings_form *form, const char *value)
 {
     if (!value[0]) return true;
-    struct look *look = form->host.look;
-    for (int i = 0; i < look_theme_count(look); i++) {
-        const struct look_theme *theme = look_theme_at(look, i);
-        if (!strcmp(theme->name, value) || !strcasecmp(theme->label, value))
+    wui_tk_look *look = form->host.look;
+    wui_tk_str v = wui_tk_cstr(value);
+    size_t count = wui_tk_look_theme_count(look);
+    for (size_t i = 0; i < count; i++) {
+        wui_tk_look_theme theme = {0};
+        if (wui_tk_look_theme_at(look, i, &theme) &&
+            (wui_tk_str_eq(theme.name, v) ||
+             wui_tk_str_eq_ignore_case(theme.label, v)))
             return true;
     }
     size_t len = strlen(value);
@@ -163,7 +167,7 @@ static void validate(struct settings_form *form, struct settings_row *row)
     if (!row->dirty) {
         row->valid = true;
     } else {
-        row->valid = opts_validate(&app_config_spec, row->option.key, value);
+        row->valid = wui_tk_options_validate(&app_config_spec, row->option.key, value);
         if (!strcmp(row->option.key, "theme"))
             row->valid = row->valid && theme_valid(form, value);
         size_t len = strlen(value);
@@ -173,20 +177,20 @@ static void validate(struct settings_form *form, struct settings_row *row)
             row->valid = false;
     }
     char error[128] = "Enter a valid value. Empty resets the default.";
-    if (row->option.kind == OPT_KIND_NUMBER)
+    if (row->option.kind == WUI_TK_OPT_KIND_NUMBER)
         snprintf(error, sizeof(error), "Use %d to %d. Empty resets the default.",
                   row->option.min, row->option.max);
-    else if (row->option.kind == OPT_KIND_COLOR)
+    else if (row->option.kind == WUI_TK_OPT_KIND_COLOR)
         snprintf(error, sizeof(error), "Use #rrggbb, #rgb, or rgb:rr/gg/bb.");
     else if (!strcmp(row->option.key, "theme"))
         snprintf(error, sizeof(error), "Choose a listed theme or a readable CSS file.");
-    ui_label_set_text(row->error, error);
-    ui_widget_set_hidden(ui_label_widget(row->error), row->valid);
-    struct ui_widget *editor = row->choice
-        ? ui_dropdown_widget(row->dropdown) : ui_input_widget(row->input);
+    wui_tk_label_set_text(row->error, error);
+    wui_tk_widget_set_hidden(wui_tk_label_widget(row->error), row->valid);
+    wui_tk_widget *editor = row->choice
+        ? wui_tk_dropdown_widget(row->dropdown) : wui_tk_input_widget(row->input);
     if (editor) {
-        ui_widget_set_accessible_invalid(editor, !row->valid);
-        ui_widget_set_accessible_description(
+        wui_tk_widget_set_accessible_invalid(editor, !row->valid);
+        wui_tk_widget_set_accessible_description(
             editor, row->valid ? row->help_text : error);
     }
 }
@@ -205,13 +209,13 @@ static void update_status(struct settings_form *form)
         snprintf(status, sizeof(status), "%zu unsaved change%s.", changed, changed == 1 ? "" : "s");
     else
         snprintf(status, sizeof(status), "No unsaved changes.");
-    ui_label_set_text(form->status, status);
-    ui_button_set_disabled(form->save, !changed || invalid);
+    wui_tk_label_set_text(form->status, status);
+    wui_tk_button_set_disabled(form->save, !changed || invalid);
 }
 
 static void filter_rows(struct settings_form *form)
 {
-    const char *query = ui_input_text(form->search);
+    const char *query = wui_tk_input_text(form->search);
     size_t visible = 0;
     bool sections[CATEGORY_COUNT] = {0};
     for (size_t i = 0; i < form->count; i++) {
@@ -220,13 +224,13 @@ static void filter_rows(struct settings_form *form)
             (strcasestr(row->label, query) || strcasestr(row->option.key, query) ||
              strcasestr(row->help_text, query) || strcasestr(categories[row->category], query) ||
              strcasestr(row_value(row), query));
-        ui_widget_set_hidden(&row->row->widget, !match);
+        wui_tk_widget_set_hidden(&row->row->widget, !match);
         sections[row->category] |= match;
         visible += match;
     }
     for (int i = 1; i < CATEGORY_COUNT; i++)
-        ui_widget_set_hidden(ui_label_widget(form->section[i]), !sections[i]);
-    ui_widget_set_hidden(ui_label_widget(form->empty), visible != 0);
+        wui_tk_widget_set_hidden(wui_tk_label_widget(form->section[i]), !sections[i]);
+    wui_tk_widget_set_hidden(wui_tk_label_widget(form->empty), visible != 0);
     for (int i = 0; i < CATEGORY_COUNT; i++)
         identity(&form->nav[i]->widget, form->category == (enum category)i
                     ? "settings-button settings-nav active" : "settings-button settings-nav",
@@ -235,10 +239,10 @@ static void filter_rows(struct settings_form *form)
 
 static bool set_row_value(struct settings_row *row, const char *value)
 {
-    if (!row->choice && !ui_input_set_text(row->input, value))
+    if (!row->choice && !wui_tk_input_set_text(row->input, value))
         return false;
     if ((row->choice || row->combo) &&
-        !ui_dropdown_set_value(row->dropdown, value))
+        !wui_tk_dropdown_set_value(row->dropdown, value))
         return false;
     return true;
 }
@@ -283,7 +287,7 @@ static bool load_row(struct settings_form *form, struct settings_row *row,
 static bool format_row(const struct settings_row *row, const struct app_config *config,
                        char *value, size_t size)
 {
-    return opts_format(&app_config_spec, config, row->option.key, value, size);
+    return wui_tk_options_format(&app_config_spec, config, row->option.key, value, size);
 }
 
 static bool finish_load(struct settings_form *form)
@@ -320,9 +324,9 @@ static bool config_moved(const struct settings_form *form, const struct app_conf
     return false;
 }
 
-static void settings_restyle(struct window *w)
+static void settings_restyle(wui_tk_yasl_window *w)
 {
-    struct settings_form *form = window_ui_content(w);
+    struct settings_form *form = wui_tk_yasl_ui_content(w);
     const struct app_config *config = form->host.config;
     if (!config_moved(form, config))
         return;
@@ -338,7 +342,7 @@ static void settings_restyle(struct window *w)
     }
     finish_load(form);
     if (!ok)
-        ui_label_set_text(form->status, "Cannot refresh settings.");
+        wui_tk_label_set_text(form->status, "Cannot refresh settings.");
 }
 
 static void save_form(struct settings_form *form)
@@ -347,9 +351,9 @@ static void save_form(struct settings_form *form)
     struct app_config draft = {0};
     const char **keys = calloc(form->count, sizeof(*keys));
     size_t count = 0;
-    if (!keys || !opts_copy(&app_config_spec,&draft, host->config)) {
+    if (!keys || !wui_tk_options_copy(&app_config_spec, &draft, host->config)) {
         free(keys);
-        ui_label_set_text(form->status, "Cannot save. Memory is full.");
+        wui_tk_label_set_text(form->status, "Cannot save. Memory is full.");
         return;
     }
     bool valid = true;
@@ -359,24 +363,24 @@ static void save_form(struct settings_form *form)
         if (!row->valid) valid = false;
         if (row->dirty) {
             keys[count++] = row->option.key;
-            valid &= opts_set(&app_config_spec,&draft, row->option.key, row_value(row));
+            valid &= wui_tk_options_set(&app_config_spec, &draft, row->option.key, row_value(row));
         }
     }
     bool has_file = host->config_path != NULL;
     if (!valid) {
         update_status(form);
     } else if (has_file && !host->save(host->ud, &draft, keys, count)) {
-        char error[UI_LABEL_TEXT_CAP];
+        char error[WUI_TK_LABEL_TEXT_CAP];
         snprintf(error, sizeof(error), "Save failed: %s", strerror(errno));
-        ui_label_set_text(form->status, error);
+        wui_tk_label_set_text(form->status, error);
     } else {
         bool applied = host->apply(host->ud, &draft);
         bool loaded = load_values(form, &draft, true);
-        ui_label_set_text(form->status, !applied ? "Save failed." :
-                          !loaded ? "Cannot refresh settings." :
-                          has_file ? "Saved." : "Applied. No config file.");
+        wui_tk_label_set_text(form->status, !applied ? "Save failed." :
+                              !loaded ? "Cannot refresh settings." :
+                              has_file ? "Saved." : "Applied. No config file.");
     }
-    opts_destroy(&app_config_spec,&draft);
+    wui_tk_options_destroy(&app_config_spec, &draft);
     free(keys);
 }
 
@@ -384,7 +388,7 @@ static void open_config(struct settings_form *form)
 {
     char absolute[PATH_MAX], url[PATH_MAX * 3 + 8];
     if (!form->host.config_path || !realpath(form->host.config_path, absolute)) {
-        ui_label_set_text(form->status, "The config file does not exist. Save a change first.");
+        wui_tk_label_set_text(form->status, "The config file does not exist. Save a change first.");
         return;
     }
     char *out = url;
@@ -400,56 +404,56 @@ static void open_config(struct settings_form *form)
         }
     }
     *out = 0;
-    platform_open_url(url);
+    wui_tk_platform_open_url(url);
 }
 
-static bool form_action(struct ui_widget *source, const struct ui_action *action,
+static bool form_action(wui_tk_widget *source, const wui_tk_action *action,
                          void *userdata)
 {
     struct settings_form *form = userdata;
-    if (action->kind == UI_ACTION_CHANGE) {
-        if (source == ui_input_widget(form->search)) {
+    if (action->kind == WUI_TK_ACTION_CHANGE) {
+        if (source == wui_tk_input_widget(form->search)) {
             form->category = ALL;
             filter_rows(form);
-            ui_scrollview_scroll_to(form->scroll, 0);
+            wui_tk_scrollview_scroll_to(form->scroll, 0);
             return true;
         }
         for (size_t i = 0; i < form->count; i++) {
             struct settings_row *row = &form->rows[i];
             if ((row->choice || row->combo) && source == &row->dropdown->widget) {
-                if (row->combo && !ui_input_set_text(
-                        row->input, ui_dropdown_value(row->dropdown))) {
-                    ui_dropdown_set_value(row->dropdown, ui_input_text(row->input));
-                    ui_label_set_text(form->status, "Cannot update the value.");
+                if (row->combo && !wui_tk_input_set_text(
+                        row->input, wui_tk_dropdown_value(row->dropdown))) {
+                    wui_tk_dropdown_set_value(row->dropdown, wui_tk_input_text(row->input));
+                    wui_tk_label_set_text(form->status, "Cannot update the value.");
                     return true;
                 }
             } else if (!row->choice && source == &row->input->widget) {
                 if (row->combo &&
-                    !ui_dropdown_set_value(row->dropdown, row_value(row))) {
-                    ui_label_set_text(form->status, "Cannot update the value.");
+                    !wui_tk_dropdown_set_value(row->dropdown, row_value(row))) {
+                    wui_tk_label_set_text(form->status, "Cannot update the value.");
                     return true;
                 }
             } else continue;
             validate(form, row);
             if (!strcmp(row->option.key, "antialias") &&
                 !sync_hinting_choices(form))
-                ui_label_set_text(form->status, "Cannot rebuild the hinting choices.");
+                wui_tk_label_set_text(form->status, "Cannot rebuild the hinting choices.");
             update_status(form);
             return true;
         }
         return false;
     }
-    if (action->kind != UI_ACTION_ACTIVATE)
+    if (action->kind != WUI_TK_ACTION_ACTIVATE)
         return false;
     switch (action->id) {
     case SAVE: save_form(form); break;
-    case CANCEL: window_close(form->window); break;
+    case CANCEL: wui_tk_yasl_window_close(form->window); break;
     case RESET: {
         struct app_config defaults = {0};
         app_config_defaults(&defaults);
         if (!load_values(form, &defaults, false))
-            ui_label_set_text(form->status, "Cannot load defaults.");
-        opts_destroy(&app_config_spec,&defaults);
+            wui_tk_label_set_text(form->status, "Cannot load defaults.");
+        wui_tk_options_destroy(&app_config_spec, &defaults);
         break;
     }
     case OPEN_CONFIG: open_config(form); break;
@@ -458,58 +462,58 @@ static bool form_action(struct ui_widget *source, const struct ui_action *action
             return false;
         form->category = action->id - CATEGORY_BASE;
         filter_rows(form);
-        ui_scrollview_scroll_to(form->scroll, 0);
+        wui_tk_scrollview_scroll_to(form->scroll, 0);
         break;
     }
     return true;
 }
 
 static bool handle_root_event(struct settings_form *form,
-                              const struct ui_event *event)
+                              const wui_tk_ui_event *event)
 {
-    if (event->kind != UI_EVENT_KEY ||
-        event->data.key.action == UI_KEY_RELEASE)
+    if (event->kind != WUI_TK_EVENT_KEY ||
+        event->data.key.action == WUI_TK_UI_KEY_RELEASE)
         return false;
-    if (event->data.key.key == UI_KEY_ESCAPE) {
-        window_close(form->window);
+    if (event->data.key.key == WUI_TK_UI_KEY_ESCAPE) {
+        wui_tk_yasl_window_close(form->window);
         return true;
     }
-    if (event->data.key.key == UI_KEY_CHAR &&
-        event->data.key.mods & (UI_MOD_CTRL | UI_MOD_SUPER)) {
+    if (event->data.key.key == WUI_TK_UI_KEY_CHAR &&
+        event->data.key.mods & (WUI_TK_UI_MOD_CTRL | WUI_TK_UI_MOD_SUPER)) {
         if (event->data.key.text == 'f') {
-            ui_widget_focus(ui_input_widget(form->search));
-            ui_input_select_all(form->search);
+            wui_tk_widget_focus(wui_tk_input_widget(form->search));
+            wui_tk_input_select_all(form->search);
             return true;
         }
         if (event->data.key.text == 's') {
-            if (!ui_button_is_disabled(form->save)) save_form(form);
+            if (!wui_tk_button_is_disabled(form->save)) save_form(form);
             return true;
         }
     }
     return false;
 }
 
-static bool root_event(struct ui_widget *widget, const struct ui_event *event,
+static bool root_event(wui_tk_widget *widget, const wui_tk_ui_event *event,
                        void *userdata)
 {
     struct settings_form *form = userdata;
     (void)widget;
-    if (event->kind == UI_EVENT_SHORTCUT &&
-        event->data.shortcut.action == INPUT_COMMAND_CLOSE_TAB) {
-        window_close(form->window);
+    if (event->kind == WUI_TK_EVENT_SHORTCUT &&
+        event->data.shortcut.action == WUI_TK_COMMAND_CLOSE_TAB) {
+        wui_tk_yasl_window_close(form->window);
         return true;
     }
     return handle_root_event(form, event);
 }
 
-static bool build_choices(struct settings_row *row, struct look *look,
+static bool build_choices(struct settings_row *row, wui_tk_look *look,
                           const char *antialias)
 {
     struct settings_choices choices = {0};
     if (!settings_choices_build(&choices, row->choice_source, row->option.key,
                                 look, antialias))
         return false;
-    bool ok = ui_dropdown_set_items(row->dropdown, choices.items, choices.count);
+    bool ok = wui_tk_dropdown_set_items(row->dropdown, choices.items, choices.count);
     settings_choices_destroy(&choices);
     return ok;
 }
@@ -520,115 +524,115 @@ static bool build_choices(struct settings_row *row, struct look *look,
  * stretches its children. */
 struct label_spec {
     const char *key, *class_name, *id_name, *tag_name, *text, *link;
-    struct ui_label **bind;
+    wui_tk_label **bind;
     bool selectable;
 };
 
 struct button_spec {
     const char *key, *class_name, *id_name, *text;
-    struct ui_button **bind;
+    wui_tk_button **bind;
     int action_id;
 };
 
 struct input_spec {
     const char *key, *class_name, *id_name, *placeholder, *accessible_name;
-    struct ui_input **bind;
+    wui_tk_input **bind;
 };
 
 struct dropdown_spec {
     const char *key, *class_name, *id_name, *accessible_name;
-    struct ui_dropdown **bind;
-    const struct ui_dropdown_item *items;
+    wui_tk_dropdown **bind;
+    const wui_tk_dropdown_item *items;
     size_t count;
 };
 
-static struct ui_node_desc label_node(struct label_spec spec)
+static wui_tk_node_desc label_node(struct label_spec spec)
 {
-    return (struct ui_node_desc){
-        .kind = UI_NODE_LABEL,
-        .key = spec.key,
-        .class_name = spec.class_name,
-        .id_name = spec.id_name,
-        .tag_name = spec.tag_name,
+    return (wui_tk_node_desc){
+        .kind = WUI_TK_NODE_LABEL,
+        .key = wui_tk_cstr(spec.key),
+        .class_name = wui_tk_cstr(spec.class_name),
+        .id_name = wui_tk_cstr(spec.id_name),
+        .tag_name = wui_tk_cstr(spec.tag_name),
         .bind.label = spec.bind,
         .props.label = {
-            .text = spec.text,
-            .link = spec.link,
-            .wrap = UI_LABEL_WRAP_WORD,
-            .align = UI_LABEL_ALIGN_LEFT,
+            .text = wui_tk_cstr(spec.text),
+            .link = wui_tk_cstr(spec.link),
+            .wrap = WUI_TK_LABEL_WRAP_WORD,
+            .align = WUI_TK_LABEL_LEFT,
             .selectable = spec.selectable,
         },
     };
 }
 
-static struct ui_node_desc button_node(struct button_spec spec)
+static wui_tk_node_desc button_node(struct button_spec spec)
 {
-    return (struct ui_node_desc){
-        .kind = UI_NODE_BUTTON,
-        .key = spec.key,
-        .class_name = spec.class_name,
-        .id_name = spec.id_name,
-        .tag_name = "",
+    return (wui_tk_node_desc){
+        .kind = WUI_TK_NODE_BUTTON,
+        .key = wui_tk_cstr(spec.key),
+        .class_name = wui_tk_cstr(spec.class_name),
+        .id_name = wui_tk_cstr(spec.id_name),
+        .tag_name = WUI_TK_LIT(""),
         .bind.button = spec.bind,
         .action_id = spec.action_id,
-        .props.button = { .text = spec.text },
+        .props.button = { .text = wui_tk_cstr(spec.text) },
     };
 }
 
-static struct ui_node_desc input_node(struct input_spec spec)
+static wui_tk_node_desc input_node(struct input_spec spec)
 {
-    return (struct ui_node_desc){
-        .kind = UI_NODE_INPUT,
-        .key = spec.key,
-        .class_name = spec.class_name,
-        .id_name = spec.id_name,
-        .tag_name = "",
+    return (wui_tk_node_desc){
+        .kind = WUI_TK_NODE_INPUT,
+        .key = wui_tk_cstr(spec.key),
+        .class_name = wui_tk_cstr(spec.class_name),
+        .id_name = wui_tk_cstr(spec.id_name),
+        .tag_name = WUI_TK_LIT(""),
         .bind.input = spec.bind,
         .props.input = {
-            .placeholder = spec.placeholder,
-            .accessible_name = spec.accessible_name,
+            .placeholder = wui_tk_cstr(spec.placeholder),
+            .accessible_name = wui_tk_cstr(spec.accessible_name),
         },
     };
 }
 
-static struct ui_node_desc dropdown_node(struct dropdown_spec spec)
+static wui_tk_node_desc dropdown_node(struct dropdown_spec spec)
 {
-    return (struct ui_node_desc){
-        .kind = UI_NODE_DROPDOWN,
-        .key = spec.key,
-        .class_name = spec.class_name,
-        .id_name = spec.id_name,
-        .tag_name = "",
+    return (wui_tk_node_desc){
+        .kind = WUI_TK_NODE_DROPDOWN,
+        .key = wui_tk_cstr(spec.key),
+        .class_name = wui_tk_cstr(spec.class_name),
+        .id_name = wui_tk_cstr(spec.id_name),
+        .tag_name = WUI_TK_LIT(""),
         .bind.dropdown = spec.bind,
         .props.dropdown = {
             .items = spec.items,
-            .count = spec.count,
-            .accessible_name = spec.accessible_name,
+            .item_count = spec.count,
+            .accessible_name = wui_tk_cstr(spec.accessible_name),
         },
     };
 }
 
-static struct ui_node_desc box_node(enum ui_node_kind kind, const char *key,
-                                    const char *class_name, const char *id_name,
-                                    struct ui_box **bind,
-                                    const struct ui_node_desc *children,
-                                    size_t child_count)
+static wui_tk_node_desc box_node(wui_tk_node_kind kind, const char *key,
+                                 const char *class_name, const char *id_name,
+                                 wui_tk_box **bind,
+                                 const wui_tk_node_desc *children,
+                                 size_t child_count)
 {
-    return (struct ui_node_desc){
+    return (wui_tk_node_desc){
         .kind = kind,
-        .key = key,
-        .class_name = class_name,
-        .id_name = id_name,
-        .tag_name = "",
+        .key = wui_tk_cstr(key),
+        .class_name = wui_tk_cstr(class_name),
+        .id_name = wui_tk_cstr(id_name),
+        .tag_name = WUI_TK_LIT(""),
         .bind.box = bind,
         .children = children,
         .child_count = child_count,
     };
 }
 
-static bool init_row(struct settings_row *row, size_t index, struct look *look)
+static bool init_row(struct settings_row *row, size_t index, wui_tk_look *look)
 {
-    if (!opts_option_at(&app_config_spec, index, &row->option)) return false;
+    if (!wui_tk_options_at(&app_config_spec, index, &row->option)) return false;
     const char *key = row->option.key;
     snprintf(row->label, sizeof(row->label), "%s", key);
     row->category = APPEARANCE;
@@ -646,7 +650,7 @@ static bool init_row(struct settings_row *row, size_t index, struct look *look)
         snprintf(row->help_text, sizeof(row->help_text),
                  "ANSI palette color. Use the Default theme.");
     }
-    row->choice = row->option.kind == OPT_KIND_CHOICE;
+    row->choice = row->option.kind == WUI_TK_OPT_KIND_CHOICE;
     row->combo = row->choice_source == SETTINGS_CHOICE_FONT ||
         row->choice_source == SETTINGS_CHOICE_LOCALE ||
         row->choice_source == SETTINGS_CHOICE_THEME;
@@ -668,7 +672,7 @@ static bool init_row(struct settings_row *row, size_t index, struct look *look)
     row->description_children[2] = label_node((struct label_spec){
         .key = row->error_key, .class_name = "settings-error", .tag_name = "",
         .bind = &row->error, .text = "" });
-    row->row_children[0] = box_node(UI_NODE_COLUMN, NULL, "settings-description",
+    row->row_children[0] = box_node(WUI_TK_NODE_COLUMN, NULL, "settings-description",
         NULL, NULL, row->description_children, 3);
     size_t editor_count = 0;
     if (!row->choice)
@@ -682,16 +686,16 @@ static bool init_row(struct settings_row *row, size_t index, struct look *look)
             .id_name = row->choice ? key : NULL, .bind = &row->dropdown,
             .items = row->choices.items, .count = row->choices.count,
             .accessible_name = row->label });
-    row->row_children[1] = box_node(UI_NODE_COLUMN, NULL, "settings-editor",
+    row->row_children[1] = box_node(WUI_TK_NODE_COLUMN, NULL, "settings-editor",
         NULL, NULL, row->editor_children, editor_count);
-    row->node = box_node(UI_NODE_ROW, row->row_id, "settings-row", row->row_id,
+    row->node = box_node(WUI_TK_NODE_ROW, row->row_id, "settings-row", row->row_id,
         &row->row, row->row_children, 2);
     return true;
 }
 
 static void form_destroy(struct settings_form *form)
 {
-    ui_view_destroy(form->view);
+    wui_tk_view_destroy(form->view);
     for (size_t i = 0; i < form->count; i++)
         settings_choices_destroy(&form->rows[i].choices);
     free(form->field_nodes);
@@ -727,7 +731,7 @@ static bool add_field_descriptions(struct settings_form *form)
 
 static bool mount_form(struct settings_form *form)
 {
-    struct ui_node_desc header_nodes[] = {
+    wui_tk_node_desc header_nodes[] = {
         label_node((struct label_spec){
             .key = "title", .class_name = "settings-title", .tag_name = "",
             .text = "Settings" }),
@@ -746,28 +750,28 @@ static bool mount_form(struct settings_form *form)
             .text = "Color help",
             .link = "https://en.wikipedia.org/wiki/ANSI_escape_code#Colors" }),
     };
-    struct ui_node_desc nav_nodes[CATEGORY_COUNT];
+    wui_tk_node_desc nav_nodes[CATEGORY_COUNT];
     for (int i = 0; i < CATEGORY_COUNT; i++)
         nav_nodes[i] = button_node((struct button_spec){
             .key = category_ids[i], .class_name = "settings-button settings-nav",
             .id_name = category_ids[i], .bind = &form->nav[i],
             .text = categories[i], .action_id = CATEGORY_BASE + i });
-    struct ui_node_desc sidebar = box_node(UI_NODE_COLUMN, "sidebar",
+    wui_tk_node_desc sidebar = box_node(WUI_TK_NODE_COLUMN, "sidebar",
         "settings-sidebar", NULL, NULL, nav_nodes, CATEGORY_COUNT);
-    struct ui_node_desc scroll_child = box_node(UI_NODE_COLUMN, "fields",
+    wui_tk_node_desc scroll_child = box_node(WUI_TK_NODE_COLUMN, "fields",
         "settings-fields", NULL, NULL, form->field_nodes, form->field_node_count);
-    struct ui_node_desc scroll = {
-        .kind = UI_NODE_SCROLLVIEW,
-        .key = "scroll",
-        .class_name = "settings-scroll",
-        .tag_name = "",
+    wui_tk_node_desc scroll = {
+        .kind = WUI_TK_NODE_SCROLLVIEW,
+        .key = WUI_TK_LIT("scroll"),
+        .class_name = WUI_TK_LIT("settings-scroll"),
+        .tag_name = WUI_TK_LIT(""),
         .bind.scrollview = &form->scroll,
         .children = &scroll_child,
         .child_count = 1,
         .props.scrollview = { .scrollbar = true },
     };
-    struct ui_node_desc body_nodes[] = { sidebar, scroll };
-    struct ui_node_desc footer_nodes[] = {
+    wui_tk_node_desc body_nodes[] = { sidebar, scroll };
+    wui_tk_node_desc footer_nodes[] = {
         label_node((struct label_spec){
             .key = "status", .class_name = "settings-status",
             .id_name = "settings-status", .tag_name = "", .bind = &form->status,
@@ -785,45 +789,47 @@ static bool mount_form(struct settings_form *form)
             .id_name = "settings-save", .bind = &form->save,
             .text = "Save", .action_id = SAVE }),
     };
-    struct ui_node_desc layout_nodes[] = {
-        box_node(UI_NODE_ROW, "header", "settings-header", NULL, NULL,
+    wui_tk_node_desc layout_nodes[] = {
+        box_node(WUI_TK_NODE_ROW, "header", "settings-header", NULL, NULL,
             header_nodes, sizeof(header_nodes) / sizeof(header_nodes[0])),
         input_node((struct input_spec){
             .key = "search", .class_name = "text-input settings-search",
             .id_name = "settings-search", .bind = &form->search,
             .placeholder = "Search settings... (Ctrl+F)",
             .accessible_name = "Search settings" }),
-        box_node(UI_NODE_ROW, "body", "settings-body", NULL, NULL,
+        box_node(WUI_TK_NODE_ROW, "body", "settings-body", NULL, NULL,
             body_nodes, sizeof(body_nodes) / sizeof(body_nodes[0])),
-        box_node(UI_NODE_ROW, "footer", "settings-footer", NULL, NULL,
+        box_node(WUI_TK_NODE_ROW, "footer", "settings-footer", NULL, NULL,
             footer_nodes, sizeof(footer_nodes) / sizeof(footer_nodes[0])),
     };
-    struct ui_node_desc root_children[] = {
-        box_node(UI_NODE_COLUMN, "layout", "settings-form", NULL, NULL,
+    wui_tk_node_desc root_children[] = {
+        box_node(WUI_TK_NODE_COLUMN, "layout", "settings-form", NULL, NULL,
             layout_nodes, sizeof(layout_nodes) / sizeof(layout_nodes[0])),
     };
-    struct ui_node_desc root = box_node(UI_NODE_STACK, "root", "settings-root",
+    wui_tk_node_desc root = box_node(WUI_TK_NODE_STACK, "root", "settings-root",
         NULL, NULL, root_children,
         sizeof(root_children) / sizeof(root_children[0]));
     root.on_action = form_action;
     root.action_userdata = form;
     root.on_event = root_event;
     root.event_userdata = form;
-    struct ui_view_diagnostic diagnostic;
-    form->view = ui_view_mount_ex(&root, &diagnostic);
+    wui_tk_view_diagnostic diagnostic = {0};
+    form->view = wui_tk_view_mount(&root, &diagnostic);
     if (!form->view) {
-        fprintf(stderr, "settings: cannot build %s: %s\n",
-                diagnostic.node && diagnostic.node->key
-                    ? diagnostic.node->key : "screen",
-                diagnostic.detail ? diagnostic.detail
-                                  : ui_view_error_message(diagnostic.error));
+        wui_tk_str key = diagnostic.node ? diagnostic.node->key : WUI_TK_LIT("screen");
+        wui_tk_str detail = !wui_tk_str_is_empty(diagnostic.detail)
+            ? diagnostic.detail
+            : wui_tk_cstr(wui_tk_view_error_message((wui_tk_view_error)diagnostic.error));
+        fprintf(stderr, "settings: cannot build %.*s: %.*s\n",
+                (int)key.len, key.data ? key.data : "",
+                (int)detail.len, detail.data ? detail.data : "");
         return false;
     }
 
     for (size_t i = 0; i < form->count; i++) {
         struct settings_row *row = &form->rows[i];
         settings_choices_destroy(&row->choices);
-        ui_widget_set_hidden(ui_label_widget(row->error), true);
+        wui_tk_widget_set_hidden(wui_tk_label_widget(row->error), true);
     }
     return true;
 }
@@ -833,7 +839,7 @@ static struct settings_form *form_create(const struct settings_host *host)
     struct settings_form *form = calloc(1, sizeof(*form));
     if (!form) return NULL;
     form->host = *host;
-    form->count = opts_option_count(&app_config_spec);
+    form->count = wui_tk_options_count(&app_config_spec);
     form->rows = calloc(form->count, sizeof(*form->rows));
     if (!form->rows) { free(form); return NULL; }
     for (size_t i = 0; i < form->count; i++)
@@ -849,13 +855,13 @@ static struct settings_form *form_create(const struct settings_host *host)
     return form;
 }
 
-static void op_destroy(struct window *window)
+static void op_destroy(wui_tk_yasl_window *window)
 {
-    form_destroy(window_ui_content(window));
+    form_destroy(wui_tk_yasl_ui_content(window));
 }
 
-static bool settings_capture(struct ui_widget *widget,
-                             const struct ui_event *event, void *userdata)
+static bool settings_capture(wui_tk_widget *widget,
+                             const wui_tk_ui_event *event, void *userdata)
 {
     (void)widget;
     return handle_root_event(userdata, event);
@@ -863,39 +869,39 @@ static bool settings_capture(struct ui_widget *widget,
 
 static const int settings_kind;
 
-static struct window_ui_spec settings_spec(struct settings_form *form)
+static wui_tk_yasl_ui_spec settings_spec(struct settings_form *form)
 {
-    return (struct window_ui_spec){
+    return (wui_tk_yasl_ui_spec){
         .name = "settings",
         .kind = &settings_kind,
-        .root = ui_view_root(form->view),
-        .ui_font_size = FONT_DEFAULT_SIZE_PT,
+        .root = wui_tk_view_root(form->view),
+        .ui_font_size = WUI_TK_FONT_DEFAULT_SIZE_PT,
         .restyle = settings_restyle,
         .destroy = op_destroy,
         .content = form,
     };
 }
 
-bool settings_mount(struct window *w, const struct settings_host *host)
+bool settings_mount(wui_tk_yasl_window *w, const struct settings_host *host)
 {
     struct settings_form *form = form_create(host);
     if (!form)
         return false;
-    struct window_ui_spec spec_ui = settings_spec(form);
-    if (!window_ui_mount(w, &spec_ui)) {
+    wui_tk_yasl_ui_spec spec_ui = settings_spec(form);
+    if (!wui_tk_yasl_ui_mount(w, &spec_ui)) {
         form_destroy(form);
         return false;
     }
     form->window = w;
-    ui_widget_set_key_capture(ui_view_root(form->view), settings_capture, form);
-    ui_surface_set_default_focus(window_ui_surface(w), ui_view_root(form->view));
+    wui_tk_widget_set_key_capture(wui_tk_view_root(form->view), settings_capture, form);
+    wui_tk_surface_set_default_focus(wui_tk_yasl_ui_surface(w), wui_tk_view_root(form->view));
     return true;
 }
 
-struct window *settings_find(struct window_host *host)
+wui_tk_yasl_window *settings_find(wui_tk_yasl_host *host)
 {
     for (int i = 0; i < host->count; i++)
-        if (window_ui_kind(host->windows[i]) == &settings_kind)
+        if (wui_tk_yasl_ui_kind(host->windows[i]) == &settings_kind)
             return host->windows[i];
     return NULL;
 }

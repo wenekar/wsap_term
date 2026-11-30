@@ -12,10 +12,10 @@
  */
 #include "helpers/render_draw.h"
 
-#include "paint/blend.h"
+#include <wui_tk/color.h>
 
-static struct font_instance *font;
-static struct renderer *rend;
+static wui_tk_font_instance *font;
+static wui_tk_renderer *rend;
 static int cw, ch;
 
 #define COLS 12
@@ -23,7 +23,7 @@ static int cw, ch;
 /* A one-row terminal, drawn fresh. px holds COLS cells. */
 struct shot {
     uint32_t *px;
-    struct vector2i size;
+    wui_tk_vec2i size;
     uint32_t fg, bg, cursor;
 };
 
@@ -243,7 +243,7 @@ static void test_faint(void)
 {
     /* A faint solid underline blends at half coverage. */
     struct shot s = draw_row("\033[4m    \033[2m    ", false);
-    uint32_t half = blend_px(s.fg, s.bg, 128);
+    uint32_t half = wui_tk_blend_px_u32(s.fg, s.bg, 128);
     int y0, y1;
     TCHECK(ink_rows(&s, 0, &y0, &y1) > 0, "underline");
     for (int y = y0; y < y1; y++) {
@@ -254,16 +254,16 @@ static void test_faint(void)
 
     /* A faint glyph: every pixel is the glyph at half coverage. */
     s = draw_row("A \033[2mA", false);
-    glyph_cache_refresh(font);
-    const struct glyph *g = glyph_cache_fetch(font, 'A', 0);
+    wui_tk_glyph_cache_refresh(font);
+    const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(font, 'A', 0);
     TCHECK(g && g->row_masks && !g->has_subpx_ink, "glyph");
     int inked = 0;
     for (int y = 0; y < ch; y++)
         for (int x = 0; x < cw; x++) {
             int gx = x - g->x_offset;
             uint8_t a = gx >= 0 && gx < g->width && y < g->height ? g->alpha[y][gx] : 0;
-            TCHECK(at(&s, 0, x, y) == blend_px(s.fg, s.bg, a), "plain A at (%d, %d)", x, y);
-            TCHECK(at(&s, 2, x, y) == blend_px(s.fg, s.bg, (uint8_t)((a + 1) / 2)),
+            TCHECK(at(&s, 0, x, y) == wui_tk_blend_px_u32(s.fg, s.bg, a), "plain A at (%d, %d)", x, y);
+            TCHECK(at(&s, 2, x, y) == wui_tk_blend_px_u32(s.fg, s.bg, (uint8_t)((a + 1) / 2)),
                    "faint A at (%d, %d)", x, y);
             inked += a != 0;
         }
@@ -363,20 +363,24 @@ static void test_cursor(void)
 
 int main(void)
 {
-    TCHECK(render_init(), "render_init");
-    font_set_aa_mode(FONT_AA_GRAYSCALE);
-    rend = renderer_create(NULL);
+#ifdef WSAP_DEV_FONTS_DIR
+    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+#endif
+    wui_tk_srgb_build_luts();
+    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
+    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    rend = wui_tk_renderer_create(NULL);
     TCHECK(rend, "renderer");
-    const struct font_desc desc = {
-        .size = { .pt = font_instance_size_pt(font_instance_default()), .scale_120 = 180 },
+    const wui_tk_font_instance_desc desc = {
+        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
     };
-    struct font_instance *big = font_instance_acquire(&desc);
-    struct font_instance *fonts[] = { font_instance_default(), big };
+    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
+    wui_tk_font_instance *fonts[] = { wui_tk_font_instance_default(), big };
     for (int i = 0; i < 2; i++) {
         font = fonts[i];
         TCHECK(font, "font %d", i);
-        cw = font_instance_metrics(font)->cell_w;
-        ch = font_instance_metrics(font)->cell_h;
+        cw = wui_tk_font_instance_metrics(font)->cell_w;
+        ch = wui_tk_font_instance_metrics(font)->cell_h;
         test_underline_kinds();
         test_strike_overline_link();
         test_colors();
@@ -385,9 +389,11 @@ int main(void)
         test_cursor();
         printf("decorations: cell %dx%d ok\n", cw, ch);
     }
-    font_instance_unref(big);
-    renderer_destroy(rend);
-    render_shutdown();
+    wui_tk_font_instance_unref(big);
+    wui_tk_renderer_destroy(rend);
+    wui_tk_shadow_release_thread_cache();
+    wui_tk_grid_thread_scratch_release();
+    wui_tk_cell_font_shutdown();
     puts("PASS: decorations and cursor marks");
     return 0;
 }

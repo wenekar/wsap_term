@@ -4,8 +4,7 @@
 #endif
 
 #include "pty/internal.h"
-#include "platform/platform.h"
-#include "util/proc.h"
+#include <wui_tk/platform.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,13 +19,13 @@ static void route_fds(int slave_fd, int out_fd)
     if (in < 0 || out < 0 || dup2(in, 0) < 0 || dup2(out, 1) < 0 ||
         dup2(out, 2) < 0)
         _exit(126);
-    platform_close_fds_from(3);
+    wui_tk_platform_close_fds_from(3);
 }
 
 void pty_exec_child(int master_fd, int slave_fd, const int pipe_fds[2],
                     const struct pty_plan *plan)
 {
-    proc_child_unblock_signals();
+    wui_tk_proc_child_unblock_signals();
     close(master_fd);
     if (pipe_fds[0] >= 0)
         close(pipe_fds[0]);

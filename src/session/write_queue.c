@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include <poll.h>
-#include "util/text_limit.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -8,13 +7,13 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "platform/platform.h"
 #include "yasl/yasl.h"
 #include "session/write_queue.h"
-#include "util/proc.h"
 #include "wsap_vtcore/wsap_vtcore.h"
 
-#define QUEUE_LIMIT (INPUT_TEXT_MAX + 12u)
+#include <wui_tk/platform.h>
+
+#define QUEUE_LIMIT (WUI_TK_TEXT_LIMIT_INPUT + 12u)
 #define WRITE_BUDGET (64u * 1024)
 
 static void drain_ready(void *data, int fd, short events);
@@ -199,7 +198,7 @@ bool session_write_queue_bind(struct session_write_queue *q, struct yasl_loop *l
     q->owner = pthread_self();
     bool ok = true;
     if (q->wake_fd < 0) {
-        q->wake_fd = platform_eventfd(&q->wake_wr);
+        q->wake_fd = wui_tk_platform_eventfd(&q->wake_wr);
         ok = q->wake_fd >= 0;
     }
     if (ok && q->wake_watch <= 0) {
@@ -223,7 +222,7 @@ void session_write_queue_destroy(struct session_write_queue *q)
     if (q->wake_watch > 0 && q->loop)
         yasl_loop_del_fd(q->loop, q->wake_watch);
     q->wake_watch = 0;
-    proc_eventfd_close(q->wake_fd, q->wake_wr);
+    wui_tk_proc_eventfd_close(q->wake_fd, q->wake_wr);
     q->wake_fd = q->wake_wr = -1;
     pthread_mutex_unlock(&q->lock);
     pthread_mutex_destroy(&q->lock);
@@ -273,7 +272,7 @@ bool session_write_queue_push_paste(struct session_write_queue *q, const char *t
         errno = EINVAL;
         return false;
     }
-    if (len > INPUT_TEXT_MAX) {
+    if (len > WUI_TK_TEXT_LIMIT_INPUT) {
         errno = EMSGSIZE;
         return false;
     }

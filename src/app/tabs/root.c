@@ -3,95 +3,98 @@
 #include <string.h>
 
 #include "app/tabs/internal.h"
-#include "ui/surface.h"
-#include "util/json.h"
+#include <wui_tk/color.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/platform.h>
+#include <wui_tk/view.h>
+#include <wui_tk/widgets.h>
 
 const int app_tabs_kind;
 
-static struct app_tabs *root_tabs(struct ui_widget *widget)
+static struct app_tabs *root_tabs(wui_tk_widget *widget)
 {
-    return ui_container_of(widget, struct app_tabs, root);
+    return WUI_TK_CONTAINER_OF(widget, struct app_tabs, root);
 }
 
-static struct vector2i root_measure(const struct ui_widget *widget,
-                                    struct ui_constraints constraints)
+static wui_tk_vec2i root_measure(const wui_tk_widget *widget,
+                                 wui_tk_constraints constraints)
 {
     /* Layout places floating children by their measured size. */
-    for (struct ui_widget *c = widget->first_child; c; c = c->next_sibling) {
-        if (!ui_widget_is_hidden(c))
-            ui_widget_measure(c, constraints);
+    for (wui_tk_widget *c = widget->first_child; c; c = c->next_sibling) {
+        if (!wui_tk_widget_is_hidden(c))
+            wui_tk_widget_measure(c, constraints);
     }
-    return ui_constraints_clamp(constraints, constraints.max);
+    return wui_tk_constraints_clamp(constraints, constraints.max);
 }
 
-static void sync_preview_anchor(struct app_tabs *tabs, struct vector2i max_size)
+static void sync_preview_anchor(struct app_tabs *tabs, wui_tk_vec2i max_size)
 {
-    int hovered = ui_tabbar_hovered_tab(&tabs->tabbar);
-    struct rect2i anchor = {0};
+    int hovered = wui_tk_tabbar_hovered_tab(&tabs->tabbar);
+    wui_tk_rect2i anchor = {0};
     bool has_anchor = hovered >= 0 && hovered != tabs->active &&
                       app_tab_is_live(app_tabs_entry(tabs, hovered)) &&
-                      ui_tabbar_tab_rect(&tabs->tabbar, hovered, &anchor);
-    if (ui_tab_preview_sync_anchor(&tabs->preview,
-                                   has_anchor ? hovered : -1, anchor))
-        ui_widget_measure(ui_tab_preview_widget(&tabs->preview),
-                          (struct ui_constraints){ .max = max_size });
+                      wui_tk_tabbar_tab_rect(&tabs->tabbar, hovered, &anchor);
+    if (wui_tk_tab_preview_sync_anchor(&tabs->preview,
+                                       has_anchor ? hovered : -1, anchor))
+        wui_tk_widget_measure(wui_tk_tab_preview_widget(&tabs->preview),
+                              (wui_tk_constraints){ .max = max_size });
 }
 
 /* Places the tab bar in the title bar strip of a window whose content covers
  * the system title bar. root_layout calls it when the window has a strip. The
  * tab bar starts right of the window buttons, with the margin that the
  * buttons have on their left, and centers in the strip. */
-static void layout_strip(struct app_tabs *tabs, struct rect2i bounds, int strip_h)
+static void layout_strip(struct app_tabs *tabs, wui_tk_rect2i bounds, int strip_h)
 {
-    struct window_titlebar tb = window_titlebar(tabs->window);
+    wui_tk_yasl_titlebar tb = wui_tk_yasl_window_titlebar(tabs->window);
     int inset = tb.controls.width > 0 ? tb.controls.x * 2 + tb.controls.width : 0;
-    inset = geom_min_i(inset, bounds.width);
-    tabs->strip = (struct rect2i){
-        .pos = bounds.pos, .size = { .x = bounds.width, .y = strip_h },
+    inset = wui_tk_min_i32(inset, bounds.width);
+    tabs->strip = (wui_tk_rect2i){
+        .x = bounds.x, .y = bounds.y, .width = bounds.width, .height = strip_h,
     };
-    int css_h = geom_min_i(ui_tabbar_bar_height(&tabs->tabbar), strip_h);
-    ui_widget_place(ui_tabbar_widget(&tabs->tabbar), (struct rect2i){
+    int css_h = wui_tk_min_i32(wui_tk_tabbar_bar_height(&tabs->tabbar), strip_h);
+    wui_tk_widget_place(wui_tk_tabbar_widget(&tabs->tabbar), (wui_tk_rect2i){
         .x = bounds.x + inset, .y = bounds.y + (strip_h - css_h) / 2,
         .width = bounds.width - inset,
-        .height = geom_min_i(ui_tabbar_height(&tabs->tabbar), css_h),
+        .height = wui_tk_min_i32(wui_tk_tabbar_height(&tabs->tabbar), css_h),
     });
 }
 
 /* The animated bar height sets the content origin; the reserved height sets
  * the content size and stays fixed until the app releases a closing entry. A
  * title bar strip reserves its full height at once. */
-static void root_layout(struct ui_widget *widget, struct rect2i bounds)
+static void root_layout(wui_tk_widget *widget, wui_tk_rect2i bounds)
 {
     struct app_tabs *tabs = root_tabs(widget);
-    struct ui_widget *tabbar = ui_tabbar_widget(&tabs->tabbar);
-    int strip_h = geom_min_i(app_tabs_strip_height(tabs), bounds.height);
-    int reserve = geom_min_i(app_tabs_bar_height(tabs->window), bounds.height);
+    wui_tk_widget *tabbar = wui_tk_tabbar_widget(&tabs->tabbar);
+    int strip_h = wui_tk_min_i32(app_tabs_strip_height(tabs), bounds.height);
+    int reserve = wui_tk_min_i32(app_tabs_bar_height(tabs->window), bounds.height);
     int offset = reserve;
-    tabs->strip = (struct rect2i){0};
+    tabs->strip = (wui_tk_rect2i){0};
     if (strip_h) {
         layout_strip(tabs, bounds, strip_h);
     } else {
-        int bar_h = geom_min_i(ui_tabbar_bar_height(&tabs->tabbar), bounds.height);
-        offset = geom_min_i(ui_tabbar_height(&tabs->tabbar), reserve);
-        ui_widget_place(tabbar, (struct rect2i){
-            .pos = bounds.pos, .size = { .x = bounds.width, .y = bar_h },
+        int bar_h = wui_tk_min_i32(wui_tk_tabbar_bar_height(&tabs->tabbar), bounds.height);
+        offset = wui_tk_min_i32(wui_tk_tabbar_height(&tabs->tabbar), reserve);
+        wui_tk_widget_place(tabbar, (wui_tk_rect2i){
+            .x = bounds.x, .y = bounds.y, .width = bounds.width, .height = bar_h,
         });
     }
     if (tabs->mounted)
-        ui_widget_place(tabs->mounted, (struct rect2i){
-            .pos = { .x = bounds.x, .y = bounds.y + offset },
-            .size = { .x = bounds.width, .y = bounds.height - reserve },
+        wui_tk_widget_place(tabs->mounted, (wui_tk_rect2i){
+            .x = bounds.x, .y = bounds.y + offset,
+            .width = bounds.width, .height = bounds.height - reserve,
         });
     /* Sync the preview anchor after tab bar placement. */
-    sync_preview_anchor(tabs, bounds.size);
-    for (struct ui_widget *c = widget->first_child; c; c = c->next_sibling) {
+    sync_preview_anchor(tabs, wui_tk_rect2i_size(bounds));
+    for (wui_tk_widget *c = widget->first_child; c; c = c->next_sibling) {
         if (c != tabbar && c != tabs->mounted)
-            ui_widget_place_child(c, bounds);
+            wui_tk_widget_place_child(c, bounds);
     }
 }
 
 /* Appends `r` to `areas` when it is not empty. */
-static void add_area(struct rect2i *areas, int *n, struct rect2i r)
+static void add_area(wui_tk_rect2i *areas, int *n, wui_tk_rect2i r)
 {
     if (r.width > 0 && r.height > 0)
         areas[(*n)++] = r;
@@ -100,7 +103,7 @@ static void add_area(struct rect2i *areas, int *n, struct rect2i r)
 /* Orders rectangles by their left edge, for qsort. */
 static int compare_x(const void *a, const void *b)
 {
-    const struct rect2i *ra = a, *rb = b;
+    const wui_tk_rect2i *ra = a, *rb = b;
     return (ra->x > rb->x) - (ra->x < rb->x);
 }
 
@@ -114,9 +117,9 @@ static int compare_x(const void *a, const void *b)
  */
 static void sync_titlebar_areas(struct app_tabs *tabs)
 {
-    struct rect2i strip = tabs->strip;
-    if (rect2i_is_empty(strip) || ui_palette_is_open(&tabs->palette)) {
-        window_set_titlebar_areas(tabs->window, NULL, 0);
+    wui_tk_rect2i strip = tabs->strip;
+    if (wui_tk_rect2i_is_empty(strip) || wui_tk_cmd_palette_is_open(&tabs->palette)) {
+        wui_tk_yasl_window_set_titlebar_areas(tabs->window, NULL, 0);
         return;
     }
     /* The buffer holds the parts after room for their areas: each part
@@ -125,96 +128,97 @@ static void sync_titlebar_areas(struct app_tabs *tabs)
     int areas_max = 3 * parts_cap + 1;
     if (areas_max + parts_cap > tabs->areas_cap) {
         int cap = areas_max + parts_cap;
-        struct rect2i *grown = realloc(tabs->areas, (size_t)cap * sizeof(*grown));
+        wui_tk_rect2i *grown = realloc(tabs->areas, (size_t)cap * sizeof(*grown));
         if (!grown)
             return;
         tabs->areas = grown;
         tabs->areas_cap = cap;
     }
-    struct rect2i *areas = tabs->areas, *parts = tabs->areas + areas_max;
+    wui_tk_rect2i *areas = tabs->areas, *parts = tabs->areas + areas_max;
     int count = 0;
-    struct rect2i r;
-    if (ui_tabbar_height(&tabs->tabbar) > 0) {
+    wui_tk_rect2i r;
+    if (wui_tk_tabbar_height(&tabs->tabbar) > 0) {
         for (int i = 0; i < tabs->count; i++)
-            if (ui_tabbar_tab_rect(&tabs->tabbar, i, &r) &&
-                !rect2i_is_empty(r = rect2i_intersect(r, strip)))
+            if (wui_tk_tabbar_tab_rect(&tabs->tabbar, i, &r) &&
+                !wui_tk_rect2i_is_empty(r = wui_tk_rect2i_intersect(r, strip)))
                 parts[count++] = r;
-        if (ui_tabbar_new_tab_rect(&tabs->tabbar, &r) &&
-            !rect2i_is_empty(r = rect2i_intersect(r, strip)))
+        if (wui_tk_tabbar_new_tab_rect(&tabs->tabbar, &r) &&
+            !wui_tk_rect2i_is_empty(r = wui_tk_rect2i_intersect(r, strip)))
             parts[count++] = r;
     }
     qsort(parts, (size_t)count, sizeof(*parts), compare_x);
     int n = 0, x = strip.x, bottom = strip.y + strip.height;
     for (int i = 0; i < count; i++) {
-        struct rect2i p = parts[i];
-        add_area(areas, &n, (struct rect2i){ .x = x, .y = strip.y,
+        wui_tk_rect2i p = parts[i];
+        add_area(areas, &n, (wui_tk_rect2i){ .x = x, .y = strip.y,
                                              .width = p.x - x, .height = strip.height });
-        add_area(areas, &n, (struct rect2i){ .x = p.x, .y = strip.y,
+        add_area(areas, &n, (wui_tk_rect2i){ .x = p.x, .y = strip.y,
                                              .width = p.width, .height = p.y - strip.y });
-        add_area(areas, &n, (struct rect2i){ .x = p.x, .y = p.y + p.height,
+        add_area(areas, &n, (wui_tk_rect2i){ .x = p.x, .y = p.y + p.height,
                                              .width = p.width,
                                              .height = bottom - (p.y + p.height) });
-        x = geom_max_i(x, p.x + p.width);
+        x = wui_tk_max_i32(x, p.x + p.width);
     }
-    add_area(areas, &n, (struct rect2i){ .x = x, .y = strip.y,
+    add_area(areas, &n, (wui_tk_rect2i){ .x = x, .y = strip.y,
                                          .width = strip.x + strip.width - x,
                                          .height = strip.height });
-    window_set_titlebar_areas(tabs->window, areas, n);
+    wui_tk_yasl_window_set_titlebar_areas(tabs->window, areas, n);
 }
 
-static void root_prepare(struct ui_widget *widget)
+static void root_prepare(wui_tk_widget *widget)
 {
     struct app_tabs *tabs = root_tabs(widget);
     const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
     uint32_t bg = entry && entry->content && entry->ops->background
         ? entry->ops->background(entry->content)
         : tabs->spec.theme ? tabs->spec.theme->bg : 0;
-    ui_tabbar_set_bg_color(&tabs->tabbar, bg);
+    wui_tk_tabbar_set_bg_color(&tabs->tabbar, wui_tk_color_from_argb32(bg));
     if (tabs->window)
-        window_set_background(tabs->window, bg);
+        wui_tk_yasl_window_set_background(tabs->window, bg);
     /* The strip shows through the system title bar, so the title bar takes
      * the terminal background. While the tab bar is hidden, the system draws
      * the window title; the tab bar takes its place while it shows. In
      * fullscreen, the window has no strip and the system title bar that slides
      * in stays opaque. */
     if (tabs->window) {
-        enum yasl_titlebar_style style = YASL_TITLEBAR_SYSTEM;
+        wui_tk_yasl_titlebar_style style = WUI_TK_YASL_TITLEBAR_SYSTEM;
         if (app_tabs_strip_height(tabs))
-            style = tabs->count >= 2 ? YASL_TITLEBAR_BUTTONS : YASL_TITLEBAR_TRANSPARENT;
-        window_set_titlebar_style(tabs->window, style);
+            style = tabs->count >= 2 ? WUI_TK_YASL_TITLEBAR_BUTTONS
+                                     : WUI_TK_YASL_TITLEBAR_TRANSPARENT;
+        wui_tk_yasl_window_set_titlebar_style(tabs->window, style);
     }
     sync_titlebar_areas(tabs);
 }
 
-static bool root_event(struct ui_widget *widget, const struct ui_event *event)
+static bool root_event(wui_tk_widget *widget, const wui_tk_ui_event *event)
 {
     struct app_tabs *tabs = root_tabs(widget);
     switch (event->kind) {
-    case UI_EVENT_PASTE: {
+    case WUI_TK_EVENT_PASTE: {
         const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
         if (entry && entry->content && entry->ops->paste)
             entry->ops->paste(entry->content, event->data.text.data,
                               event->data.text.len);
         return true;
     }
-    case UI_EVENT_DROP_FILES: {
+    case WUI_TK_EVENT_DROP_FILES: {
         const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
         if (entry && entry->content && entry->ops->drop_files)
             entry->ops->drop_files(entry->content, event->data.text.data,
                                    event->data.text.len);
         return true;
     }
-    case UI_EVENT_SHORTCUT:
+    case WUI_TK_EVENT_SHORTCUT:
         app_tabs_shortcut(tabs->window,
-                          (input_command_id)event->data.shortcut.action);
+                          (wui_tk_command_id)event->data.shortcut.action);
         return true;
-    case UI_EVENT_WINDOW_FOCUS: {
+    case WUI_TK_EVENT_WINDOW_FOCUS: {
         bool focused = event->data.window_focused;
         const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
         if (entry && entry->content && entry->ops->focus)
             entry->ops->focus(entry->content, focused);
         if (!focused)
-            ui_palette_close(&tabs->palette);
+            wui_tk_cmd_palette_close(&tabs->palette);
         return true;
     }
     default:
@@ -222,7 +226,7 @@ static bool root_event(struct ui_widget *widget, const struct ui_event *event)
     }
 }
 
-static uint64_t root_tick(struct ui_widget *widget, uint64_t now_ms)
+static uint64_t root_tick(wui_tk_widget *widget, uint64_t now_ms)
 {
     (void)now_ms;
     struct app_tabs *tabs = root_tabs(widget);
@@ -236,7 +240,7 @@ static uint64_t root_tick(struct ui_widget *widget, uint64_t now_ms)
     return deadline;
 }
 
-static const struct ui_widget_ops TABS_ROOT_OPS = {
+static const wui_tk_widget_ops TABS_ROOT_OPS = {
     .name = "app-tabs-root",
     .prepare = root_prepare,
     .measure = root_measure,
@@ -247,19 +251,19 @@ static const struct ui_widget_ops TABS_ROOT_OPS = {
 
 static void widgets_init(struct app_tabs *tabs)
 {
-    ui_widget_init(&tabs->root, &TABS_ROOT_OPS, NULL);
-    ui_tabbar_init(&tabs->tabbar);
-    ui_tabbar_set_empty_title(&tabs->tabbar, "shell");
+    wui_tk_widget_init(&tabs->root, &TABS_ROOT_OPS, NULL);
+    wui_tk_tabbar_init(&tabs->tabbar);
+    wui_tk_tabbar_set_empty_title(&tabs->tabbar, "shell");
     /* The shortcut badge names the platform key that selects a tab. */
 #ifdef __APPLE__
-    ui_tabbar_set_shortcut_prefix(&tabs->tabbar, "\xe2\x8c\x98");
+    wui_tk_tabbar_set_shortcut_prefix(&tabs->tabbar, "\xe2\x8c\x98");
 #else
-    ui_tabbar_set_shortcut_prefix(&tabs->tabbar, "^");
+    wui_tk_tabbar_set_shortcut_prefix(&tabs->tabbar, "^");
 #endif
-    ui_tab_preview_init(&tabs->preview);
-    ui_tab_preview_set_managed_anchor(&tabs->preview, true);
-    ui_palette_init(&tabs->palette);
-    ui_widget_add_child(&tabs->root, ui_tabbar_widget(&tabs->tabbar));
+    wui_tk_tab_preview_init(&tabs->preview);
+    wui_tk_tab_preview_set_managed_anchor(&tabs->preview, true);
+    wui_tk_cmd_palette_init(&tabs->palette);
+    wui_tk_widget_add_child(&tabs->root, wui_tk_tabbar_widget(&tabs->tabbar));
     app_tabs_actions_init(tabs);
 }
 
@@ -268,19 +272,19 @@ static void widgets_init(struct app_tabs *tabs)
  * the window; the window keeps working without it. */
 static void overlay_init(struct app_tabs *tabs)
 {
-    struct ui_surface *surface = window_ui_surface(tabs->window);
+    wui_tk_surface *surface = wui_tk_yasl_ui_surface(tabs->window);
     if (!surface) {
         fprintf(stderr, "tabs: the window has no surface for its overlays\n");
         return;
     }
-    if (!ui_surface_add_overlay(surface,
-                                ui_tab_preview_widget(&tabs->preview)))
+    if (!wui_tk_surface_add_overlay(surface,
+                                    wui_tk_tab_preview_widget(&tabs->preview)))
         fprintf(stderr, "tabs: cannot add the tab preview overlay\n");
-    if (!ui_surface_add_overlay(surface, ui_palette_widget(&tabs->palette)))
+    if (!wui_tk_surface_add_overlay(surface, wui_tk_cmd_palette_widget(&tabs->palette)))
         fprintf(stderr, "tabs: cannot add the palette overlay\n");
 }
 
-static void op_restyle(struct window *w)
+static void op_restyle(wui_tk_yasl_window *w)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (!tabs)
@@ -289,7 +293,7 @@ static void op_restyle(struct window *w)
     app_tabs_commit_geometry(tabs);
 }
 
-static void op_resize(struct window *w, struct vector2i size)
+static void op_resize(wui_tk_yasl_window *w, wui_tk_vec2i size)
 {
     (void)size;
     struct app_tabs *tabs = app_tabs_of(w);
@@ -298,36 +302,36 @@ static void op_resize(struct window *w, struct vector2i size)
     app_tabs_commit_geometry(tabs);
 }
 
-static void op_suspended(struct window *w, bool suspended)
+static void op_suspended(wui_tk_yasl_window *w, bool suspended)
 {
     (void)suspended;
-    window_redraw(w);
+    wui_tk_yasl_window_redraw(w);
 }
 
-static void op_debug_state(struct window *w, struct json_writer *j)
+static void op_debug_state(wui_tk_yasl_window *w, wui_tk_json_writer *j)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (!tabs)
         return;
-    json_key(j, "tabs"); json_int(j, app_tabs_live_count(tabs));
-    json_key(j, "active_tab"); json_int(j, tabs->active);
-    json_key(j, "tabbar_height"); json_int(j, app_tabs_bar_height(w));
-    json_key(j, "titlebar_strip"); json_int(j, app_tabs_strip_height(tabs));
-    json_key(j, "tab_titles");
-    json_arr_begin(j);
+    wui_tk_json_key(j, "tabs"); wui_tk_json_int(j, app_tabs_live_count(tabs));
+    wui_tk_json_key(j, "active_tab"); wui_tk_json_int(j, tabs->active);
+    wui_tk_json_key(j, "tabbar_height"); wui_tk_json_int(j, app_tabs_bar_height(w));
+    wui_tk_json_key(j, "titlebar_strip"); wui_tk_json_int(j, app_tabs_strip_height(tabs));
+    wui_tk_json_key(j, "tab_titles");
+    wui_tk_json_arr_begin(j);
     for (int i = 0; i < tabs->count; i++)
-        json_str(j, app_tab_title(app_tabs_entry(tabs, i)));
-    json_arr_end(j);
-    json_key(j, "palette_open"); json_bool(j, ui_palette_is_open(&tabs->palette));
-    if (ui_palette_is_open(&tabs->palette)) {
-        json_key(j, "palette_query");
-        json_str(j, ui_palette_query(&tabs->palette));
+        wui_tk_json_str(j, app_tab_title(app_tabs_entry(tabs, i)));
+    wui_tk_json_arr_end(j);
+    wui_tk_json_key(j, "palette_open"); wui_tk_json_bool(j, wui_tk_cmd_palette_is_open(&tabs->palette));
+    if (wui_tk_cmd_palette_is_open(&tabs->palette)) {
+        wui_tk_json_key(j, "palette_query");
+        wui_tk_json_str(j, wui_tk_cmd_palette_query(&tabs->palette));
     }
 }
 
 /* The window goes. Its tabs go back to the model, which destroys them,
  * except the tab of a running drag. */
-static void op_destroy(struct window *w)
+static void op_destroy(wui_tk_yasl_window *w)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (!tabs)
@@ -338,17 +342,17 @@ static void op_destroy(struct window *w)
     free(tabs->labels);
     if (tabs->spec.preview_release && tabs->preview_state)
         tabs->spec.preview_release(tabs->preview_state);
-    ui_widget_destroy(ui_tab_preview_widget(&tabs->preview));
-    ui_widget_destroy(ui_palette_widget(&tabs->palette));
-    ui_widget_destroy(&tabs->root);
+    wui_tk_widget_destroy(wui_tk_tab_preview_widget(&tabs->preview));
+    wui_tk_widget_destroy(wui_tk_cmd_palette_widget(&tabs->palette));
+    wui_tk_widget_destroy(&tabs->root);
     free(tabs->areas);
     free(tabs);
 }
 
-bool app_tabs_mount(struct window *w, const struct app_tabs_spec *spec)
+bool app_tabs_mount(wui_tk_yasl_window *w, const struct app_tabs_spec *spec)
 {
     if (!w || !spec || !spec->create_content || !spec->content_ops ||
-        !spec->model || window_ui_of(w))
+        !spec->model || wui_tk_yasl_ui_of(w))
         return false;
     struct app_tabs *tabs = calloc(1, sizeof(*tabs));
     if (!tabs)
@@ -361,7 +365,7 @@ bool app_tabs_mount(struct window *w, const struct app_tabs_spec *spec)
     tabs->spec.tab = 0;
     tabs->active = -1;
     widgets_init(tabs);
-    struct window_ui_spec ui = {
+    wui_tk_yasl_ui_spec ui = {
         .name = "tabs",
         .kind = &app_tabs_kind,
         .root = &tabs->root,
@@ -372,17 +376,17 @@ bool app_tabs_mount(struct window *w, const struct app_tabs_spec *spec)
         .destroy = op_destroy,
         .content = tabs,
     };
-    if (!window_ui_mount(w, &ui)) {
-        ui_widget_destroy(ui_tab_preview_widget(&tabs->preview));
-        ui_widget_destroy(ui_palette_widget(&tabs->palette));
-        ui_widget_destroy(&tabs->root);
+    if (!wui_tk_yasl_ui_mount(w, &ui)) {
+        wui_tk_widget_destroy(wui_tk_tab_preview_widget(&tabs->preview));
+        wui_tk_widget_destroy(wui_tk_cmd_palette_widget(&tabs->palette));
+        wui_tk_widget_destroy(&tabs->root);
         free(tabs);
         return false;
     }
     overlay_init(tabs);
     /* Drag events reach every window. The model owns the drag, so it is the
      * user data. */
-    window_set_drag_target(w, &APP_TABS_DRAG_TARGET, spec->model);
+    wui_tk_yasl_window_set_drag_target(w, &APP_TABS_DRAG_TARGET, spec->model);
     if (spec->tab)
         return app_tabs_bind(w, spec->tab, -1);
     if (spec->empty)

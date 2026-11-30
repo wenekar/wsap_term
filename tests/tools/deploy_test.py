@@ -26,7 +26,7 @@ def main() -> None:
         (repo / "LICENSE").write_text("license\n")
         (fonts / "FiraCodeNerdFontMono-Regular.ttf").write_bytes(b"font")
         (fonts / "LICENSE").write_text("OFL\n")
-        third_party = repo / "subprojects" / "wsap-framework" / "LICENSES"
+        third_party = repo / "LICENSES"
         third_party.mkdir(parents=True)
         (third_party / "NOTICE.md").write_text("notices\n")
         (third_party / "accesskit-c-MIT.txt").write_text("MIT\n")

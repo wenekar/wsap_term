@@ -3,11 +3,11 @@
 
 #include <stdbool.h>
 
-#include "font/font.h"
+#include <wui_tk/font.h>
+#include <wui_tk/host_yasl.h>
 #include <wsap_vtcore/wsap_vtcore.h>
 #include "terminal/terminal.h"
-#include "util/options.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/platform.h>
 
 enum app_renderer_mode {
     APP_RENDERER_AUTO = 0,
@@ -16,13 +16,13 @@ enum app_renderer_mode {
 };
 
 struct app_config {
-    struct window_config window;
+    wui_tk_yasl_config window;
     struct terminal_config terminal;
     struct wsap_vtcore_theme palette;
     char *theme;
     char *debug_socket;
-    enum font_hint_style hinting;
-    enum font_aa_mode antialias;
+    wui_tk_font_hint_style hinting;
+    wui_tk_font_aa_mode antialias;
     enum app_renderer_mode renderer;
     bool lightweight;
     int stats_ms;
@@ -32,9 +32,9 @@ struct app_config {
     bool high_contrast;
 };
 
-extern const struct opts_spec app_config_spec;
+extern const wui_tk_opts_spec app_config_spec;
 
 void app_config_defaults(struct app_config *c);
-struct font_settings app_config_font_settings(const struct app_config *c);
+wui_tk_font_settings app_config_font_settings(const struct app_config *c);
 
 #endif

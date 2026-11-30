@@ -1,10 +1,9 @@
 #include "terminal/internal.h"
-#include "ui/surface.h"
 
-struct ui_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term)
+wui_tk_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term)
 {
     struct wsap_vtcore_scrollback sb = wsap_vtcore_scrollback(term);
-    return (struct ui_scroll_metrics){
+    return (wui_tk_scroll_metrics){
         .history_lines = sb.total,
         .visible_lines = wsap_vtcore_size(term).y,
         .view_offset = sb.offset,
@@ -28,12 +27,12 @@ bool terminal_cursor_visible(const struct terminal *t, uint64_t now_ms)
 void terminal_show_scrollbar(struct terminal *t)
 {
     if (t)
-        ui_scrollview_flash(&t->scrollview);
+        wui_tk_scrollview_flash(&t->scrollview);
 }
 
 void terminal_update_ime(struct terminal *t, const struct wsap_vtcore *term)
 {
-    struct window *w = t->window;
+    wui_tk_yasl_window *w = t->window;
     if (!w || !term)
         return;
     int ch = terminal_font_metrics(t)->cell_h;
@@ -42,19 +41,18 @@ void terminal_update_ime(struct terminal *t, const struct wsap_vtcore *term)
     if (row < 0 || row >= wsap_vtcore_size(term).y)
         row = cursor.pos.y;
     int cw = terminal_row_cell_width(t, row);
-    struct rect2i caret = {
-        .pos = vector2i_add(terminal_view_rect(t).pos, (struct vector2i){
-            .x = cursor.pos.x * cw, .y = row * ch,
-        }),
-        .size = { .x = cw, .y = ch },
-    };
+    wui_tk_vec2i pos = wui_tk_vec2i_add(
+        wui_tk_rect2i_pos(terminal_view_rect(t)),
+        wui_tk_vec2i_make(cursor.pos.x * cw, row * ch));
+    wui_tk_rect2i caret = wui_tk_rect2i_from_pos_size(
+        pos, wui_tk_vec2i_make(cw, ch));
     const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
     int begin = -1, end = -1;
-    struct yasl_surface *s = window_surface(w);
+    struct yasl_surface *s = wui_tk_yasl_window_surface(w);
     if (s) {
-        if (!rect2i_eq(t->ime_caret, caret)) {
+        if (!wui_tk_rect2i_eq(t->ime_caret, caret)) {
             t->ime_caret = caret;
-            double scale = window_scale(w);
+            double scale = wui_tk_yasl_window_scale(w);
             yasl_surface_set_text_input(s, &(struct yasl_text_input){
                 .purpose = YASL_TEXT_NORMAL,
                 .text = "",
@@ -64,10 +62,10 @@ void terminal_update_ime(struct terminal *t, const struct wsap_vtcore *term)
                 .caret_height = caret.height / scale,
             });
         }
-        begin = window_ime_preedit_begin(w);
-        end = window_ime_preedit_end(w);
+        begin = wui_tk_yasl_window_ime_preedit_begin(w);
+        end = wui_tk_yasl_window_ime_preedit_end(w);
     }
-    terminal_view_set_preedit(t, window_ime_preedit(w), begin, end, caret,
+    terminal_view_set_preedit(t, wui_tk_yasl_window_ime_preedit(w), begin, end, caret,
                               view->palette[WSAP_VTCORE_PALETTE_FG],
                               view->palette[WSAP_VTCORE_PALETTE_BG]);
 }
@@ -101,7 +99,7 @@ static uint64_t mix_hash(uint64_t h, uint64_t v)
 
 bool terminal_cursor_overlay_prepare(const struct terminal *t,
                                      const struct terminal_frame_source *source,
-                                     struct vector2i canvas_size, uint64_t now_ms,
+                                     wui_tk_vec2i canvas_size, uint64_t now_ms,
                                      struct terminal_cursor_overlay *out)
 {
     if (!out)
@@ -117,16 +115,16 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
     if (!v || !v->cursor.visible || !v->cursor.blink)
         return false;
 
-    const struct font_metrics *m = font_instance_metrics(source->font);
+    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(source->font);
     int cw = m ? m->cell_w : 0, ch = m ? m->cell_h : 0;
     if (cw <= 0 || ch <= 0)
         return false;
 
-    struct rect2i grid = source->rect;
-    if (grid.x < 0 || grid.y < 0 || !rect2i_clip(&grid, canvas_size))
+    wui_tk_rect2i grid = source->rect;
+    if (grid.x < 0 || grid.y < 0 || !wui_tk_rect2i_clip(&grid, canvas_size))
         return false;
-    int cols = geom_min_i(grid.width / cw, v->size.x);
-    int rows = geom_min_i(grid.height / ch, v->size.y);
+    int cols = wui_tk_min_i32(grid.width / cw, v->size.x);
+    int rows = wui_tk_min_i32(grid.height / ch, v->size.y);
     int cx = v->cursor.pos.x, cy = v->cursor.pos.y;
     if (cx < 0 || cx >= cols || cy < 0 || cy >= rows)
         return false;
@@ -144,7 +142,7 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
         }
     }
 
-    struct vector2i cell_pos = {
+    wui_tk_vec2i cell_pos = {
         .x = grid.x + span_begin * cw,
         .y = grid.y + cy * ch,
     };
@@ -154,29 +152,23 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
     if (t_px > ch)
         t_px = ch;
 
-    struct rect2i rect = {0};
+    wui_tk_rect2i rect = {0};
     bool solid_only = true;
     uint32_t color = v->palette[WSAP_VTCORE_PALETTE_CURSOR];
     switch (v->cursor.style) {
     case WSAP_VTCORE_CURSOR_BAR:
-        rect = (struct rect2i){
-            .pos = cell_pos,
-            .size = { .x = geom_min_i(cw, 2 * t_px), .y = ch },
-        };
+        rect = wui_tk_rect2i_from_pos_size(
+            cell_pos, wui_tk_vec2i_make(wui_tk_min_i32(cw, 2 * t_px), ch));
         break;
     case WSAP_VTCORE_CURSOR_UNDERLINE: {
         int cu = ch < 2 * t_px ? ch : 2 * t_px;
-        rect = (struct rect2i){
-            .pos = { .x = cell_pos.x, .y = cell_pos.y + ch - cu },
-            .size = { .x = span_cols * cw, .y = cu },
-        };
+        rect = wui_tk_rect2i_make(cell_pos.x, cell_pos.y + ch - cu,
+                                  span_cols * cw, cu);
         break;
     }
     case WSAP_VTCORE_CURSOR_BLOCK: {
-        rect = (struct rect2i){
-            .pos = cell_pos,
-            .size = { .x = span_cols * cw, .y = ch },
-        };
+        rect = wui_tk_rect2i_from_pos_size(
+            cell_pos, wui_tk_vec2i_make(span_cols * cw, ch));
         /* A link draws an underline, also on a blank cell. */
         const uint32_t decor_mask = WSAP_VTCORE_ATTR_UNDERLINE_MASK |
             WSAP_VTCORE_ATTR_STRIKE | WSAP_VTCORE_ATTR_OVERLINE |
@@ -212,7 +204,8 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
         struct wsap_vtcore_span sel = wsap_vtcore_snapshot_row_selection(source->snapshot, cy);
         bool selected = sel.end > sel.begin &&
             span_begin < sel.end && span_begin + span_cols > sel.begin;
-        key = mix_hash(0x123456789abcdef0ull, font_instance_version(source->font));
+        key = mix_hash(0x123456789abcdef0ull,
+                       wui_tk_font_instance_version(source->font));
         key = mix_hash(key, v->palette_version);
         key = mix_hash(key, color);
         key = mix_hash(key, (uint64_t)rect.width << 32 | (uint32_t)rect.height);
@@ -245,14 +238,14 @@ bool terminal_cursor_blink_only(struct terminal *t, uint64_t now_ms,
     if (!next_blink)
         return false;
 
-    struct ui_surface *ui = window_ui_surface(t->window);
+    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(t->window);
     t->view.blink_suppressed = true;
-    bool due = ui_surface_tick(ui, now_ms);
+    bool due = wui_tk_surface_tick(ui, now_ms);
     t->view.blink_suppressed = false;
-    if (due || ui_surface_frame_pending(ui))
+    if (due || wui_tk_surface_frame_pending(ui))
         return false;
 
-    uint64_t ui_next = ui_surface_next_deadline(ui);
+    uint64_t ui_next = wui_tk_surface_next_deadline(ui);
     *out_visible = terminal_cursor_visible(t, now_ms);
     *out_next_ms = (ui_next && ui_next < next_blink) ? ui_next : next_blink;
     return true;

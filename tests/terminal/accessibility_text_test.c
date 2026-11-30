@@ -11,18 +11,19 @@
 #include "app/tabs/tabs.h"
 #include "session/session.h"
 #include "terminal/internal.h"
-#include "ui/accessibility.h"
-#include "ui/widget.h"
-#include "ui/yasl/window.h"
+#include <wui_tk/accessibility.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/view.h>
 #include <yasl/yasl.h>
 
 struct fixture {
     struct test_app app;
-    struct window *window;
+    wui_tk_yasl_window *window;
     uint64_t frame_ms;
     struct terminal *content;
     struct wsap_vtcore *term;
-    struct ui_accessibility_tree tree;
+    wui_tk_accessibility_tree tree;
     char *expect;
     size_t expect_len;
     size_t expect_cap;
@@ -31,8 +32,8 @@ struct fixture {
 static void fixture_init(struct fixture *f, int cols, int rows)
 {
     *f = (struct fixture){0};
-    test_app_init(&f->app, "sleep 60", (struct vector2i){ .x = 800, .y = 600 });
-    struct window *w = test_terminal_window(f->app.app);
+    test_app_init(&f->app, "sleep 60", (wui_tk_vec2i){ .x = 800, .y = 600 });
+    wui_tk_yasl_window *w = test_terminal_window(f->app.app);
     assert(w && app_tabs_new(w));
     f->window = w;
     f->content = app_tabs_active(w);
@@ -45,7 +46,7 @@ static void fixture_init(struct fixture *f, int cols, int rows)
 
 static void fixture_fini(struct fixture *f)
 {
-    ui_accessibility_tree_destroy(&f->tree);
+    wui_tk_accessibility_tree_destroy(&f->tree);
     test_app_fini(&f->app);
     free(f->expect);
 }
@@ -88,11 +89,11 @@ static void feed_line(struct fixture *f, const char *text, size_t len)
  * then holds the values of the current term, not of an earlier build. */
 static void build_tree(struct fixture *f)
 {
-    struct window_host *host = window_host(f->window);
+    wui_tk_yasl_host *host = wui_tk_yasl_window_host(f->window);
     f->frame_ms = f->frame_ms ? f->frame_ms + 1000 : yasl_time_ns() / 1000000;
     host->frame_ms = f->frame_ms;
-    ui_accessibility_tree_destroy(&f->tree);
-    assert(ui_accessibility_tree_build(&f->content->view.widget, &f->tree));
+    wui_tk_accessibility_tree_destroy(&f->tree);
+    assert(wui_tk_accessibility_tree_build(&f->content->view.widget, &f->tree));
     host->frame_ms = 0;
 }
 
@@ -100,13 +101,13 @@ static char *read_document(struct fixture *f, size_t *out_len)
 {
     build_tree(f);
     assert(f->tree.count > 0);
-    const struct ui_accessibility_node *node = &f->tree.nodes[0];
-    const struct ui_accessibility_text_provider *text = node->text;
+    const wui_tk_accessibility_node *node = &f->tree.nodes[0];
+    const wui_tk_accessibility_text_provider *text = node->text;
     text->lock(text->instance);
-    size_t length = ui_accessibility_node_text_length(node);
+    size_t length = wui_tk_accessibility_node_text_length(node);
     char *document = malloc(length + 1);
     assert(document);
-    size_t got = ui_accessibility_node_text_read(node, 0, document, length);
+    size_t got = wui_tk_accessibility_node_text_read(node, 0, document, length);
     text->unlock(text->instance);
     assert(got == length);
     document[got] = '\0';
@@ -298,7 +299,7 @@ static void document_ignores_the_view_offset(void)
     size_t len = 0;
     char *document = read_document(&f, &len);
     assert(len == f.expect_len && !memcmp(document, f.expect, len));
-    const struct ui_accessibility_node *node = &f.tree.nodes[0];
+    const wui_tk_accessibility_node *node = &f.tree.nodes[0];
     printf("scrolled 30: caret %zu of %zu, selection %zu..%zu \"%s\"\n",
            node->caret_offset, len, node->selection_start, node->selection_end,
            selected);

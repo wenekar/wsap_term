@@ -5,9 +5,7 @@
 
 #include "terminal/graphics.h"
 #include "terminal/internal.h"
-#include "platform/platform.h"
-#include "util/app_identity.h"
-#include "util/time.h"
+#include <wui_tk/platform.h>
 
 static const char *content_title(const struct terminal *t)
 {
@@ -19,7 +17,7 @@ static void report_output(struct terminal *t)
     if (t->host.output)
         t->host.output(t->host.ud, t);
     else if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
 static void report_title(struct terminal *t)
@@ -41,8 +39,8 @@ static void session_title_changed(void *ud)
 static void session_clipboard(void *ud, const char *text)
 {
     struct terminal *t = ud;
-    if (t->window && window_surface(t->window))
-        window_copy(t->window, YASL_CLIPBOARD, text);
+    if (t->window && wui_tk_yasl_window_surface(t->window))
+        wui_tk_yasl_window_copy(t->window, WUI_TK_YASL_CLIPBOARD, text);
 }
 
 static void session_exited(void *ud)
@@ -60,7 +58,7 @@ static void session_bell(void *ud)
         return;
     t->view.visual_bell_until_ms = yasl_time_ns() / 1000000 + 100;
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
 static const struct session_host SESSION_HOST = {
@@ -73,16 +71,16 @@ static const struct session_host SESSION_HOST = {
 
 /* The cell grid of a content box. The content widget is the one owner of
  * these dimensions. */
-static struct vector2i content_grid(const struct font_metrics *metrics,
-                                    struct vector2i px)
+static wui_tk_vec2i content_grid(const wui_tk_cell_metrics *metrics,
+                                 wui_tk_vec2i px)
 {
-    struct vector2i grid = {
+    wui_tk_vec2i grid = {
         .x = px.x > 0 && metrics->cell_w > 0 ? px.x / metrics->cell_w : 0,
         .y = px.y > 0 && metrics->cell_h > 0 ? px.y / metrics->cell_h : 0,
     };
     if (grid.x > WSAP_VTCORE_MAX_COLS)
         grid.x = WSAP_VTCORE_MAX_COLS;
-    return vector2i_max(grid, vector2i_splat(1));
+    return wui_tk_vec2i_max(grid, wui_tk_vec2i_splat(1));
 }
 
 /* The core needs the cell size for CSI 14 t and CSI 16 t. The font metrics
@@ -91,39 +89,39 @@ static void sync_cell_pixels(struct terminal *t)
 {
     if (!t->session.term)
         return;
-    const struct font_metrics *m = terminal_font_metrics(t);
-    session_set_cell_pixels(&t->session, (struct vector2i){.x = m->cell_w, .y = m->cell_h});
+    const wui_tk_cell_metrics *m = terminal_font_metrics(t);
+    session_set_cell_pixels(&t->session, wui_tk_vec2i_make(m->cell_w, m->cell_h));
 }
 
-/* The unit of font_instance_acquire(). 120 is the 1x scale. */
+/* The unit of wui_tk_font_instance_acquire(). 120 is the 1x scale. */
 #define TERMINAL_SCALE_1X 120
 
 static uint32_t content_scale(const struct terminal *t)
 {
     if (t->window)
-        return window_scale_120(t->window);
-    return t->font ? font_instance_scale_120(t->font) : TERMINAL_SCALE_1X;
+        return wui_tk_yasl_window_scale_120(t->window);
+    return t->font ? wui_tk_font_instance_scale_120(t->font) : TERMINAL_SCALE_1X;
 }
 
 static bool fit_font(struct terminal *t, int size_pt)
 {
     uint32_t scale = content_scale(t);
-    if (t->font && font_instance_size_pt(t->font) == size_pt &&
-        font_instance_scale_120(t->font) == scale) {
+    if (t->font && wui_tk_font_instance_size_pt(t->font) == size_pt &&
+        wui_tk_font_instance_scale_120(t->font) == scale) {
         sync_cell_pixels(t);
         return true;
     }
     if (size_pt < 1)
         return false;
-    const struct font_desc desc = {
+    const wui_tk_font_instance_desc desc = {
         .size = { .pt = size_pt, .scale_120 = scale },
     };
-    struct font_instance *fi = font_instance_acquire(&desc);
+    wui_tk_font_instance *fi = wui_tk_font_instance_acquire(&desc);
     if (!fi)
         return false;
-    font_instance_unref(t->font);
+    wui_tk_font_instance_unref(t->font);
     t->font = fi;
-    t->font_size = font_instance_size_pt(fi);
+    t->font_size = wui_tk_font_instance_size_pt(fi);
     sync_cell_pixels(t);
     return true;
 }
@@ -140,15 +138,15 @@ static enum wsap_vtcore_color_scheme host_color_scheme(void)
     return WSAP_VTCORE_COLOR_SCHEME_UNKNOWN;
 }
 
-static struct vector2i default_content_size(const struct window *w)
+static wui_tk_vec2i default_content_size(const wui_tk_yasl_window *w)
 {
-    return window_default_size(window_host(w)->config);
+    return wui_tk_yasl_default_size(wui_tk_yasl_window_host(w)->config);
 }
 
 _Static_assert(alignof(struct terminal) <= 64,
                "the content allocation must hold the session alignment");
 
-struct terminal *terminal_create(struct window *window,
+struct terminal *terminal_create(wui_tk_yasl_window *window,
                                  const struct terminal_spec *spec)
 {
     if (!spec || !spec->config || !window)
@@ -157,10 +155,10 @@ struct terminal *terminal_create(struct window *window,
     if (!t)
         return NULL;
     memset(t, 0, sizeof(*t));
-    const struct window_config *wcfg =
-        window_host(window) ? window_host(window)->config : NULL;
+    const wui_tk_yasl_config *wcfg =
+        wui_tk_yasl_window_host(window) ? wui_tk_yasl_window_host(window)->config : NULL;
     t->window = window;
-    t->loop = window_host(window)->loop;
+    t->loop = wui_tk_yasl_window_host(window)->loop;
     t->config = spec->config;
     t->host = spec->host;
     t->theme_picker = spec->theme_picker;
@@ -186,22 +184,22 @@ struct terminal *terminal_create(struct window *window,
     char default_loc[128];
     const char *locale = spec->config->locale;
     if (!locale || !locale[0] || strcmp(locale, "auto") == 0) {
-        platform_locale_default(default_loc, sizeof(default_loc));
+        wui_tk_platform_locale_default(default_loc, sizeof(default_loc));
         locale = default_loc;
     }
-    struct vector2i px = spec->content_size;
+    wui_tk_vec2i px = spec->content_size;
     if (px.x <= 0 || px.y <= 0)
         px = default_content_size(window);
-    const struct font_metrics *metrics = terminal_font_metrics(t);
-    struct vector2i grid = content_grid(metrics, px);
-    const struct app_identity *identity = app_identity_current();
+    const wui_tk_cell_metrics *metrics = terminal_font_metrics(t);
+    wui_tk_vec2i grid = content_grid(metrics, px);
+    const wui_tk_app_identity *identity = wui_tk_app_identity_current();
     const struct session_spec session_spec = {
         .app_id = identity ? identity->id : "",
         .command = spec->config->command,
         .cwd = spec->cwd,
         .locale = locale,
         .grid = grid,
-        .cell_pixels = {.x = metrics->cell_w, .y = metrics->cell_h},
+        .cell_pixels = wui_tk_vec2i_make(metrics->cell_w, metrics->cell_h),
         .graphics = terminal_graphics_receive,
         .graphics_ud = t,
         .scrollback = spec->config->scrollback,
@@ -210,7 +208,7 @@ struct terminal *terminal_create(struct window *window,
         .cursor_style = spec->config->cursor_style,
         .cursor_blink = spec->config->cursor_blink,
     };
-    if (!session_init(&t->session, window_host(window)->loop, &session_spec))
+    if (!session_init(&t->session, wui_tk_yasl_window_host(window)->loop, &session_spec))
         goto fail;
     t->grid = grid;
     session_set_host(&t->session, &SESSION_HOST, t);
@@ -223,7 +221,7 @@ fail:
         session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
     wsap_vtcore_snapshot_free(t->snapshot);
-    font_instance_unref(t->font);
+    wui_tk_font_instance_unref(t->font);
     free(t->applied_font_family);
     free(t);
     return NULL;
@@ -233,10 +231,10 @@ void terminal_destroy(struct terminal *t)
 {
     if (!t)
         return;
-    ui_widget_destroy(&t->scrollview.widget);
+    wui_tk_widget_destroy(&t->scrollview.widget);
     session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
-    font_instance_unref(t->font);
+    wui_tk_font_instance_unref(t->font);
     free(t->menu_theme_items);
     if (t->view.accessibility_timer && t->loop)
         yasl_loop_del_timer(t->loop, t->view.accessibility_timer);
@@ -258,17 +256,17 @@ void terminal_set_content_state(struct terminal *t, void *state)
         t->content_state = state;
 }
 
-void terminal_set_window(struct terminal *t, struct window *window)
+void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
 {
     if (!t)
         return;
-    struct window *old = t->window;
+    wui_tk_yasl_window *old = t->window;
     t->window = window;
     /* The caret position belongs to the old window. */
-    t->ime_caret = (struct rect2i){0};
+    t->ime_caret = (wui_tk_rect2i){0};
     /* A detached content leaves no text input target behind. */
-    if (!window && old && window_surface(old))
-        yasl_surface_set_text_input(window_surface(old),
+    if (!window && old && wui_tk_yasl_window_surface(old))
+        yasl_surface_set_text_input(wui_tk_yasl_window_surface(old),
                                     &(struct yasl_text_input){0});
     /* The document rows belong to the old window. */
     t->view.accessibility_line_first = 0;
@@ -281,21 +279,21 @@ void terminal_set_window(struct terminal *t, struct window *window)
     t->view.accessibility_text_valid = false;
     if (!window)
         return;
-    t->loop = window_host(window)->loop;
+    t->loop = wui_tk_yasl_window_host(window)->loop;
     /* Apply the font settings and the font scale of the destination. */
     terminal_restyle(t);
     fit_font(t, t->font_size);
     sync_cell_pixels(t);
-    if (window_surface(window))
-        window_redraw(window);
+    if (wui_tk_yasl_window_surface(window))
+        wui_tk_yasl_window_redraw(window);
 }
 
-struct ui_widget *terminal_widget(struct terminal *t)
+struct wui_tk_widget *terminal_widget(struct terminal *t)
 {
     return t ? &t->scrollview.widget : NULL;
 }
 
-struct ui_widget *terminal_input_widget(struct terminal *t)
+struct wui_tk_widget *terminal_input_widget(struct terminal *t)
 {
     return t ? &t->view.widget : NULL;
 }
@@ -305,7 +303,7 @@ struct session *terminal_session(struct terminal *t)
     return t ? &t->session : NULL;
 }
 
-struct font_instance *terminal_font(const struct terminal *t)
+wui_tk_font_instance *terminal_font(const struct terminal *t)
 {
     return t ? t->font : NULL;
 }
@@ -337,11 +335,11 @@ void terminal_commit_geometry(struct terminal *t)
 {
     if (!t || !t->view.widget.parent || !t->session.term)
         return;
-    struct vector2i box = t->view.widget.bounds.size;
+    wui_tk_vec2i box = wui_tk_rect2i_size(t->view.widget.bounds);
     if (box.x <= 0 || box.y <= 0)
         return;
-    struct vector2i grid = content_grid(terminal_font_metrics(t), box);
-    if (vector2i_eq(grid, t->grid))
+    wui_tk_vec2i grid = content_grid(terminal_font_metrics(t), box);
+    if (wui_tk_vec2i_eq(grid, t->grid))
         return;
     t->grid = grid;
     session_resize(&t->session, grid);
@@ -360,7 +358,7 @@ void terminal_set_theme(struct terminal *t,
     wsap_vtcore_set_color_scheme(t->session.term, t->host_scheme);
     wsap_vtcore_set_theme(t->session.term, &t->theme);
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
 static bool same_text(const char *a, const char *b)
@@ -374,7 +372,7 @@ void terminal_restyle(struct terminal *t)
 {
     if (!t || !t->window)
         return;
-    const struct window_config *wcfg = window_host(t->window)->config;
+    const wui_tk_yasl_config *wcfg = wui_tk_yasl_window_host(t->window)->config;
     const struct terminal_config *cfg = t->config;
     bool family_changed = !same_text(t->applied_font_family, wcfg->font_family);
     bool size_changed = t->applied_font_size != wcfg->font_size;
@@ -385,7 +383,7 @@ void terminal_restyle(struct terminal *t)
     int size = t->font_size +
         (size_changed ? wcfg->font_size - t->applied_font_size : 0);
     if (family_changed) {
-        font_instance_unref(t->font);
+        wui_tk_font_instance_unref(t->font);
         t->font = NULL;
     }
     fit_font(t, size);
@@ -403,8 +401,8 @@ void terminal_restyle(struct terminal *t)
     t->applied_cursor_style = cfg->cursor_style;
     t->applied_cursor_blink = cfg->cursor_blink;
     if (font_changed)
-        window_repaint_all(t->window);
-    window_redraw(t->window);
+        wui_tk_yasl_window_repaint_all(t->window);
+    wui_tk_yasl_window_redraw(t->window);
 }
 
 void terminal_adjust_font_size(struct terminal *t, int delta_pt)
@@ -412,9 +410,9 @@ void terminal_adjust_font_size(struct terminal *t, int delta_pt)
     if (!t || !fit_font(t, t->font_size + delta_pt))
         return;
     if (t->window)
-        window_repaint_all(t->window);
+        wui_tk_yasl_window_repaint_all(t->window);
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
 static bool capture_frame(struct terminal *t, struct wsap_vtcore *term, uint64_t now_ms)
@@ -437,7 +435,7 @@ void terminal_prepare(struct terminal *t, uint64_t now_ms)
         return;
     t->frame_serial++;
     struct wsap_vtcore *term = t->session.term;
-    if (!term || !t->window || window_closed(t->window))
+    if (!term || !t->window || wui_tk_yasl_window_closed(t->window))
         return;
     if (!capture_frame(t, term, now_ms))
         return;
@@ -448,7 +446,7 @@ void terminal_prepare(struct terminal *t, uint64_t now_ms)
     /* The UI tick runs before this capture. A new blink cell asks for one
      * more frame, and the next tick schedules the blink flip. */
     if (!blink_before && t->view.blink_cells)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
     terminal_update_ime(t, term);
 }
 
@@ -486,18 +484,18 @@ void terminal_focus(struct terminal *t, bool focused)
     if (t->session.term)
         wsap_vtcore_focus(t->session.term, focused);
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }
 
 void terminal_hide_scrollbar(struct terminal *t)
 {
     if (t)
-        ui_scrollview_hide(&t->scrollview);
+        wui_tk_scrollview_hide(&t->scrollview);
 }
 
 bool terminal_scrollbar_visible(const struct terminal *t)
 {
-    return t && ui_scrollview_is_shown(&t->scrollview);
+    return t && wui_tk_scrollview_is_shown(&t->scrollview);
 }
 
 void terminal_paste(struct terminal *t, const char *text, size_t len)
@@ -507,5 +505,5 @@ void terminal_paste(struct terminal *t, const char *text, size_t len)
     wsap_vtcore_select_clear(t->session.term);
     wsap_vtcore_scroll_to(t->session.term, 0);
     if (t->window)
-        window_redraw(t->window);
+        wui_tk_yasl_window_redraw(t->window);
 }

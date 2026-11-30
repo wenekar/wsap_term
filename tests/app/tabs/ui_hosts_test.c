@@ -6,86 +6,90 @@
 
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
-#include "ui/yasl/client.h"
-#include "ui/yasl/testing.h"
 #include <wsap_vtcore/wsap_vtcore.h>
 #include "app/tabs/tabs.h"
-#include "ui/debug.h"
 #include "session/session.h"
 #include "terminal/terminal.h"
-#include "ui/widget.h"
-#include "ui/ui.h"
+#include <wui_tk/audit.h>
+#include <wui_tk/css.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/ui.h>
+#include <wui_tk/view.h>
 
 struct fixture {
     struct test_app app;
-    struct window *w;
+    wui_tk_yasl_window *w;
 };
 
 static void open_window(struct fixture *f, int tabs)
 {
-    test_app_init(&f->app, "/bin/cat", (struct vector2i){ .x = 800, .y = 480 });
+    test_app_init(&f->app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
     f->w = test_terminal_window(f->app.app);
     assert(f->w);
-    ui_surface_set_scale(window_ui_surface(f->w), (struct css_scale_context){
+    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(f->w), (wui_tk_css_scale_ctx){
         .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
     });
-    ui_surface_resize(window_ui_surface(f->w), (struct vector2i){ .x = 800, .y = 480 });
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(f->w),
+                          (wui_tk_vec2i){ .x = 800, .y = 480 });
     for (int i = 0; i < tabs; i++)
         assert(app_tabs_new(f->w));
 }
 
 static void close_window(struct fixture *f)
 {
-    window_close(f->w);
+    wui_tk_yasl_window_close(f->w);
     test_app_fini(&f->app);
 }
 
 static void settle(struct fixture *f)
 {
-    struct ui_surface *ui = window_ui_surface(f->w);
-    uint64_t now = window_frame_time_ms(f->w);
+    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(f->w);
+    uint64_t now = wui_tk_yasl_window_frame_time_ms(f->w);
     uint64_t end = now + 2000;
     while (now < end) {
-        ui_surface_tick(ui, now);
-        ui_surface_prepare(ui);
-        uint64_t next = ui_surface_next_deadline(ui);
+        wui_tk_surface_tick(ui, now);
+        wui_tk_surface_prepare(ui);
+        uint64_t next = wui_tk_surface_next_deadline(ui);
         if (!next)
             break;
         now = next > now ? next : now + 16;
     }
     app_tabs_service(&f->app.app->tabs,
-                     window_frame_time_ms(f->w) + APP_TABS_CLOSE_MS);
-    ui_surface_prepare(ui);
+                     wui_tk_yasl_window_frame_time_ms(f->w) + APP_TABS_CLOSE_MS);
+    wui_tk_surface_prepare(ui);
 }
 
-static void pointer(struct fixture *f, enum ui_pointer_kind kind,
-                    struct vector2i pos, int button)
+static void pointer(struct fixture *f, wui_tk_pointer_kind kind,
+                    wui_tk_vec2i pos, int button)
 {
-    struct ui_event e = ui_event_pointer((struct ui_pointer_event){
-        .kind = kind, .pos = pos, .button = button,
-    }, window_frame_time_ms(f->w));
-    ui_surface_dispatch(window_ui_surface(f->w), &e);
+    wui_tk_ui_event e = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = kind, .pos = pos, .button = (uint32_t)button,
+    }, wui_tk_yasl_window_frame_time_ms(f->w));
+    wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(f->w), &e);
 }
 
-static void click(struct fixture *f, struct vector2i pos, int button)
+static void click(struct fixture *f, wui_tk_vec2i pos, int button)
 {
-    pointer(f, UI_POINTER_MOTION, pos, button);
-    pointer(f, UI_POINTER_PRESS, pos, button);
-    pointer(f, UI_POINTER_RELEASE, pos, button);
+    pointer(f, WUI_TK_POINTER_MOTION, pos, button);
+    pointer(f, WUI_TK_POINTER_PRESS, pos, button);
+    pointer(f, WUI_TK_POINTER_RELEASE, pos, button);
 }
 
-static struct vector2i center(struct rect2i r)
+static wui_tk_vec2i center(wui_tk_rect2i r)
 {
-    return (struct vector2i){ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
+    return wui_tk_rect2i_center(r);
 }
 
-static struct rect2i bar_part(struct fixture *f, const char *name, int index)
+static wui_tk_rect2i bar_part(struct fixture *f, const char *name, int index)
 {
-    const struct ui_widget *bar = ui_debug_find(window_ui_root(f->w), "tabbar");
+    const struct wui_tk_widget *bar = wui_tk_debug_find(
+        wui_tk_yasl_ui_root(f->w), "tabbar");
     assert(bar);
-    struct ui_debug_parts parts = {0};
-    ui_debug_collect_parts(bar, &parts);
-    struct rect2i rect = {0};
+    wui_tk_debug_parts parts = {0};
+    wui_tk_debug_collect_parts(bar, &parts);
+    wui_tk_rect2i rect = {0};
     bool found = false;
     for (int i = 0; i < parts.n; i++) {
         if (parts.items[i].index == index &&
@@ -95,12 +99,12 @@ static struct rect2i bar_part(struct fixture *f, const char *name, int index)
             break;
         }
     }
-    ui_debug_parts_free(&parts);
+    wui_tk_debug_parts_free(&parts);
     assert(found);
     return rect;
 }
 
-static struct vector2i tab_center(struct fixture *f, int index)
+static wui_tk_vec2i tab_center(struct fixture *f, int index)
 {
     return center(bar_part(f, "tab", index));
 }
@@ -149,13 +153,13 @@ static void dragging_a_tab_reorders_tabs_test(void)
     app_tabs_select(f.w, 2);
     struct terminal *s2 = app_tabs_active(f.w);
 
-    struct vector2i from = tab_center(&f, 0);
-    struct vector2i to = tab_center(&f, 2);
-    pointer(&f, UI_POINTER_MOTION, from, 0);
-    pointer(&f, UI_POINTER_PRESS, from, 0);
-    pointer(&f, UI_POINTER_MOTION, (struct vector2i){ .x = from.x + 20, .y = from.y }, 0);
-    pointer(&f, UI_POINTER_MOTION, to, 0);
-    pointer(&f, UI_POINTER_RELEASE, to, 0);
+    wui_tk_vec2i from = tab_center(&f, 0);
+    wui_tk_vec2i to = tab_center(&f, 2);
+    pointer(&f, WUI_TK_POINTER_MOTION, from, 0);
+    pointer(&f, WUI_TK_POINTER_PRESS, from, 0);
+    pointer(&f, WUI_TK_POINTER_MOTION, (wui_tk_vec2i){ .x = from.x + 20, .y = from.y }, 0);
+    pointer(&f, WUI_TK_POINTER_MOTION, to, 0);
+    pointer(&f, WUI_TK_POINTER_RELEASE, to, 0);
     assert(app_tabs_active_index(f.w) == 2);
     assert(app_tabs_active(f.w) == s0);
     app_tabs_select(f.w, 0);
@@ -175,10 +179,10 @@ static void attach_during_close_keeps_live_tabs_clickable_test(void)
     app_tabs_select(f.w, 0);
     app_tabs_close(f.w, 2);
 
-    struct window *donor = test_terminal_window(f.app.app);
+    wui_tk_yasl_window *donor = test_terminal_window(f.app.app);
     assert(donor && app_tabs_new(donor));
     assert(app_tabs_move(donor, 0, f.w, 1));
-    assert(window_closed(donor));
+    assert(wui_tk_yasl_window_closed(donor));
     assert(app_tabs_count(f.w) == 3);
     app_tabs_select(f.w, 0);
     settle(&f);
@@ -198,17 +202,20 @@ static void scrollbar_scrolls_the_active_tab_test(void)
     int history = wsap_vtcore_scrollback(t).total;
     assert(history > 0);
     terminal_show_scrollbar(app_tabs_active(f.w));
-    ui_surface_prepare(window_ui_surface(f.w));
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(f.w));
 
-    struct rect2i view = terminal_widget(app_tabs_active(f.w))->bounds;
-    struct vector2i track = { .x = rect2i_end(view).x - 2, .y = view.y + view.height / 2 };
-    pointer(&f, UI_POINTER_MOTION, track, 0);
-    pointer(&f, UI_POINTER_PRESS, track, 0);
-    pointer(&f, UI_POINTER_MOTION, (struct vector2i){ .x = track.x, .y = -100 }, 0);
+    wui_tk_rect2i view = terminal_widget(app_tabs_active(f.w))->bounds;
+    wui_tk_vec2i track = {
+        .x = wui_tk_rect2i_end(view).x - 2,
+        .y = view.y + view.height / 2,
+    };
+    pointer(&f, WUI_TK_POINTER_MOTION, track, 0);
+    pointer(&f, WUI_TK_POINTER_PRESS, track, 0);
+    pointer(&f, WUI_TK_POINTER_MOTION, (wui_tk_vec2i){ .x = track.x, .y = -100 }, 0);
     assert(wsap_vtcore_scrollback(t).offset == history);
-    pointer(&f, UI_POINTER_MOTION, (struct vector2i){ .x = track.x, .y = 2000 }, 0);
+    pointer(&f, WUI_TK_POINTER_MOTION, (wui_tk_vec2i){ .x = track.x, .y = 2000 }, 0);
     assert(wsap_vtcore_scrollback(t).offset == 0);
-    pointer(&f, UI_POINTER_RELEASE, (struct vector2i){ .x = track.x, .y = 2000 }, 0);
+    pointer(&f, WUI_TK_POINTER_RELEASE, (wui_tk_vec2i){ .x = track.x, .y = 2000 }, 0);
     close_window(&f);
 }
 
@@ -221,12 +228,12 @@ static void window_background_matches_terminal_theme_test(void)
     theme.bg = 0xFF123456u;
     app_tabs_set_theme(f.w, &theme);
     settle(&f);
-    assert(window_background(f.w) == 0xFF123456u);
+    assert(wui_tk_yasl_window_background(f.w) == 0xFF123456u);
 
     theme.bg = 0xFF654321u;
     app_tabs_set_theme(f.w, &theme);
     settle(&f);
-    assert(window_background(f.w) == 0xFF654321u);
+    assert(wui_tk_yasl_window_background(f.w) == 0xFF654321u);
     close_window(&f);
 }
 

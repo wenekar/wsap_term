@@ -2,9 +2,11 @@
 
 #include <stdlib.h>
 
-#include "font/font.h"
-#include "paint/scene.h"
-#include "render/render.h"
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include <wsap_vtcore/wsap_vtcore.h>
@@ -13,7 +15,7 @@
  * small thumbnail; app_runtime_thumbnail_capture() frees the full-resolution
  * image before it returns. */
 struct app_thumbnail {
-    struct ui_image image;
+    wui_tk_image_ref image;
     uint32_t *pixels;
     size_t pixels_cap;
     struct wsap_vtcore_snapshot *snapshot;
@@ -36,11 +38,11 @@ static bool reserve(uint32_t **buf, size_t *cap, size_t count)
 }
 
 static uint64_t content_signature(const struct wsap_vtcore_snapshot *snapshot,
-                                  const struct font_instance *font, int width)
+                                  const wui_tk_font_instance *font, int width)
 {
     uint64_t h = wsap_vtcore_snapshot_view(snapshot)->version * 0x9E3779B97F4A7C15ull ^
                  (uint64_t)width;
-    return (h ^ font_instance_version(font)) * 1099511628211ull;
+    return (h ^ wui_tk_font_instance_version(font)) * 1099511628211ull;
 }
 
 struct sample_range {
@@ -48,8 +50,8 @@ struct sample_range {
     int x1;
 };
 
-static void resample(uint32_t *dst, struct vector2i dst_size,
-                     const uint32_t *src, struct vector2i src_size)
+static void resample(uint32_t *dst, wui_tk_vec2i dst_size,
+                     const uint32_t *src, wui_tk_vec2i src_size)
 {
     if (dst_size.x <= 0 || dst_size.y <= 0)
         return;
@@ -97,8 +99,8 @@ static void resample(uint32_t *dst, struct vector2i dst_size,
         free(ranges);
 }
 
-bool app_runtime_thumbnail_capture(void *ud, void **state, struct font_instance *font,
-                           struct wsap_vtcore *term, int width, struct ui_image *image)
+bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_font_instance *font,
+                           struct wsap_vtcore *term, int width, wui_tk_image_ref *image)
 {
     struct app_runtime *rt = ud;
     if (!rt || !state || !font || !term || width <= 0 || !image)
@@ -125,14 +127,14 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, struct font_instance 
         return true;
     }
 
-    const struct font_metrics *metrics = font_instance_metrics(font);
-    struct vector2i full_size = {
+    const wui_tk_cell_metrics *metrics = wui_tk_font_instance_metrics(font);
+    wui_tk_vec2i full_size = {
         .x = grid.cols * metrics->cell_w,
         .y = grid.rows * metrics->cell_h,
     };
     if (full_size.x <= 0 || full_size.y <= 0)
         return false;
-    struct vector2i size = {
+    wui_tk_vec2i size = {
         .x = full_size.x < width ? full_size.x : width,
         .y = (int)((int64_t)full_size.y *
                    (full_size.x < width ? full_size.x : width) / full_size.x),
@@ -151,18 +153,18 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, struct font_instance 
     if (!full)
         return false;
 
-    struct framebuffer target = {
+    wui_tk_framebuffer target = {
         .pixels = full,
         .size = full_size,
     };
     struct render_frame frame = {
-        .grid = { .frame = &grid, .font = font, .rect = { .size = full_size } },
+        .grid = { .frame = &grid, .font = font, .rect = wui_tk_rect2i_make(0, 0, full_size.x, full_size.y) },
         .cpu_only = true,
     };
     (void)render_draw(app_runtime_renderer(rt), &target, &frame);
     resample(thumb->pixels, size, full, full_size);
     free(full);
-    thumb->image = (struct ui_image){
+    thumb->image = (wui_tk_image_ref){
         .pixels = thumb->pixels,
         .size = size,
         .gen = thumb->image.gen + 1,

@@ -70,7 +70,7 @@ def compile_terminfo(repo_root: Path, dest: Path) -> None:
         )
 
 # The license texts of the third-party code and data in the binary.
-THIRD_PARTY_LICENSES = Path("subprojects") / "wsap-framework" / "LICENSES"
+THIRD_PARTY_LICENSES = Path("LICENSES")
 
 
 def copy_licenses(repo_root: Path, dest: Path) -> None:

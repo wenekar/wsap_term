@@ -19,11 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "font/font.h"
-#include "font/glyph_cache.h"
-#include "paint/damage.h"
-#include "paint/scene.h"
-#include "render/render.h"
+#include <wui_tk/damage.h>
+#include <wui_tk/font.h>
+#include <wui_tk/geom.h>
+#include <wui_tk/grid.h>
+#include <wui_tk/render.h>
+#include <wui_tk/scene.h>
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include "term_api.h"
@@ -39,9 +40,9 @@
         }                                                                    \
     } while (0)
 
-static inline struct rect2i trect(int x, int y, int w, int h)
+static inline wui_tk_rect2i trect(int x, int y, int w, int h)
 {
-    return (struct rect2i){ .pos = { .x = x, .y = y }, .size = { .x = w, .y = h } };
+    return (wui_tk_rect2i){ .x = x, .y = y, .width = w, .height = h };
 }
 
 /* ---- Terminals ---------------------------------------------------------- */
@@ -82,8 +83,8 @@ static inline const struct terminal_frame *tterm_frame(struct tterm *tt, bool cu
 
 struct tcanvas {
     uint32_t *px;
-    struct vector2i size;
-    struct framebuffer_history history;
+    wui_tk_vec2i size;
+    wui_tk_framebuffer_history history;
     bool fresh;
 };
 
@@ -103,13 +104,13 @@ static inline void tcanvas_resize(struct tcanvas *c, int w, int h)
     free(c->px);
     c->px = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
     TCHECK(c->px, "canvas %dx%d", w, h);
-    c->size = (struct vector2i){ .x = w, .y = h };
+    c->size = (wui_tk_vec2i){ .x = w, .y = h };
     c->fresh = true;
 }
 
 static inline void tcanvas_free(struct tcanvas *c)
 {
-    framebuffer_history_release(&c->history);
+    wui_tk_framebuffer_history_release(&c->history);
     free(c->px);
     *c = (struct tcanvas){0};
 }
@@ -119,33 +120,36 @@ static inline size_t tcanvas_px(const struct tcanvas *c)
     return (size_t)c->size.x * (size_t)c->size.y;
 }
 
-static inline struct render_result tdraw(struct renderer *r, struct tcanvas *c,
-                                         const struct render_frame *frame)
+static inline wui_tk_grid_result tdraw(wui_tk_renderer *r, struct tcanvas *c,
+                                       const struct render_frame *frame)
 {
-    struct framebuffer fb = {
-        .pixels = c->px, .size = c->size, .fresh = c->fresh, .history = &c->history,
+    wui_tk_framebuffer fb = {
+        .pixels = c->px,
+        .size = c->size,
+        .fresh = c->fresh,
+        .history = &c->history,
     };
     c->fresh = false;
     return render_draw(r, &fb, frame);
 }
 
 /* The oracle: a paint with no history. */
-static inline struct render_result tdraw_fresh(struct renderer *r, uint32_t *px,
-                                               struct vector2i size,
-                                               const struct render_frame *frame)
+static inline wui_tk_grid_result tdraw_fresh(wui_tk_renderer *r, uint32_t *px,
+                                             wui_tk_vec2i size,
+                                             const struct render_frame *frame)
 {
-    struct framebuffer fb = { .pixels = px, .size = size };
+    wui_tk_framebuffer fb = { .pixels = px, .size = size };
     return render_draw(r, &fb, frame);
 }
 
 /* A grid frame that covers the whole canvas. */
 static inline struct render_frame tframe(const struct terminal_frame *f,
-                                         struct font_instance *font, struct vector2i size)
+                                         wui_tk_font_instance *font, wui_tk_vec2i size)
 {
-    static const struct ui_damage none = {0};
+    static const wui_tk_damage none = {0};
     return (struct render_frame){
         .base = 0xFF202020u,
-        .grid = { .frame = f, .font = font, .rect = { .size = size } },
+        .grid = { .frame = f, .font = font, .rect = { .width = size.x, .height = size.y } },
         .ui_font = font,
         .ui_damage = &none,
     };
@@ -163,7 +167,7 @@ static inline long tcount_diff(const uint32_t *a, const uint32_t *b, size_t n)
 
 /* Fails at the first pixel where got and want differ. */
 static inline void tcheck_same(const char *what, const uint32_t *got, const uint32_t *want,
-                               struct vector2i size)
+                               wui_tk_vec2i size)
 {
     size_t n = (size_t)size.x * (size_t)size.y;
     for (size_t i = 0; i < n; i++) {
@@ -176,43 +180,42 @@ static inline void tcheck_same(const char *what, const uint32_t *got, const uint
     }
 }
 
-static inline bool tdamage_has(const struct damage_list *d, struct vector2i p)
+static inline bool tdamage_has(const wui_tk_damage *d, wui_tk_vec2i p)
 {
-    if (d->all)
+    if (wui_tk_damage_is_all(d))
         return true;
-    if (d->n < 0)
-        return rect2i_contains(d->bounds, p);
-    for (int i = 0; i < d->n; i++)
-        if (rect2i_contains(d->rects[i], p))
+    for (int32_t i = 0; i < d->count; i++)
+        if (wui_tk_rect2i_contains(d->rects[i], p))
             return true;
     return false;
 }
 
 /* Fails when a pixel changed from `before` to `after` outside the damage. */
 static inline void tcheck_damage(const char *what, const uint32_t *before, const uint32_t *after,
-                                 struct vector2i size, const struct damage_list *d)
+                                 wui_tk_vec2i size, const wui_tk_damage *d)
 {
     size_t n = (size_t)size.x * (size_t)size.y;
     for (size_t i = 0; i < n; i++) {
         if (before[i] == after[i])
             continue;
-        struct vector2i p = { .x = (int)(i % (size_t)size.x), .y = (int)(i / (size_t)size.x) };
+        wui_tk_vec2i p = { .x = (int)(i % (size_t)size.x), .y = (int)(i / (size_t)size.x) };
         if (tdamage_has(d, p))
             continue;
         fprintf(stderr, "%s: pixel (%d, %d) changed %08x -> %08x outside the damage "
                         "(any %d all %d n %d)\n",
-                what, p.x, p.y, before[i], after[i], d->any, d->all, d->n);
+                what, p.x, p.y, before[i], after[i],
+                !wui_tk_damage_is_empty(d), wui_tk_damage_is_all(d), d->count);
         abort();
     }
 }
 
 /* The number of damaged pixels, for size checks. */
-static inline long tdamage_area(const struct damage_list *d, struct vector2i size)
+static inline long tdamage_area(const wui_tk_damage *d, wui_tk_vec2i size)
 {
     long n = 0;
     for (int y = 0; y < size.y; y++)
         for (int x = 0; x < size.x; x++)
-            n += tdamage_has(d, (struct vector2i){ .x = x, .y = y });
+            n += tdamage_has(d, (wui_tk_vec2i){ .x = x, .y = y });
     return n;
 }
 

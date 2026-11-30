@@ -2,10 +2,10 @@
 #include "app/config/settings/choices.h"
 
 #include "app/config/config.h"
-#include "font/font.h"
-#include "platform/platform.h"
-#include "theme/look.h"
-#include "util/options.h"
+#include <wui_tk/font.h>
+#include <wui_tk/look.h>
+#include <wui_tk/platform.h>
+#include <wui_tk/str.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,20 +33,23 @@ static bool build_spec(struct settings_choices *choices, const char *key,
                        const char *antialias, bool filter_hinting)
 {
     size_t count = 0;
-    while (opts_choice_at(&app_config_spec, key, count))
+    while (wui_tk_options_choice_at(&app_config_spec, key, count))
         count++;
-    struct ui_dropdown_item *items = calloc(count ? count : 1, sizeof(*items));
+    wui_tk_dropdown_item *items = calloc(count ? count : 1, sizeof(*items));
     if (!items)
         return false;
     choices->items = items;
     size_t kept = 0;
     for (size_t i = 0; i < count; i++) {
-        const char *value = opts_choice_at(&app_config_spec, key, i);
+        const char *value = wui_tk_options_choice_at(&app_config_spec, key, i);
         if (filter_hinting && !hinting_allowed(antialias, value))
             continue;
         const char *label = !strcmp(value, "true") ? "On" :
             !strcmp(value, "false") ? "Off" : value;
-        items[kept++] = (struct ui_dropdown_item){ label, value };
+        items[kept++] = (wui_tk_dropdown_item){
+            .label = wui_tk_cstr(label),
+            .value = wui_tk_cstr(value),
+        };
     }
     choices->count = kept;
     return true;
@@ -55,19 +58,19 @@ static bool build_spec(struct settings_choices *choices, const char *key,
 static bool build_font(struct settings_choices *choices)
 {
     size_t string_count = 0;
-    char **strings = font_list_families(&string_count);
+    char **strings = wui_tk_font_list_families(&string_count);
     if (strings)
         qsort(strings, string_count, sizeof(*strings), compare_names);
     choices->strings = strings;
     choices->string_count = string_count;
-    struct ui_dropdown_item *items = calloc(string_count + 2, sizeof(*items));
+    wui_tk_dropdown_item *items = calloc(string_count + 2, sizeof(*items));
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (struct ui_dropdown_item){ "Default font", "" };
-    items[1] = (struct ui_dropdown_item){ "System monospace", "monospace" };
+    items[0] = (wui_tk_dropdown_item){ WUI_TK_LIT("Default font"), WUI_TK_LIT("") };
+    items[1] = (wui_tk_dropdown_item){ WUI_TK_LIT("System monospace"), WUI_TK_LIT("monospace") };
     for (size_t i = 0; i < string_count; i++)
-        items[i + 2] = (struct ui_dropdown_item){ strings[i], strings[i] };
+        items[i + 2] = (wui_tk_dropdown_item){ wui_tk_cstr(strings[i]), wui_tk_cstr(strings[i]) };
     choices->count = string_count + 2;
     return true;
 }
@@ -75,39 +78,43 @@ static bool build_font(struct settings_choices *choices)
 static bool build_locale(struct settings_choices *choices)
 {
     size_t string_count = 0;
-    char **strings = platform_locales_list(&string_count);
+    char **strings = wui_tk_platform_locales_list(&string_count);
     if (strings)
         qsort(strings, string_count, sizeof(*strings), compare_names);
     choices->strings = strings;
     choices->string_count = string_count;
     char default_locale[128], label[160];
-    platform_locale_default(default_locale, sizeof(default_locale));
+    wui_tk_platform_locale_default(default_locale, sizeof(default_locale));
     snprintf(label, sizeof(label), "Default (%s)", default_locale);
     choices->heading = strdup(label);
     if (!choices->heading)
         return false;
-    struct ui_dropdown_item *items = calloc(string_count + 1, sizeof(*items));
+    wui_tk_dropdown_item *items = calloc(string_count + 1, sizeof(*items));
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (struct ui_dropdown_item){ choices->heading, "" };
+    items[0] = (wui_tk_dropdown_item){ wui_tk_cstr(choices->heading), WUI_TK_LIT("") };
     for (size_t i = 0; i < string_count; i++)
-        items[i + 1] = (struct ui_dropdown_item){ strings[i], strings[i] };
+        items[i + 1] = (wui_tk_dropdown_item){ wui_tk_cstr(strings[i]), wui_tk_cstr(strings[i]) };
     choices->count = string_count + 1;
     return true;
 }
 
-static bool build_theme(struct settings_choices *choices, struct look *look)
+static bool build_theme(struct settings_choices *choices, wui_tk_look *look)
 {
-    size_t count = (size_t)look_theme_count(look) + 1;
-    struct ui_dropdown_item *items = calloc(count, sizeof(*items));
+    size_t count = wui_tk_look_theme_count(look) + 1;
+    wui_tk_dropdown_item *items = calloc(count, sizeof(*items));
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (struct ui_dropdown_item){ "Default", "" };
+    items[0] = (wui_tk_dropdown_item){ WUI_TK_LIT("Default"), WUI_TK_LIT("") };
     for (size_t i = 1; i < count; i++) {
-        const struct look_theme *theme = look_theme_at(look, (int)i - 1);
-        items[i] = (struct ui_dropdown_item){ theme->label, theme->name };
+        wui_tk_look_theme theme = {0};
+        if (!wui_tk_look_theme_at(look, i - 1, &theme)) {
+            choices->count = i;
+            return true;
+        }
+        items[i] = (wui_tk_dropdown_item){ theme.label, theme.name };
     }
     choices->count = count;
     return true;
@@ -115,7 +122,7 @@ static bool build_theme(struct settings_choices *choices, struct look *look)
 
 static bool fill_list(struct settings_choices *choices,
                       enum settings_choice_source source, const char *key,
-                      struct look *look, const char *antialias)
+                      wui_tk_look *look, const char *antialias)
 {
     switch (source) {
     case SETTINGS_CHOICE_FONT:
@@ -146,7 +153,7 @@ void settings_choices_destroy(struct settings_choices *choices)
 
 bool settings_choices_build(struct settings_choices *choices,
                             enum settings_choice_source source,
-                            const char *key, struct look *look,
+                            const char *key, wui_tk_look *look,
                             const char *antialias)
 {
     struct settings_choices made = {0};

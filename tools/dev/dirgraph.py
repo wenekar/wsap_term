@@ -9,29 +9,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-"""The terminal tree holds six libraries. The framework sources live in the
-`wsap-framework` subproject, and an include from either tree resolves against
-the same layer table."""
+"""The terminal tree holds six libraries resolved against the layer table."""
 
 TERMINAL_PREFIX = ""
-FRAMEWORK_PREFIX = "framework:"
-FRAMEWORK_SRC = Path("subprojects/wsap-framework/src")
 
 RANKS = {
-    "util": 1,
-    "platform": 1,
-    "loop": 1,
     "pty": 4,
     "session": 5,
-    "input": 6,
-    "paint": 7,
-    "font": 8,
-    "ui": 9,
-    "theme": 10,
-    "render": 11,
     "terminal/render": 12,
-    "ui/yasl": 13,
-    "desktop": 14,
     "terminal": 14,
     "runtime": 15,
     "app": 16,
@@ -42,48 +27,26 @@ PRIVATE_OWNERS = {
     "debug_internal.h": True,
     "win_internal.h": True,
 }
-PRIVATE_EXACT = {"ui/yasl/internal.h"}
-PRIVATE_ALLOW = {
-    "font/glyph/internal.h": {"font/font.c"},
-    "font/backends/freetype/internal.h": {"font/font.c", "font/hinting.c"},
-}
+PRIVATE_EXACT: set[str] = set()
+PRIVATE_ALLOW: dict[str, set[str]] = {}
 LIBRARY_PATHS = {
-    "base": ("util", "platform", "loop"),
     "pty": ("pty",),
     "session": ("session",),
-    "input": ("input",),
-    "paint": ("paint",),
-    "font": ("font",),
-    "ui": ("ui",),
-    "theme": ("theme",),
-    "render": ("render",),
     "render_term": ("terminal/render",),
-    "ui_yasl": ("ui/yasl",),
-    "desktop": ("desktop",),
     "terminal": ("terminal",),
     "runtime": ("runtime",),
     "app": ("app",),
 }
 ALLOWED_DEPENDENCIES = {
-    "base": set(),
-    "pty": {"base"},
-    "session": {"pty", "base"},
-    "input": {"base"},
-    "paint": {"base"},
-    "font": {"paint", "base"},
-    "ui": {"paint", "input", "base"},
-    "theme": {"ui", "base"},
-    "render": {"paint", "font", "base"},
-    "render_term": {"render", "paint", "font", "base"},
-    "ui_yasl": {"paint", "input", "ui", "font", "base"},
-    "desktop": {"base", "render", "ui", "ui_yasl"},
-    "terminal": {"ui_yasl", "session", "ui", "input", "font", "paint", "base", "render_term"},
-    "runtime": {"base", "paint", "font", "ui", "render", "render_term", "ui_yasl"},
-    "app": {"base", "pty", "session", "input", "paint", "font", "ui", "theme", "render", "render_term", "ui_yasl", "terminal", "runtime"},
+    "pty": set(),
+    "session": {"pty"},
+    "render_term": set(),
+    "terminal": {"session", "render_term"},
+    "runtime": {"render_term"},
+    "app": {"pty", "session", "render_term", "terminal", "runtime"},
 }
-# Libraries that may include yasl headers. The pure toolkit libraries have no
-# window system dependency.
-YASL_LIBRARIES = {"base", "pty", "session", "ui_yasl", "desktop", "terminal", "runtime", "app"}
+# Libraries that may include yasl headers directly.
+YASL_LIBRARIES = {"pty", "session", "terminal", "runtime", "app"}
 YASL_PREFIX = "yasl/"
 INCLUDE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]')
 SOURCE_SUFFIXES = {".c", ".h", ".m", ".mm"}
@@ -136,13 +99,8 @@ def resolve_include(
     return None
 
 def framework_roots(src: Path) -> list[tuple[Path, str]]:
-    """The terminal sources, then the framework sources of the subproject."""
-    roots = [(src, TERMINAL_PREFIX)]
-    project = src.parent if src.name == "src" else src
-    framework = project / FRAMEWORK_SRC
-    if framework.is_dir():
-        roots.append((framework, FRAMEWORK_PREFIX))
-    return roots
+    """The terminal source tree."""
+    return [(src, TERMINAL_PREFIX)]
 
 def is_private_violation(source: str, target: str) -> bool:
     parts = Path(target).parts
@@ -251,54 +209,51 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="dirgraph-") as temp:
         src = Path(temp) / "src"
         (src / "pty").mkdir(parents=True)
-        (src / "ui").mkdir()
-        (src / "ui" / "screen.c").write_text('#include "pty/internal.h"\n')
+        (src / "session").mkdir()
+        (src / "session" / "screen.c").write_text('#include "pty/internal.h"\n')
         (src / "pty" / "internal.h").write_text("\n")
-        (src / "pty" / "bad.c").write_text('#include "ui/public.h"\n')
-        (src / "ui" / "public.h").write_text('#include "pty/internal.h"\n')
+        (src / "pty" / "bad.c").write_text('#include "session/public.h"\n')
+        (src / "session" / "public.h").write_text('#include "pty/internal.h"\n')
         errors = scan(src)
         cycles = find_cycles(src)
         if not any("private header pty/internal.h" in error for error in errors):
             print("self-test failed: internal.h was not treated as private", file=sys.stderr)
             return 1
-        if not any("rank 4 (pty) includes rank 9 (ui)" in error for error in errors):
+        if not any("rank 4 (pty) includes rank 5 (session)" in error for error in errors):
             print("self-test failed: rank violation was not rejected", file=sys.stderr)
             return 1
         if not cycles:
             print("self-test failed: include cycle was not rejected", file=sys.stderr)
             return 1
-        (src / "ui" / "yasl_user.h").write_text('#include "yasl/yasl.h"\n')
-        (src / "ui" / "yasl").mkdir()
-        (src / "ui" / "yasl" / "native.c").write_text('#include "yasl/loop.h"\n')
-        errors = scan(src)
-        if not any("ui may not include yasl: yasl/yasl.h" in error for error in errors):
-            print("self-test failed: yasl include outside the binding was not rejected", file=sys.stderr)
-            return 1
-        if any("ui/yasl/native.c" in error for error in errors):
-            print("self-test failed: ui_yasl may not include yasl", file=sys.stderr)
-            return 1
-        for directory in ("ui/yasl", "app"):
-            (src / directory).mkdir(parents=True, exist_ok=True)
-        (src / "ui/yasl/internal.h").write_text("\n")
-        (src / "ui/yasl/debug_internal.h").write_text("\n")
-        (src / "ui/yasl/own.c").write_text('#include "debug_internal.h"\n')
-        (src / "app/private.c").write_text(
-            '#include "../ui/yasl/debug_internal.h"\n'
-            '#include "ui/yasl/internal.h"\n'
-        )
-        errors = scan_private_owner(src, "ui")
-        if len(errors) != 2 or any("own.c" in error for error in errors):
-            print("self-test failed: ui_yasl private owners were not enforced", file=sys.stderr)
-            return 1
-        (src / "render").mkdir()
-        (src / "render" / "cell.h").write_text("\n")
         (src / "terminal" / "render").mkdir(parents=True)
-        (src / "terminal" / "render" / "term_frame.h").write_text("\n")
-        (src / "render" / "bad.c").write_text('#include "terminal/render/term_frame.h"\n')
+        (src / "terminal" / "render" / "yasl_user.h").write_text('#include "yasl/yasl.h"\n')
+        (src / "terminal" / "native.c").write_text('#include "yasl/loop.h"\n')
         errors = scan(src)
-        if not any("rank 11 (render) includes rank 12 (terminal/render)" in error
+        if not any("render_term may not include yasl: yasl/yasl.h" in error for error in errors):
+            print("self-test failed: yasl include in render_term was not rejected", file=sys.stderr)
+            return 1
+        if any("terminal/native.c" in error for error in errors):
+            print("self-test failed: terminal may include yasl", file=sys.stderr)
+            return 1
+        for directory in ("terminal", "app"):
+            (src / directory).mkdir(parents=True, exist_ok=True)
+        (src / "terminal/internal.h").write_text("\n")
+        (src / "terminal/debug_internal.h").write_text("\n")
+        (src / "terminal/own.c").write_text('#include "debug_internal.h"\n')
+        (src / "app/private.c").write_text(
+            '#include "../terminal/debug_internal.h"\n'
+            '#include "terminal/internal.h"\n'
+        )
+        errors = scan_private_owner(src, "terminal")
+        if len(errors) != 2 or any("own.c" in error for error in errors):
+            print("self-test failed: terminal private owners were not enforced", file=sys.stderr)
+            return 1
+        (src / "terminal" / "render" / "term_frame.h").write_text("\n")
+        (src / "session" / "bad.c").write_text('#include "terminal/render/term_frame.h"\n')
+        errors = scan(src)
+        if not any("rank 5 (session) includes rank 12 (terminal/render)" in error
                    for error in errors):
-            print("self-test failed: render may not use the terminal grid renderer",
+            print("self-test failed: session may not use the terminal grid renderer",
                   file=sys.stderr)
             return 1
     print("self-test passed: private headers, rank violations, and yasl includes are rejected")
