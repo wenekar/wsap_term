@@ -423,14 +423,17 @@ static void test_image_slots(void)
         wui_tk_scene_destroy(&scene);
     }
 
-    /* An image that changes in place: the same buffer with a new generation. */
+    /* An image that changes in place: the same buffer with a new generation.
+     * The scene holds a copy of the image reference, so each frame adds the
+     * image again to pass the new generation. */
     wui_tk_scene scene = {0};
-    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
-    assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(10, 10), &images[0]) == WUI_TK_OK);
     rf.ui = &scene;
     for (int i = 0; i < 4; i++) {
         pixels[0][0] = 0xFF000000u | (uint32_t)i;
         images[0].gen++;
+        assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+        assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(10, 10), &images[0]) ==
+               WUI_TK_OK);
         assert(draw(&f, &rf, false) == WUI_TK_GPU_GRID_PRESENTED);
     }
     wui_tk_scene_destroy(&scene);

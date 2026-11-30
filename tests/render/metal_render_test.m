@@ -436,6 +436,10 @@ static void test_images(void)
     for (int i = 0; i < SIDE * SIDE; i++)
         pixels[i] = 0xFF000000u | (uint32_t)(i * 40503u);
     image.gen++;
+    /* The scene holds a copy of the image reference, so the new generation
+     * reaches the renderer only through a new scene. */
+    assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
+    assert(wui_tk_scene_add_cpu_image_px(&scene, pos, &image) == WUI_TK_OK);
     assert(draw(&f, &rf, changed, size) == WUI_TK_GPU_GRID_PRESENTED);
     wui_tk_scene_destroy(&scene);
 
