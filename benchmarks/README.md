@@ -76,7 +76,7 @@ meson test -C build --benchmark transport-bench --verbose
 | --- | --- |
 | [ui-frame.md](ui-frame.md) | UI layout pass and scene render benchmarks. |
 | [macos-metal.md](macos-metal.md) | Metal GPU backend throughput and resource binding. |
-| [font-fallback-bench.md](font-fallback-bench.md) | Font fallback lookup cache performance. |
+| [font-fallback-bench.md](https://github.com/wenekar/wui_tk/blob/main/benchmarks/font-fallback-bench.md) (`wui_tk`) | Font fallback lookup cache performance. |
 
 ### Tooling and environment
 

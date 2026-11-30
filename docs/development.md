@@ -2,7 +2,7 @@
 
 This guide covers application architecture, input and frame flow, and development checks.
 
-For the UI API and a screen example, see [UI library](ui-library-state.md).
+For the UI API and a screen example, see [UI library](https://github.com/wenekar/wui_tk/blob/main/docs/ui-library-state.md) in `wui_tk`.
 
 ## Native windows
 

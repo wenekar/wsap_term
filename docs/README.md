@@ -11,10 +11,10 @@ This index links to the user and developer guides for `wsap_term` and its librar
 | [Development](development.md) | Architecture, tests, and benchmarks. |
 | [CI](ci.md) | Runner setup and workflow controls. |
 | [Tab ownership](tab-ownership.md) | Tab model, content lifecycle, and window transfers. |
-| [UI library](ui-library-state.md) | Widgets, actions, layout, and ownership. |
-| [Build a window screen](ui-screen-guide.md) | Screen creation, mounting, styling, and debugging. |
+| [UI library](https://github.com/wenekar/wui_tk/blob/main/docs/ui-library-state.md) (`wui_tk`) | Widgets, actions, layout, and ownership. |
+| [Build a window screen](https://github.com/wenekar/wui_tk/blob/main/docs/ui-screen-guide.md) (`wui_tk`) | Screen creation, mounting, styling, and debugging. |
 | [UI inspector](ui-debugging.md) | Layout checks, screenshots, and input injection. |
-| [Font API](font-api.md) | Glyph ownership, caches, and thread rules. |
+| [Font API](https://github.com/wenekar/wui_tk/blob/main/docs/font-api.md) (`wui_tk`) | Glyph ownership, caches, and thread rules. |
 | [Data layout](data-layout.md) | Cell layout and cache line constraints. |
 | [Fast PTY](fastpty.md) | Transport, stream order, and backpressure. |
 | [High-refresh displays](high-refresh.md) | Frame stages, pacing, and presentation feedback. |
