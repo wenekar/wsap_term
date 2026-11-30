@@ -23,7 +23,8 @@
 /*
  * Tests of the Vulkan backend through wui_tk/gpu.h.
  *
- * The tests need a Vulkan device and a display. Without one of them, a test
+ * The tests need a Vulkan device and a display that can present Vulkan
+ * images. Without one of them, a test
  * prints a note and does nothing. When no frame test runs, the program exits
  * with 77, so the test runner reports a skip and not a pass. The tests
  * cannot read the pixels that the GPU draws. They check the result of each
@@ -74,6 +75,18 @@ static bool fixture_open(struct fixture *f, const char *title)
               .type = YASL_SURFACE_NATIVE,
           }))) {
         printf("vulkan_render_test: no display, %s skipped\n", title);
+        wui_tk_gpu_destroy(f->g);
+        f->g = NULL;
+        return false;
+    }
+    /* A display without buffer sharing, such as Weston with the pixman
+     * renderer, takes no swapchain. The app then draws on the CPU, so the
+     * test skips instead of failing. */
+    if (!yasl_has_feature(YASL_FEATURE_VULKAN)) {
+        printf("vulkan_render_test: display cannot present Vulkan images, %s skipped\n",
+               title);
+        yasl_surface_destroy(f->ys);
+        f->ys = NULL;
         wui_tk_gpu_destroy(f->g);
         f->g = NULL;
         return false;
