@@ -3,43 +3,114 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include <wui_tk/platform.h>
 #include "app/identity.h"
 
-static bool hint_in_range(const wui_tk_opt *o, int v)
+/* The wrapper option types of the hinting and antialiasing fields read the
+ * raster mode tables of the active wui_tk font backend on every call, so the
+ * accepted names and UI choices follow the backend that is linked in. */
+
+/* True when `v` is 0 (auto) or inside the range of `o`. */
+static bool mode_in_range(const wui_tk_opt *o, int v)
 {
     return !v || (v >= o->min && v <= o->max);
 }
 
-static bool parse_hint_style_field(const wui_tk_opt *o, const char *val, void *field)
+/* The raster mode table of `o`: hinting for the hinting option, antialiasing
+ * for every other option that this file wraps. */
+static const wui_tk_enum_name *mode_table(const wui_tk_opt *o, bool hinting)
 {
-    wui_tk_font_hint_style v;
-    if (!wui_tk_font_parse_hint_style(val, &v) || !hint_in_range(o, v))
-        return false;
-    *(wui_tk_font_hint_style *)field = v;
-    return true;
+    wui_tk_font_raster_modes modes;
+    if (wui_tk_font_get_raster_modes(&modes) != WUI_TK_OK)
+        return NULL;
+    return hinting ? modes.hinting : modes.antialias;
 }
 
-static void format_hint_style(const wui_tk_opt *o, const void *field, char *buf, size_t n)
+static bool parse_mode_field(const wui_tk_opt *o, const char *val, void *field,
+                             bool hinting)
 {
-    (void)o;
-    snprintf(buf, n, "%s", wui_tk_font_hint_style_name(*(const wui_tk_font_hint_style *)field));
+    if (!val)
+        return false;
+    const wui_tk_enum_name *names = mode_table(o, hinting);
+    if (!names)
+        return false;
+    for (const wui_tk_enum_name *e = names; e->name; e++) {
+        if (!strcasecmp(val, e->name)) {
+            if (!mode_in_range(o, e->value))
+                return false;
+            memcpy(field, &e->value, sizeof(e->value));
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parse_hint_style_field(const wui_tk_opt *o, const char *val, void *field)
+{
+    return parse_mode_field(o, val, field, true);
 }
 
 static bool parse_aa_mode_field(const wui_tk_opt *o, const char *val, void *field)
 {
-    wui_tk_font_aa_mode v;
-    if (!wui_tk_font_parse_aa_mode(val, &v) || !hint_in_range(o, v))
-        return false;
-    *(wui_tk_font_aa_mode *)field = v;
-    return true;
+    return parse_mode_field(o, val, field, false);
+}
+
+static void format_mode(const wui_tk_opt *o, const void *field, char *buf, size_t n,
+                        bool hinting)
+{
+    (void)o;
+    const wui_tk_enum_name *names = mode_table(o, hinting);
+    int v = *(const int *)field;
+    if (names) {
+        for (const wui_tk_enum_name *e = names; e->name; e++) {
+            if (e->value == v) {
+                snprintf(buf, n, "%s", e->name);
+                return;
+            }
+        }
+        snprintf(buf, n, "%s", names[0].name);
+        return;
+    }
+    snprintf(buf, n, "%d", v);
+}
+
+static void format_hint_style(const wui_tk_opt *o, const void *field, char *buf, size_t n)
+{
+    format_mode(o, field, buf, n, true);
 }
 
 static void format_aa_mode(const wui_tk_opt *o, const void *field, char *buf, size_t n)
 {
-    (void)o;
-    snprintf(buf, n, "%s", wui_tk_font_aa_mode_name(*(const wui_tk_font_aa_mode *)field));
+    format_mode(o, field, buf, n, false);
+}
+
+/* The choice at `index`, skipping the alias names of values that an earlier
+ * entry already reported, like the enum options of wui_tk do. */
+static const char *mode_choice(const wui_tk_opt *o, size_t index, bool hinting)
+{
+    const wui_tk_enum_name *names = mode_table(o, hinting);
+    if (!names)
+        return NULL;
+    for (const wui_tk_enum_name *e = names; e->name; e++) {
+        bool alias = false;
+        for (const wui_tk_enum_name *p = names; p < e; p++)
+            alias |= p->value == e->value;
+        if (!alias && !index--)
+            return e->name;
+    }
+    return NULL;
+}
+
+static const char *hint_style_choice(const wui_tk_opt *o, size_t index)
+{
+    return mode_choice(o, index, true);
+}
+
+static const char *aa_mode_choice(const wui_tk_opt *o, size_t index)
+{
+    return mode_choice(o, index, false);
 }
 
 static bool parse_color(const wui_tk_opt *o, const char *val, void *field)
@@ -52,35 +123,6 @@ static void format_color(const wui_tk_opt *o, const void *field, char *buf, size
 {
     (void)o;
     snprintf(buf, n, "#%06x", *(const uint32_t *)field & 0xFFFFFFu);
-}
-
-static const char *hint_style_choice(const wui_tk_opt *o, size_t index)
-{
-    if (!index)
-        return "auto";
-    if (index > (size_t)(o->max - o->min + 1))
-        return NULL;
-    int v = o->min + (int)index - 1;
-    if (v > o->max)
-        return NULL;
-    return wui_tk_font_hint_style_name(v);
-}
-
-static const char *aa_mode_choice(const wui_tk_opt *o, size_t index)
-{
-    if (!index)
-        return "auto";
-#if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    static const char *const choices[] = { "auto", "grayscale", "mono" };
-    return index < 3 ? choices[index] : NULL;
-#else
-    if (index > (size_t)(o->max - o->min + 1))
-        return NULL;
-    int v = o->min + (int)index - 1;
-    if (v > o->max)
-        return NULL;
-    return wui_tk_font_aa_mode_name(v);
-#endif
 }
 
 static const wui_tk_opt_type OPT_TYPE_HINT_STYLE = {
@@ -248,8 +290,8 @@ void app_config_defaults(struct app_config *c)
 wui_tk_font_settings app_config_font_settings(const struct app_config *c)
 {
     return (wui_tk_font_settings){
-        .family = c->window.font_family,
-        .size_pt = c->window.font_size,
+        .cell_family = c->window.font_family,
+        .cell_size_pt = c->window.font_size,
         .hinting = c->hinting,
         .antialias = c->antialias,
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)

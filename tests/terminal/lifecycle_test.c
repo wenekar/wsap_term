@@ -54,28 +54,29 @@ static void cell_pixels_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(terminal_font(content));
+    wui_tk_grid_cell_metrics fm;
+    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &fm) == WUI_TK_OK);
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(session->term);
     char want[64];
 
-    snprintf(want, sizeof(want), "\033[6;%d;%dt", m->cell_h, m->cell_w);
+    snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
     feed(session->term, "\033[16t");
     expect_reply(want);
 
-    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * m->cell_h,
-             size.x * m->cell_w);
+    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * fm.cell_h,
+             size.x * fm.cell_w);
     feed(session->term, "\033[14t");
     expect_reply(want);
 
     terminal_adjust_font_size(content, 2);
     app_tabs_relayout(w);
-    m = wui_tk_font_instance_metrics(terminal_font(content));
+    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &fm) == WUI_TK_OK);
     size = wsap_vtcore_size(session->term);
-    snprintf(want, sizeof(want), "\033[6;%d;%dt", m->cell_h, m->cell_w);
+    snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
     feed(session->term, "\033[16t");
     expect_reply(want);
-    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * m->cell_h,
-             size.x * m->cell_w);
+    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * fm.cell_h,
+             size.x * fm.cell_w);
     feed(session->term, "\033[14t");
     expect_reply(want);
 }

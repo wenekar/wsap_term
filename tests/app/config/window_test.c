@@ -173,8 +173,9 @@ static void snapshot(struct app *app, wui_tk_yasl_window *window, const char *na
     for (size_t i = 0; i < count; i++)
         pixels[i] = background;
     assert(wui_tk_scene_is_valid(&scene));
+    wui_tk_grid_font paint_font = {0};
     wui_tk_render_scene_cpu_clipped(
-        &scene, wui_tk_yasl_ui_font(window), NULL, pixels, size.x, size.y, size.x,
+        &scene, &paint_font, pixels, size.x, size.y, size.x,
         wui_tk_rect2i_make(0, 0, 0, 0));
     assert(wui_tk_png_write_xrgb(path, pixels, size, size.x));
     free(pixels);

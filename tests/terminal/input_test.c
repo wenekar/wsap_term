@@ -267,21 +267,22 @@ int main(void)
     assert(wsap_vtcore_feed(session->term, "\033[1;1H\033#6DoubleWidth\r\n\033#3DoubleTop\r\n\033#4DoubleBottom\r\n", 53, 0));
     assert(wsap_vtcore_snapshot_update(content->snapshot, session->term));
     wui_tk_rect2i vrect = terminal_view_rect(content);
-    const wui_tk_cell_metrics *met = terminal_font_metrics(content);
+    wui_tk_grid_cell_metrics met;
+    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &met) == WUI_TK_OK);
     /* Cell on row 0 (double width): x position at 2 * cw + 2 must map to column 1 */
-    wui_tk_vec2i pt = { .x = vrect.x + 2 * met->cell_w + 2, .y = vrect.y + 4 };
+    wui_tk_vec2i pt = { .x = vrect.x + 2 * met.cell_w + 2, .y = vrect.y + 4 };
     wui_tk_vec2i c = terminal_cell_at(content, pt);
     assert(c.x == 1 && c.y == 0);
     /* Cell on row 1 (double height top half): x position at 4 * cw + 2 must map to column 2 */
-    pt.y = vrect.y + met->cell_h + 4;
-    pt.x = vrect.x + 4 * met->cell_w + 2;
+    pt.y = vrect.y + met.cell_h + 4;
+    pt.x = vrect.x + 4 * met.cell_w + 2;
     c = terminal_cell_at(content, pt);
     assert(c.x == 2 && c.y == 1);
 
     /* A click past the right edge of a wide row stays on its last column. */
     int wide_cols = wsap_vtcore_size(session->term).x / 2;
     pt.y = vrect.y + 4;
-    pt.x = vrect.x + (wide_cols + 5) * 2 * met->cell_w;
+    pt.x = vrect.x + (wide_cols + 5) * 2 * met.cell_w;
     c = terminal_cell_at(content, pt);
     assert(c.x == wide_cols - 1 && c.y == 0);
 
@@ -289,7 +290,7 @@ int main(void)
      * span comes from the terminal core's half-cell rules. */
     {
         wui_tk_rect2i v = terminal_view_rect(content);
-        int half = met->cell_w / 2;
+        int half = met.cell_w / 2;
         char *picked[2] = { NULL, NULL };
         for (int pass = 0; pass < 2; pass++) {
             int x = v.x + (pass ? half + 1 : 1);
@@ -299,7 +300,7 @@ int main(void)
             assert(wui_tk_surface_dispatch(ui, &down));
             wui_tk_ui_event drag = wui_tk_ui_event_pointer((wui_tk_pointer_event){
                 .kind = WUI_TK_POINTER_MOTION,
-                .pos = { .x = v.x + 4 * met->cell_w + 1, .y = v.y + 4 },
+                .pos = { .x = v.x + 4 * met.cell_w + 1, .y = v.y + 4 },
             }, 10);
             assert(wui_tk_surface_dispatch(ui, &drag));
             assert(wsap_vtcore_has_selection(session->term));

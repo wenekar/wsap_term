@@ -2,6 +2,13 @@
 #include "terminal/render/term_render.h"
 #include "terminal/render/view.h"
 
+uint64_t terminal_font_version(wui_tk_grid_font font)
+{
+    uint64_t epoch = 0;
+    (void)wui_tk_font_get_epoch(&epoch);
+    return epoch ^ (((uint64_t)(uint32_t)font.size_pt << 32) | font.scale_120);
+}
+
 static wui_tk_grid_frame resolve_frame(const struct render_frame *frame,
                                          wui_tk_grid_view *grid)
 {
@@ -34,7 +41,7 @@ wui_tk_grid_result render_draw(wui_tk_renderer *r, wui_tk_framebuffer *fb,
     return wui_tk_renderer_draw_grid(r, fb, &resolved);
 }
 
-bool render_cursor_cell(wui_tk_renderer *r, wui_tk_font_instance *font,
+bool render_cursor_cell(wui_tk_renderer *r, wui_tk_grid_font font,
                         const struct terminal_frame *tf,
                         int span_begin, int span_cols,
                         uint32_t *out, size_t max_px,
@@ -66,7 +73,6 @@ wui_tk_gpu_grid_status render_gpu_draw(wui_tk_gpu_context *g, wui_tk_grid_surfac
     wui_tk_grid_view grid;
     wui_tk_grid_frame resolved = resolve_frame(frame, &grid);
     wui_tk_gpu_grid_frame gf = {
-        .fonts = resolved.fonts,
         .grid = resolved.grid,
         .graphics = resolved.graphics,
         .behind_text = resolved.behind_text,

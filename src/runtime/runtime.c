@@ -90,7 +90,7 @@ void app_runtime_destroy(struct app_runtime *rt)
     free(rt);
 }
 
-bool app_runtime_paint_scene(void *ud, wui_tk_font_instance *font,
+bool app_runtime_paint_scene(void *ud, wui_tk_grid_font font,
                              uint32_t *pixels, wui_tk_vec2i size,
                              const wui_tk_scene *scene)
 {

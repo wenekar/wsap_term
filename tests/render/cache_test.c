@@ -74,7 +74,7 @@ void *aligned_alloc(size_t align, size_t n)
 }
 #endif
 
-static wui_tk_font_instance *fonts[2];
+static wui_tk_grid_font fonts[2];
 static wui_tk_renderer *oracle;
 
 /* ---- Many renderers on one sequence of frames ------------------------ */
@@ -150,18 +150,18 @@ static void bench_frame(struct bench *b, int slot, const struct render_frame *fr
     b->frames++;
 }
 
-static wui_tk_vec2i term_size(wui_tk_font_instance *fi, int cols, int rows)
+static wui_tk_vec2i term_size(wui_tk_grid_font font, int cols, int rows)
 {
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
-    return (wui_tk_vec2i){ .x = cols * m->cell_w + 5, .y = rows * m->cell_h + 3 };
+    wui_tk_grid_cell_metrics m = test_font_metrics(font);
+    return (wui_tk_vec2i){ .x = cols * m.cell_w + 5, .y = rows * m.cell_h + 3 };
 }
 
-static void draw_term(struct bench *b, int slot, struct tterm *tt, wui_tk_font_instance *fi,
+static void draw_term(struct bench *b, int slot, struct tterm *tt, wui_tk_grid_font font,
                       bool repaint, const char *what)
 {
     const struct terminal_frame *f = tterm_frame(tt, true);
-    wui_tk_vec2i size = term_size(fi, tt_cols(tt->t), tt_rows(tt->t));
-    struct render_frame fr = tframe(f, fi, size);
+    wui_tk_vec2i size = term_size(font, tt_cols(tt->t), tt_rows(tt->t));
+    struct render_frame fr = tframe(f, font, size);
     fr.repaint = repaint;
     bench_frame(b, slot, &fr, size, what);
 }
@@ -398,18 +398,12 @@ static void step_no_history(struct tterm *tt, wui_tk_scene *scene, int i, bool *
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
-    fonts[0] = wui_tk_font_instance_default();
-    const wui_tk_font_instance_desc desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(fonts[0]), .scale_120 = 180 },
-    };
-    fonts[1] = wui_tk_font_instance_acquire(&desc);
-    TCHECK(fonts[0] && fonts[1], "fonts");
+    test_fonts_attach();
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
+    fonts[0] = (wui_tk_grid_font){0};
+    int default_pt = WUI_TK_FONT_DEFAULT_SIZE_PT;
+    fonts[1] = (wui_tk_grid_font){ .size_pt = default_pt, .scale_120 = 180 };
     oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
         .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
     TCHECK(oracle, "oracle");
@@ -429,10 +423,9 @@ int main(void)
 #endif
 
     wui_tk_renderer_destroy(oracle);
-    wui_tk_font_instance_unref(fonts[1]);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     puts("PASS: pixels do not depend on the cell cache or the threads");
     return 0;
 }

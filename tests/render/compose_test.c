@@ -39,12 +39,9 @@ static void compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    assert(wui_tk_cell_font_init());
-    assert(wui_tk_font_instance_default());
+    test_fonts_attach();
+    test_font_apply(WUI_TK_FONT_AA_AUTO);
     wui_tk_renderer *r = wui_tk_renderer_create(NULL);
     assert(r);
 
@@ -57,7 +54,7 @@ int main(void)
 
     struct compose_run run = {
         .r = r,
-        .frame = tframe(tterm_frame(&term, true), wui_tk_font_instance_default(), size),
+        .frame = tframe(tterm_frame(&term, true), (wui_tk_grid_font){0}, size),
     };
     wui_tk_yasl_window *w = wui_tk_yasl_window_create(
         NULL, &(wui_tk_yasl_open_spec){ .compose = compose, .compose_ud = &run });
@@ -123,7 +120,7 @@ int main(void)
     wui_tk_renderer_destroy(r);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     printf("compose_test passed\n");
     return 0;
 }

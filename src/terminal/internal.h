@@ -139,7 +139,12 @@ struct terminal {
     struct yasl_loop *loop;
     const struct terminal_config *config;
     struct terminal_host host;
-    wui_tk_font_instance *font;
+    /* The committed cell-font descriptor, the metrics that it resolved to,
+     * and the wui_tk font epoch of that resolution. A fit commits all three
+     * only after a successful metrics query. */
+    wui_tk_grid_font font;
+    wui_tk_grid_cell_metrics metrics;
+    uint64_t font_epoch;
 
     /* The state of the tab content adapter of the app. A terminal that no
      * tab owns leaves it NULL. */
@@ -185,12 +190,13 @@ static inline struct terminal *terminal_of_view(const struct wui_tk_widget *widg
                                view.widget);
 }
 
-static inline const wui_tk_cell_metrics *terminal_font_metrics(
+/* The metrics of the committed font. A terminal that never fitted a font
+ * gives all-zero metrics, and every caller treats that as "no cells". */
+static inline const wui_tk_grid_cell_metrics *terminal_font_metrics(
     const struct terminal *terminal)
 {
-    return wui_tk_font_instance_metrics(terminal && terminal->font
-                                            ? terminal->font
-                                            : wui_tk_font_instance_default());
+    static const wui_tk_grid_cell_metrics empty;
+    return terminal ? &terminal->metrics : &empty;
 }
 
 /* Returns the cell width of row `row`, doubled on a wide line. */

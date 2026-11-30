@@ -27,7 +27,7 @@ struct terminal_graphics_layers {
 struct terminal_frame_source {
     struct wsap_vtcore_snapshot *snapshot;
     struct terminal_graphics_layers graphics;
-    wui_tk_font_instance *font;
+    wui_tk_grid_font font;
     wui_tk_rect2i rect;
     bool cursor_visible;
     bool text_blink_on;
@@ -106,7 +106,10 @@ struct wui_tk_widget *terminal_widget(struct terminal *terminal);
 struct wui_tk_widget *terminal_input_widget(struct terminal *terminal);
 
 struct session *terminal_session(struct terminal *terminal);
-wui_tk_font_instance *terminal_font(const struct terminal *terminal);
+/* The cell-font descriptor of the content. A size_pt of 0 means: the
+ * content has no font yet, and rendering falls back to the configured
+ * default. */
+wui_tk_grid_font terminal_font(const struct terminal *terminal);
 const char *terminal_title(const struct terminal *terminal);
 uint32_t terminal_background(const struct terminal *terminal);
 int terminal_font_size(const struct terminal *terminal);

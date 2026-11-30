@@ -71,9 +71,9 @@ struct world {
     struct tterm term[2];
     int active;
     bool cursor;
-    wui_tk_font_instance *fonts[2];
+    wui_tk_grid_font fonts[2];
     int font;
-    wui_tk_font_instance *ui_font;
+    wui_tk_grid_font ui_font;
     struct tcanvas canvas;
     wui_tk_rect2i grid;
     struct overlay ov[OV_COUNT];
@@ -88,7 +88,7 @@ struct world {
 static void scene_build(struct world *w)
 {
     TCHECK(wui_tk_scene_reset(&w->scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(w->ui_font);
+    wui_tk_grid_cell_metrics um = test_font_metrics(w->ui_font);
     for (int i = 0; i < OV_COUNT; i++) {
         struct overlay *o = &w->ov[i];
         if (!o->on)
@@ -114,7 +114,7 @@ static void scene_build(struct world *w)
             break;
         case OV_TEXT:
         case OV_CLIPPED_TEXT: {
-            wui_tk_grid_text_style st = { .advance = m->cell_w, .cell_h = m->cell_h };
+            wui_tk_grid_text_style st = { .advance = um.cell_w, .cell_h = um.cell_h };
             if (o->kind == OV_CLIPPED_TEXT)
                 TCHECK(wui_tk_scene_push_clip_px(s,
                            trect(o->rect.x, o->rect.y, o->rect.width / 2, o->rect.height)) ==
@@ -424,9 +424,9 @@ static void all_ui_damage(struct world *w)
 
 static void op_canvas(struct world *w)
 {
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(w->fonts[0]);
-    int cw = w->max_cols * m->cell_w + 11 + rnd_n(9);
-    int ch = w->max_rows * m->cell_h + 7 + rnd_n(5);
+    wui_tk_grid_cell_metrics m = test_font_metrics(w->fonts[0]);
+    int cw = w->max_cols * m.cell_w + 11 + rnd_n(9);
+    int ch = w->max_rows * m.cell_h + 7 + rnd_n(5);
     tcanvas_resize(&w->canvas, cw, ch);
     w->grid = trect(5, 3, cw - 5, ch - 3);
     all_ui_damage(w);
@@ -480,10 +480,10 @@ struct config {
     wui_tk_font_aa_mode aa;
 };
 
-static void run(const struct config *cfg, wui_tk_font_instance *big)
+static void run(const struct config *cfg, wui_tk_grid_font big)
 {
     rng_state = cfg->seed * UINT64_C(0x9E3779B97F4A7C15) | 1;
-    wui_tk_font_global_set_aa_mode(cfg->aa);
+    test_font_apply(cfg->aa);
     wui_tk_renderer *r = wui_tk_renderer_create(&cfg->opt);
     wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
         .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
@@ -491,8 +491,8 @@ static void run(const struct config *cfg, wui_tk_font_instance *big)
 
     struct world w = {
         .cursor = true,
-        .fonts = { wui_tk_font_instance_default(), big },
-        .ui_font = wui_tk_font_instance_default(),
+        .fonts = { (wui_tk_grid_font){0}, big },
+        .ui_font = (wui_tk_grid_font){0},
         .max_cols = cfg->cols,
         .max_rows = cfg->rows,
     };
@@ -574,16 +574,9 @@ static void run(const struct config *cfg, wui_tk_font_instance *big)
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
-    const wui_tk_font_instance_desc desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
-    };
-    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
-    TCHECK(big, "1.5x font");
+    test_fonts_attach();
+    wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
 
     const char *env = getenv("INCREMENTAL_STEPS");
     int steps = env ? atoi(env) : 0;
@@ -608,11 +601,10 @@ int main(void)
         }
     }
     unsetenv("WSAP_RENDER_SCROLL");
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
-    wui_tk_font_instance_unref(big);
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     puts("PASS: incremental frames equal fresh frames");
     return 0;
 }

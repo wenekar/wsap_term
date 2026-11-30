@@ -15,6 +15,7 @@
  */
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include <wui_tk/font.h>
@@ -25,11 +26,38 @@
 #include "terminal/render/term_render.h"
 #include <wsap_vtcore/wsap_vtcore.h>
 
-static wui_tk_font_instance *test_font_override;
+static wui_tk_grid_font test_font_override;
 
-static inline wui_tk_font_instance *test_font(void)
+static inline wui_tk_grid_font test_font(void)
 {
-    return test_font_override ? test_font_override : wui_tk_font_instance_default();
+    return test_font_override.size_pt ? test_font_override : (wui_tk_grid_font){0};
+}
+
+/* Attaches the optional development fonts, like the app does at startup.
+ * A failure only warns: the host fontconfig then provides the families. */
+static inline void test_fonts_attach(void)
+{
+#ifdef WSAP_DEV_FONTS_DIR
+    if (wui_tk_font_attach_dir(WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
+        fprintf(stderr, "test: the development fonts did not attach\n");
+#endif
+}
+
+/* The current font settings with `aa` antialiasing, applied process-wide. */
+static inline void test_font_apply(wui_tk_font_aa_mode aa)
+{
+    wui_tk_font_settings fs = {0};
+    assert(wui_tk_font_get_settings(&fs) == WUI_TK_OK);
+    fs.antialias = aa;
+    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+}
+
+/* The cell metrics of `font`. */
+static inline wui_tk_grid_cell_metrics test_font_metrics(wui_tk_grid_font font)
+{
+    wui_tk_grid_cell_metrics m = {0};
+    assert(wui_tk_grid_get_cell_metrics(font, &m) == WUI_TK_OK);
+    return m;
 }
 
 static wui_tk_renderer *test_oracle_renderer;

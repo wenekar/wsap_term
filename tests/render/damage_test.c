@@ -9,7 +9,7 @@
  */
 #include "helpers/render_draw.h"
 
-static wui_tk_font_instance *font;
+static wui_tk_grid_font font = {0};
 static wui_tk_renderer *rend, *oracle;
 static int cw, ch;
 
@@ -339,16 +339,12 @@ static void test_line_size(void)
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
-    font = wui_tk_font_instance_default();
-    TCHECK(font, "font");
-    cw = wui_tk_font_instance_metrics(font)->cell_w;
-    ch = wui_tk_font_instance_metrics(font)->cell_h;
+    test_fonts_attach();
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
+    wui_tk_grid_cell_metrics fm = test_font_metrics(font);
+    cw = fm.cell_w;
+    ch = fm.cell_h;
     rend = wui_tk_renderer_create(NULL);
     oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
         .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
@@ -363,7 +359,7 @@ int main(void)
     wui_tk_renderer_destroy(oracle);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     puts("PASS: damage");
     return 0;
 }

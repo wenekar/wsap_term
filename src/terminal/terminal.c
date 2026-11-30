@@ -71,7 +71,7 @@ static const struct session_host SESSION_HOST = {
 
 /* The cell grid of a content box. The content widget is the one owner of
  * these dimensions. */
-static wui_tk_vec2i content_grid(const wui_tk_cell_metrics *metrics,
+static wui_tk_vec2i content_grid(const wui_tk_grid_cell_metrics *metrics,
                                  wui_tk_vec2i px)
 {
     wui_tk_vec2i grid = {
@@ -89,39 +89,57 @@ static void sync_cell_pixels(struct terminal *t)
 {
     if (!t->session.term)
         return;
-    const wui_tk_cell_metrics *m = terminal_font_metrics(t);
+    const wui_tk_grid_cell_metrics *m = terminal_font_metrics(t);
     session_set_cell_pixels(&t->session, wui_tk_vec2i_make(m->cell_w, m->cell_h));
 }
 
-/* The unit of wui_tk_font_instance_acquire(). 120 is the 1x scale. */
+/* The unit of a font descriptor scale. 120 is the 1x scale. */
 #define TERMINAL_SCALE_1X 120
 
 static uint32_t content_scale(const struct terminal *t)
 {
     if (t->window)
         return wui_tk_yasl_window_scale_120(t->window);
-    return t->font ? wui_tk_font_instance_scale_120(t->font) : TERMINAL_SCALE_1X;
+    return t->font.scale_120 ? t->font.scale_120 : TERMINAL_SCALE_1X;
 }
 
+/* The current font epoch of wui_tk. 0 means unknown, and a fit then runs. */
+static uint64_t font_epoch(void)
+{
+    uint64_t epoch = 0;
+    (void)wui_tk_font_get_epoch(&epoch);
+    return epoch;
+}
+
+/*
+ * Resolves the cell metrics of the requested font and commits the
+ * descriptor, the metrics, and the epoch only after a successful query.
+ * A committed fit with the same descriptor and epoch is a no-op, so the
+ * per-frame calls cheaply pick up a settings change of wui_tk.
+ */
 static bool fit_font(struct terminal *t, int size_pt)
 {
     uint32_t scale = content_scale(t);
-    if (t->font && wui_tk_font_instance_size_pt(t->font) == size_pt &&
-        wui_tk_font_instance_scale_120(t->font) == scale) {
+    if (size_pt < 1)
+        return false;
+    if (size_pt < WUI_TK_FONT_MIN_SIZE_PT)
+        size_pt = WUI_TK_FONT_MIN_SIZE_PT;
+    if (size_pt > WUI_TK_FONT_MAX_SIZE_PT)
+        size_pt = WUI_TK_FONT_MAX_SIZE_PT;
+    wui_tk_grid_font want = { .size_pt = size_pt, .scale_120 = scale };
+    uint64_t epoch = font_epoch();
+    if (epoch && epoch == t->font_epoch &&
+        want.size_pt == t->font.size_pt && want.scale_120 == t->font.scale_120) {
         sync_cell_pixels(t);
         return true;
     }
-    if (size_pt < 1)
+    wui_tk_grid_cell_metrics m;
+    if (wui_tk_grid_get_cell_metrics(want, &m) != WUI_TK_OK)
         return false;
-    const wui_tk_font_instance_desc desc = {
-        .size = { .pt = size_pt, .scale_120 = scale },
-    };
-    wui_tk_font_instance *fi = wui_tk_font_instance_acquire(&desc);
-    if (!fi)
-        return false;
-    wui_tk_font_instance_unref(t->font);
-    t->font = fi;
-    t->font_size = wui_tk_font_instance_size_pt(fi);
+    t->font = want;
+    t->font_size = size_pt;
+    t->font_epoch = epoch;
+    t->metrics = m;
     sync_cell_pixels(t);
     return true;
 }
@@ -190,7 +208,7 @@ struct terminal *terminal_create(wui_tk_yasl_window *window,
     wui_tk_vec2i px = spec->content_size;
     if (px.x <= 0 || px.y <= 0)
         px = default_content_size(window);
-    const wui_tk_cell_metrics *metrics = terminal_font_metrics(t);
+    const wui_tk_grid_cell_metrics *metrics = terminal_font_metrics(t);
     wui_tk_vec2i grid = content_grid(metrics, px);
     const wui_tk_app_identity *identity = wui_tk_app_identity_current();
     const struct session_spec session_spec = {
@@ -221,7 +239,6 @@ fail:
         session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
     wsap_vtcore_snapshot_free(t->snapshot);
-    wui_tk_font_instance_unref(t->font);
     free(t->applied_font_family);
     free(t);
     return NULL;
@@ -234,7 +251,6 @@ void terminal_destroy(struct terminal *t)
     wui_tk_widget_destroy(&t->scrollview.widget);
     session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
-    wui_tk_font_instance_unref(t->font);
     free(t->menu_theme_items);
     if (t->view.accessibility_timer && t->loop)
         yasl_loop_del_timer(t->loop, t->view.accessibility_timer);
@@ -303,9 +319,9 @@ struct session *terminal_session(struct terminal *t)
     return t ? &t->session : NULL;
 }
 
-wui_tk_font_instance *terminal_font(const struct terminal *t)
+wui_tk_grid_font terminal_font(const struct terminal *t)
 {
-    return t ? t->font : NULL;
+    return t ? t->font : (wui_tk_grid_font){0};
 }
 
 const char *terminal_title(const struct terminal *t)
@@ -382,10 +398,8 @@ void terminal_restyle(struct terminal *t)
 
     int size = t->font_size +
         (size_changed ? wcfg->font_size - t->applied_font_size : 0);
-    if (family_changed) {
-        wui_tk_font_instance_unref(t->font);
-        t->font = NULL;
-    }
+    /* The family belongs to the process-wide font settings, which the app
+     * applies. A fit picks the change up through the font epoch. */
     fit_font(t, size);
     if (cursor_changed)
         wsap_vtcore_set_cursor_default(t->session.term, cfg->cursor_style,
@@ -437,6 +451,10 @@ void terminal_prepare(struct terminal *t, uint64_t now_ms)
     struct wsap_vtcore *term = t->session.term;
     if (!term || !t->window || wui_tk_yasl_window_closed(t->window))
         return;
+    /* A settings change of wui_tk reaches the content here: the fit is a
+     * no-op until the font epoch or the descriptor changes. */
+    if (fit_font(t, t->font_size))
+        terminal_commit_geometry(t);
     if (!capture_frame(t, term, now_ms))
         return;
     t->snapshot_frame = t->frame_serial;

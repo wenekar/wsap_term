@@ -38,11 +38,11 @@ static bool reserve(uint32_t **buf, size_t *cap, size_t count)
 }
 
 static uint64_t content_signature(const struct wsap_vtcore_snapshot *snapshot,
-                                  const wui_tk_font_instance *font, int width)
+                                  wui_tk_grid_font font, int width)
 {
     uint64_t h = wsap_vtcore_snapshot_view(snapshot)->version * 0x9E3779B97F4A7C15ull ^
                  (uint64_t)width;
-    return (h ^ wui_tk_font_instance_version(font)) * 1099511628211ull;
+    return (h ^ terminal_font_version(font)) * 1099511628211ull;
 }
 
 struct sample_range {
@@ -99,11 +99,11 @@ static void resample(uint32_t *dst, wui_tk_vec2i dst_size,
         free(ranges);
 }
 
-bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_font_instance *font,
+bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font,
                            struct wsap_vtcore *term, int width, wui_tk_image_ref *image)
 {
     struct app_runtime *rt = ud;
-    if (!rt || !state || !font || !term || width <= 0 || !image)
+    if (!rt || !state || !term || width <= 0 || !image)
         return false;
     struct app_thumbnail *thumb = *state;
     if (!thumb) {
@@ -121,16 +121,18 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_font_instance 
         return false;
     struct terminal_frame grid;
     terminal_frame_init(&grid, thumb->snapshot, false);
+    wui_tk_grid_cell_metrics metrics;
+    if (wui_tk_grid_get_cell_metrics(font, &metrics) != WUI_TK_OK)
+        return false;
     uint64_t signature = content_signature(thumb->snapshot, font, width);
     if (thumb->source == term && thumb->signature == signature && thumb->image.pixels) {
         *image = thumb->image;
         return true;
     }
 
-    const wui_tk_cell_metrics *metrics = wui_tk_font_instance_metrics(font);
     wui_tk_vec2i full_size = {
-        .x = grid.cols * metrics->cell_w,
-        .y = grid.rows * metrics->cell_h,
+        .x = grid.cols * metrics.cell_w,
+        .y = grid.rows * metrics.cell_h,
     };
     if (full_size.x <= 0 || full_size.y <= 0)
         return false;

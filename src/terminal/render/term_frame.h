@@ -68,9 +68,11 @@ enum wsap_vtcore_line_size terminal_frame_row_size(const struct terminal_frame *
  */
 struct wsap_vtcore_span terminal_frame_row_selection(const struct terminal_frame *frame, int row);
 /*
- * Converts cell text to glyph text: a code point, or a glyph_intern()
- * handle for a cluster. A cluster that the snapshot cannot expand gives ' '.
- * Thread safe. glyph_intern() takes a lock.
+ * Converts cell text to paint text: a code point, or a grapheme handle that
+ * wui_tk_grid_intern_grapheme() minted for a cluster. A single-code-point
+ * cluster keeps its scalar. A cluster that the snapshot cannot expand gives
+ * ' ', and one whose interning fails gives U+FFFD. Thread safe. The intern
+ * table takes a lock.
  */
 uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text);
 

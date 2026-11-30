@@ -120,7 +120,7 @@ static uint32_t *drag_image_pixels(wui_tk_yasl_window *w, int index,
         (size_t)size.x <= SIZE_MAX / (size_t)size.y / sizeof(*pixels))
         pixels = calloc((size_t)size.x * (size_t)size.y, sizeof(*pixels));
     if (pixels && (!tabs->spec.scene_paint || !tabs->spec.scene_paint(
-            tabs->spec.scene_paint_ud, wui_tk_yasl_ui_font(w), pixels, size,
+            tabs->spec.scene_paint_ud, (wui_tk_grid_font){0}, pixels, size,
             &scene))) {
         free(pixels);
         pixels = NULL;

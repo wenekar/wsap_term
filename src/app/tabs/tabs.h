@@ -19,7 +19,7 @@ struct app_tabs;
 #define APP_TABS_CLOSE_MS 200
 
 typedef void (*app_tabs_preview_release_fn)(void *state);
-typedef bool (*app_tabs_scene_paint_fn)(void *ud, wui_tk_font_instance *font,
+typedef bool (*app_tabs_scene_paint_fn)(void *ud, wui_tk_grid_font font,
                                         uint32_t *pixels,
                                         wui_tk_vec2i size,
                                         const wui_tk_scene *scene);

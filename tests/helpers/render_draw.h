@@ -5,14 +5,15 @@
  * Helpers for the tests of the new renderer. They go through
  * render_draw() only: real terminals in, pixels and damage out.
  *
- * - struct tterm: a terminal and the snapshot that its frames point into.
- * - struct tcanvas: a persistent canvas and its framebuffer history.
- * - tdraw_fresh(): the oracle. It paints a frame with no history, so the
- *   renderer keeps no state and paints every pixel.
- * - tcheck_same(), tcheck_damage(): pixel and damage checks that print the
- *   first difference.
+ * struct tterm: a terminal and the snapshot that its frames point into.
+ * struct tcanvas: a persistent canvas and its framebuffer history.
+ * tdraw_fresh(): the oracle. It paints a frame with no history, so the
+ * renderer keeps no state and paints every pixel.
+ * tcheck_same(), tcheck_damage(): pixel and damage checks that print the
+ * first difference.
  */
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #include <wui_tk/grid.h>
 #include <wui_tk/render.h>
 #include <wui_tk/scene.h>
+#include "helpers/render_frame_helpers.h"
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include "term_api.h"
@@ -144,7 +146,7 @@ static inline wui_tk_grid_result tdraw_fresh(wui_tk_renderer *r, uint32_t *px,
 
 /* A grid frame that covers the whole canvas. */
 static inline struct render_frame tframe(const struct terminal_frame *f,
-                                         wui_tk_font_instance *font, wui_tk_vec2i size)
+                                         wui_tk_grid_font font, wui_tk_vec2i size)
 {
     static const wui_tk_damage none = {0};
     return (struct render_frame){

@@ -57,10 +57,31 @@ static bool build_spec(struct settings_choices *choices, const char *key,
 
 static bool build_font(struct settings_choices *choices)
 {
-    size_t string_count = 0;
-    char **strings = wui_tk_font_list_families(&string_count);
-    if (strings)
-        qsort(strings, string_count, sizeof(*strings), compare_names);
+    wui_tk_font_family_list *list = NULL;
+    if (wui_tk_font_new_family_list(&list) != WUI_TK_OK)
+        list = NULL;
+    size_t string_count = list ? list->count : 0;
+    /* The settings choices own their strings, so the snapshot is copied
+     * into one owned array. */
+    char **strings = NULL;
+    if (string_count) {
+        strings = malloc(string_count * sizeof(*strings));
+        if (strings) {
+            for (size_t i = 0; i < string_count; i++) {
+                strings[i] = strdup(list->names[i]);
+                if (!strings[i]) {
+                    for (size_t j = 0; j < i; j++)
+                        free(strings[j]);
+                    free(strings);
+                    strings = NULL;
+                    break;
+                }
+            }
+        }
+        if (!strings)
+            string_count = 0;
+    }
+    wui_tk_font_done_family_list(list);
     choices->strings = strings;
     choices->string_count = string_count;
     wui_tk_dropdown_item *items = calloc(string_count + 2, sizeof(*items));

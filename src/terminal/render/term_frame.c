@@ -1,6 +1,7 @@
 #include "terminal/render/term_frame.h"
 
 #include <wui_tk/font.h>
+#include <wui_tk/grid.h>
 
 #include <wsap_vtcore/unicode/grapheme.h>
 
@@ -44,7 +45,10 @@ uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text)
     int n = wsap_vtcore_snapshot_cluster(frame->source, text, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
     if (n <= 0)
         return ' ';
-    return wui_tk_glyph_intern(cps, n < WSAP_VTCORE_GRAPHEME_MAX_LEN ? n : WSAP_VTCORE_GRAPHEME_MAX_LEN);
+    if (n == 1)
+        return cps[0];
+    uint32_t id = wui_tk_grid_intern_grapheme(cps, n);
+    return id ? id : 0xFFFDu;
 }
 
 void terminal_frame_init(struct terminal_frame *frame, const struct wsap_vtcore_snapshot *snap,

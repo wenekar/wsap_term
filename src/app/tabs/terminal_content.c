@@ -213,7 +213,7 @@ static bool content_cwd(void *content, char *out, size_t size)
 
 /* Caps the thumbnail width to the window. It keeps the cell aspect ratio of
  * the terminal. Returns 0 when the thumbnail cannot show. */
-static int fit_width(wui_tk_yasl_window *w, const wui_tk_font_instance *font,
+static int fit_width(wui_tk_yasl_window *w, wui_tk_grid_font font,
                      const struct wsap_vtcore *term, int width, int max_height)
 {
     const wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
@@ -231,12 +231,13 @@ static int fit_width(wui_tk_yasl_window *w, const wui_tk_font_instance *font,
     if (width < min_px || max_height < min_px)
         return 0;
     struct wsap_vtcore_vector2i cells = wsap_vtcore_size(term);
-    const wui_tk_cell_metrics *metrics = wui_tk_font_instance_metrics(font);
-    if (!metrics || cells.x <= 0 || cells.y <= 0 ||
-        metrics->cell_w <= 0 || metrics->cell_h <= 0)
+    wui_tk_grid_cell_metrics metrics;
+    if (!font.size_pt || cells.x <= 0 || cells.y <= 0 ||
+        wui_tk_grid_get_cell_metrics(font, &metrics) != WUI_TK_OK ||
+        metrics.cell_w <= 0 || metrics.cell_h <= 0)
         return 0;
-    int64_t full_x = (int64_t)cells.x * metrics->cell_w;
-    int64_t full_y = (int64_t)cells.y * metrics->cell_h;
+    int64_t full_x = (int64_t)cells.x * metrics.cell_w;
+    int64_t full_y = (int64_t)cells.y * metrics.cell_h;
     if (full_y > max_height) {
         int64_t cap_w = (int64_t)max_height * full_x / full_y;
         if (cap_w < width)
@@ -259,8 +260,8 @@ static bool content_thumbnail(void *content, wui_tk_vec2i max_size,
     if (!w || wui_tk_yasl_window_closed(w) || !st->spec.preview_capture)
         return false;
     struct session *session = terminal_session(content);
-    wui_tk_font_instance *font = terminal_font(content);
-    if (!session || !session->term || !font)
+    wui_tk_grid_font font = terminal_font(content);
+    if (!session || !session->term || !font.size_pt)
         return false;
     int fit_w = fit_width(w, font, session->term, max_size.x, max_size.y);
     if (fit_w <= 0)

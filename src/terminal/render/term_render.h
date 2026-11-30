@@ -21,11 +21,17 @@
 #include <wui_tk/render.h>
 #include <wui_tk/scene.h>
 
+/*
+ * A key for the pixels that `font` paints: the font epoch of wui_tk mixed
+ * with the descriptor. Two equal values paint the same cell pixels.
+ */
+uint64_t terminal_font_version(wui_tk_grid_font font);
+
 struct terminal_frame;
 
 struct render_grid {
     const struct terminal_frame *frame;
-    wui_tk_font_instance *font;
+    wui_tk_grid_font font;
     wui_tk_rect2i rect;
 };
 
@@ -35,7 +41,7 @@ struct render_frame {
     struct render_grid grid;
     const wui_tk_scene *graphics, *behind_text, *behind_cells;
     const wui_tk_scene *ui;
-    wui_tk_font_instance *ui_font;
+    wui_tk_grid_font ui_font;
     const wui_tk_damage *ui_damage;
     uint32_t base;
     bool repaint;
@@ -81,7 +87,7 @@ wui_tk_grid_result render_draw(wui_tk_renderer *r, wui_tk_framebuffer *fb,
  * span is outside the row, or when the font metrics or memory are missing.
  * Main thread, outside render_draw().
  */
-bool render_cursor_cell(wui_tk_renderer *r, wui_tk_font_instance *font,
+bool render_cursor_cell(wui_tk_renderer *r, wui_tk_grid_font font,
                         const struct terminal_frame *tf,
                         int span_begin, int span_cols,
                         uint32_t *out, size_t max_px,

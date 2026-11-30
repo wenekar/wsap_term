@@ -37,7 +37,7 @@ void app_runtime_trim_heap(void);
 /* Renders `scene` into `pixels` for the drag image of a tab, repainting
  * every pixel. `pixels` holds size.x * size.y words in 0xAARRGGBB order. `ud`
  * is the app_runtime. Returns false only when `ud` is NULL. */
-bool app_runtime_paint_scene(void *ud, wui_tk_font_instance *font,
+bool app_runtime_paint_scene(void *ud, wui_tk_grid_font font,
                              uint32_t *pixels, wui_tk_vec2i size,
                              const wui_tk_scene *scene);
 
@@ -51,7 +51,7 @@ bool app_runtime_paint_scene(void *ud, wui_tk_font_instance *font,
  * with the same `state` or until that release.
  */
 bool app_runtime_thumbnail_capture(void *ud, void **state,
-                                   wui_tk_font_instance *font,
+                                   wui_tk_grid_font font,
                                    struct wsap_vtcore *term, int width,
                                    wui_tk_image_ref *image);
 /* Frees a state that app_runtime_thumbnail_capture() allocated. NULL does

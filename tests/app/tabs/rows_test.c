@@ -44,13 +44,14 @@ static wui_tk_rect2i content_box(struct terminal *content)
 /* The grid of a content must fit its content box and its font. */
 static void assert_grid_fits(struct terminal *content)
 {
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(terminal_font(content));
-    assert(m->cell_w > 0 && m->cell_h > 0);
+    wui_tk_grid_cell_metrics m;
+    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &m) == WUI_TK_OK);
+    assert(m.cell_w > 0 && m.cell_h > 0);
     wui_tk_rect2i box = content_box(content);
     wui_tk_vec2i grid = grid_of(content);
     assert(box.width > 0 && box.height > 0);
-    assert(grid.x == box.width / m->cell_w);
-    assert(grid.y == box.height / m->cell_h);
+    assert(grid.x == box.width / m.cell_w);
+    assert(grid.y == box.height / m.cell_h);
 }
 
 static void layout_window(wui_tk_yasl_window *w, wui_tk_vec2i viewport)

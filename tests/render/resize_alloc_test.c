@@ -12,6 +12,7 @@
 #include <wui_tk/grid.h>
 #include <wui_tk/host_yasl.h>
 #include <wui_tk/render.h>
+#include "helpers/render_draw.h"
 #include "yasl/yasl.h"
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
@@ -150,11 +151,8 @@ static unsigned long churn(const wui_tk_renderer_desc *opt, const struct termina
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    assert(wui_tk_cell_font_init());
+    test_fonts_attach();
     struct wsap_vtcore *term = tt_new(100, 30);
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     assert(term && snap);
@@ -204,6 +202,6 @@ int main(void)
     free(pool);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     return failed;
 }

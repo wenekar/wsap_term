@@ -9,13 +9,6 @@
 #define ROW_KEY_SELECTION UINT64_C(0x51E5E1EC7105E1EC)
 #define ROW_KEY_CURSOR UINT64_C(0xC0125012C0125012)
 
-static void term_walk(wui_tk_font_instance *font, const void *source, int32_t row,
-                      int32_t c0, int32_t c1, uint32_t flags,
-                      const wui_tk_grid_walk_sink *sink)
-{
-    render_row_walk(font, source, row, c0, c1, flags, sink);
-}
-
 static wui_tk_grid_line_size term_line_size(const void *source, int32_t row)
 {
     switch (terminal_frame_row_size(source, row)) {
@@ -50,21 +43,15 @@ uint64_t render_term_row_key(const struct terminal_frame *f, int row)
     return h ? h : 1;
 }
 
-static bool term_reserve_walk(int32_t cols)
-{
-    return render_walk_thread_reserve(cols);
-}
-
 static uint64_t term_row_key(const void *source, int32_t row)
 {
     return render_term_row_key(source, row);
 }
 
 static const wui_tk_grid_ops term_grid_ops = {
-    .walk = term_walk,
+    .read_row = term_read_row,
     .line_size = term_line_size,
     .row_key = term_row_key,
-    .reserve_walk = term_reserve_walk,
 };
 
 bool render_term_grid_view(const struct terminal_frame *tf, wui_tk_grid_view *out)

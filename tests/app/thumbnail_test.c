@@ -21,7 +21,7 @@ static void thumbnail_tracks_content(void)
 
     void *state = NULL;
     wui_tk_image_ref image = {0};
-    assert(app_thumbnail_capture(fixture.app, &state, wui_tk_font_instance_default(),
+    assert(app_thumbnail_capture(fixture.app, &state, (wui_tk_grid_font){0},
                                  term, 100, &image));
     assert(image.size.x == 100 && image.size.y > 0);
     uint64_t gen = image.gen;
@@ -29,12 +29,12 @@ static void thumbnail_tracks_content(void)
     uint32_t *before = malloc(bytes);
     assert(before);
     memcpy(before, image.pixels, bytes);
-    assert(app_thumbnail_capture(fixture.app, &state, wui_tk_font_instance_default(),
+    assert(app_thumbnail_capture(fixture.app, &state, (wui_tk_grid_font){0},
                                  term, 100, &image));
     assert(image.gen == gen);
 
     tt_write(term, "\r\nworld", 7);
-    assert(app_thumbnail_capture(fixture.app, &state, wui_tk_font_instance_default(),
+    assert(app_thumbnail_capture(fixture.app, &state, (wui_tk_grid_font){0},
                                  term, 100, &image));
     assert(image.gen != gen);
     assert((size_t)image.size.x * image.size.y * sizeof(*image.pixels) == bytes);
@@ -42,17 +42,12 @@ static void thumbnail_tracks_content(void)
     free(before);
 
     gen = image.gen;
-    const wui_tk_font_instance_desc bigger = {
-        .size = {
-            .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()) + 2,
-            .scale_120 = wui_tk_font_instance_scale_120(wui_tk_font_instance_default()),
-        },
+    wui_tk_grid_font other = {
+        .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT + 2,
+        .scale_120 = 120,
     };
-    wui_tk_font_instance *other = wui_tk_font_instance_acquire(&bigger);
-    assert(other);
     assert(app_thumbnail_capture(fixture.app, &state, other, term, 100, &image));
     assert(image.gen != gen);
-    wui_tk_font_instance_unref(other);
 
     app_thumbnail_release(state);
     wsap_vtcore_free(term);

@@ -121,8 +121,9 @@ static bool run(int scenario, double *samples, int n)
             !wui_tk_scene_is_valid(&f.scene)) goto done;
         wui_tk_damage damage;
         wui_tk_damage_track(&f.damage, &f.scene, &damage);
+        wui_tk_grid_font paint_font = {0};
         wui_tk_render_scene_cpu_clipped(
-            &f.scene, wui_tk_font_instance_default(), NULL,
+            &f.scene, &paint_font,
             f.pixels, f.size.x, f.size.y, f.size.x, wui_tk_rect2i_make(0, 0, 0, 0));
         uint64_t elapsed = bench_now_ns() - start;
         if (i >= 0) samples[i] = (double)elapsed * 1e-3;
@@ -199,11 +200,8 @@ int main(int argc, char **argv)
         }
     }
     double *samples = malloc((size_t)frames * sizeof(*samples));
-    if (!samples) return 2;
-    if (!wui_tk_cell_font_init()) {
-        free(samples);
+    if (!samples)
         return 2;
-    }
     int result = 0;
     for (int s = 0; s < SCENARIO_COUNT; s++) {
         if (!run(s, samples, frames)) {
@@ -221,7 +219,6 @@ int main(int argc, char **argv)
         }
         putchar('\n');
     }
-    wui_tk_cell_font_shutdown();
     free(samples);
     return result;
 }

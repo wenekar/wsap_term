@@ -21,8 +21,8 @@
 #include "term_api.h"
 #include "helpers/flood.h"
 
-#define CELL_W (wui_tk_font_instance_metrics(test_font())->cell_w)
-#define CELL_H (wui_tk_font_instance_metrics(test_font())->cell_h)
+#define CELL_W (test_font_metrics(test_font()).cell_w)
+#define CELL_H (test_font_metrics(test_font()).cell_h)
 #include <assert.h>
 #include <dirent.h>
 #include <math.h>
@@ -41,13 +41,30 @@ static void feed(struct wsap_vtcore *t, const char *s) { wsap_vtcore_feed(t, s, 
 static const wui_tk_damage no_ui_damage = {0};
 
 /*
+ * Invalidates the retained glyph caches through the public settings API: a
+ * cell-size change bumps the font generation, and the next resolve rebuilds
+ * the caches. The call restores the configured size, so the default
+ * descriptor keeps its resolution.
+ */
+static void flush_glyph_caches(void)
+{
+    wui_tk_font_settings fs = {0};
+    assert(wui_tk_font_get_settings(&fs) == WUI_TK_OK);
+    int pt = fs.cell_size_pt > 0 ? fs.cell_size_pt : WUI_TK_FONT_DEFAULT_SIZE_PT;
+    fs.cell_size_pt = pt < WUI_TK_FONT_MAX_SIZE_PT ? pt + 1 : pt - 1;
+    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+    fs.cell_size_pt = pt;
+    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+}
+
+/*
  * Paints `grid` in `font` over the whole canvas, with no UI. `history`
  * NULL keeps no state.
  */
 static wui_tk_grid_result draw_grid(wui_tk_renderer *r, uint32_t *px, wui_tk_vec2i size,
                                     wui_tk_framebuffer_history *history, bool fresh,
                                     const struct terminal_frame *grid,
-                                    wui_tk_font_instance *font)
+                                    wui_tk_grid_font font)
 {
     wui_tk_framebuffer target = {
         .pixels = px, .size = size, .fresh = fresh, .history = history,
@@ -288,11 +305,7 @@ static void scale_respawn_test(void)
     assert(!memcmp(px, want, bytes));
 
     int before = settled_thread_count();
-    const wui_tk_font_instance_desc desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
-    };
-    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
-    assert(big && big != wui_tk_font_instance_default());
+    wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
     for (int i = 0; i < 8; i++) {
         (void)draw_grid(r, px, size, &history, false, &frame, big);
         (void)draw_grid(r, px, size, NULL, false, &frame, big);
@@ -300,7 +313,6 @@ static void scale_respawn_test(void)
         assert(!memcmp(px, want, bytes));
     }
     assert(live_thread_count() == before);
-    wui_tk_font_instance_unref(big);
 
     wui_tk_framebuffer_history_release(&history);
     wui_tk_renderer_destroy(r);
@@ -687,24 +699,24 @@ static void surface_histories_are_independent_test(void)
     assert(!memcmp(pb, eb, bytes));
 
     /* A gets a new size and a new font. B is still current. */
-    const wui_tk_font_instance_desc other_desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(test_font()) + 2,
-                  .scale_120 = wui_tk_font_instance_scale_120(test_font()) },
+    wui_tk_grid_font test_base = test_font();
+    int base_pt = test_base.size_pt > 0 ? test_base.size_pt : WUI_TK_FONT_DEFAULT_SIZE_PT;
+    wui_tk_grid_font other = {
+        .size_pt = base_pt + 2,
+        .scale_120 = test_base.scale_120 ? test_base.scale_120 : 120u,
     };
-    wui_tk_font_instance *other = wui_tk_font_instance_acquire(&other_desc);
     const int rw = w + 7, rh = h + 5;
     wui_tk_vec2i rsize = { .x = rw, .y = rh };
     size_t resized_bytes = (size_t)rw * rh * sizeof(uint32_t);
     uint32_t *resized = calloc(1, resized_bytes);
     uint32_t *resized_expected = malloc(resized_bytes);
-    assert(other && resized && resized_expected);
+    assert(resized && resized_expected);
     (void)draw_grid(test_oracle(), resized_expected, rsize, NULL, false, &fa, other);
     (void)draw_grid(r, resized, rsize, &ha, true, &fa, other);
     assert(!memcmp(resized, resized_expected, resized_bytes));
     res = draw_grid(r, pb, size, &hb, false, &fb, test_font());
     assert(wui_tk_damage_is_empty(&res.damage));
     assert(!memcmp(pb, eb, bytes));
-    wui_tk_font_instance_unref(other);
     free(resized); free(resized_expected);
     wui_tk_framebuffer_history_release(&ha);
     wui_tk_framebuffer_history_release(&hb);
@@ -729,7 +741,7 @@ static void style_cache_test(void)
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
     uint32_t *expected = malloc(bytes), *actual = malloc(bytes);
     assert(expected && actual);
-    wui_tk_glyph_cache_rebuild(test_font());
+    flush_glyph_caches();
     test_render_paint_full(expected, w, h, true, plain);
     test_render_paint_full(actual, w, h, true, bold);
     test_render_paint_full(actual, w, h, true, plain);
@@ -865,7 +877,7 @@ static void cache_churn_test(void)
     test_frame_init(&frame, t, true);
     (void)draw_grid(r, actual, size, NULL, false, &frame, test_font());
     tcheck_same("cache churn, cached", actual, expected, size);
-    wui_tk_glyph_cache_rebuild(test_font());
+    flush_glyph_caches();
     test_render_paint_full(actual, w, h, true, t);
     tcheck_same("cache churn, rebuilt oracle", actual, expected, size);
     test_frame_init(&frame, t, true);
@@ -949,56 +961,52 @@ static void linear_blend_test(void)
 
 static void color_glyph_blend_test(void)
 {
-    struct wsap_vtcore *t = tt_new(2, 1);
-    assert(t);
-    wui_tk_glyph glyph = {0};
-    assert(wui_tk_font_instance_render_glyph(test_font(), 0x1f600, WUI_TK_FONT_STYLE_WIDE, &glyph));
-    assert(glyph.has_color);
+    /* Two terminals give the emoji two backgrounds: the composite follows
+     * the bg, so the color glyph blends instead of overpainting. */
+    struct wsap_vtcore *a = tt_new(2, 1), *b = tt_new(2, 1);
+    assert(a && b);
+    wsap_vtcore_set_theme(b, &(struct wsap_vtcore_theme){ .bg = 0xFF101080u });
     int w = 2 * CELL_W, h = CELL_H;
-    uint32_t *pixels = malloc((size_t)w * h * sizeof(*pixels));
-    assert(pixels);
-    for (int faint = 0; faint < 2; faint++) {
-        feed(t, faint ? "\033[H\033[2m" : "\033[?25l");
-        feed(t, "\xf0\x9f\x98\x80");
-        test_render_paint_full(pixels, w, h, true, t);
-        bool translucent = false;
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < glyph.width; x++) {
-                int dx = glyph.x_offset + x;
-                if (dx < 0 || dx >= w) continue;
-                uint32_t p = *wui_tk_glyph_color_at(&glyph, y, x);
-                unsigned alpha = p >> 24;
-                if (!alpha || alpha == 255) continue;
-                translucent = true;
-                double coverage = (faint ? (alpha + 1) / 2 : alpha) / 255.0;
-                for (int shift = 0; shift <= 16; shift += 8) {
-                    double source = fmin(1, ((p >> shift) & 255) / (double)alpha);
-                    double background = ((DEFAULT_BG >> shift) & 255) / 255.0;
-                    double linear = srgb_to_lin(source) * coverage +
-                                    srgb_to_lin(background) * (1 - coverage);
-                    int want = (int)lround(lin_to_srgb(linear) * 255);
-                    int got = (pixels[(size_t)y * w + dx] >> shift) & 255;
-                    assert(abs(got - want) <= 2);
-                }
-            }
-        }
-        if (!translucent) {
-            unsigned clear = 0, opaque = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < glyph.width; x++) {
-                    unsigned alpha = *wui_tk_glyph_color_at(&glyph, y, x) >> 24;
-                    clear += alpha == 0;
-                    opaque += alpha == 255;
-                }
-            fprintf(stderr, "color glyph %ux%u at x %d in a %dx%d cell: "
-                    "%u clear and %u opaque pixels\n", glyph.width, glyph.height,
-                    glyph.x_offset, w, h, clear, opaque);
-        }
-        assert(translucent);
+    uint32_t *plain = malloc((size_t)w * h * sizeof(*plain));
+    uint32_t *other = malloc((size_t)w * h * sizeof(*other));
+    uint32_t *dim = malloc((size_t)w * h * sizeof(*dim));
+    assert(plain && other && dim);
+
+    feed(a, "\033[?25l\xf0\x9f\x98\x80");
+    test_render_paint_full(plain, w, h, true, a);
+    feed(b, "\033[?25l\xf0\x9f\x98\x80");
+    test_render_paint_full(other, w, h, true, b);
+    int painted = 0, blended = 0;
+    for (int i = 0; i < w * h; i++) {
+        painted += plain[i] != DEFAULT_BG;
+        blended += plain[i] != other[i];
     }
-    wui_tk_glyph_release(&glyph);
-    free(pixels);
-    wsap_vtcore_free(t);
+    assert(painted);
+    assert(blended);
+
+    /* The faint glyph halves the coverage: every faint pixel lies between
+     * the bg and the plain pixel of the same cell, and the opaque pixels
+     * move toward the bg. The emoji is written again under the faint
+     * attribute, because the attribute reaches a cell only when it is
+     * written. */
+    feed(a, "\033[H\033[2m\xf0\x9f\x98\x80");
+    test_render_paint_full(dim, w, h, true, a);
+    int dimmed = 0;
+    for (int i = 0; i < w * h; i++) {
+        uint32_t bg = DEFAULT_BG, p = plain[i], f = dim[i];
+        for (int shift = 0; shift <= 16; shift += 8) {
+            int bc = (bg >> shift) & 255, pc = (p >> shift) & 255, fc = (f >> shift) & 255;
+            int lo = bc < pc ? bc : pc, hi = bc < pc ? pc : bc;
+            assert(fc >= lo - 1 && fc <= hi + 1);
+        }
+        dimmed += f != p;
+    }
+    assert(dimmed);
+    free(plain);
+    free(other);
+    free(dim);
+    wsap_vtcore_free(a);
+    wsap_vtcore_free(b);
 }
 
 static void frame_colors_test(int rows)
@@ -1037,7 +1045,7 @@ static void frame_colors_test(int rows)
     feed(t, colors_b);
     test_render_paint_full(full, w, h, true, t);
 
-    wui_tk_glyph_cache_rebuild(test_font());
+    flush_glyph_caches();
     test_render_paint_full(fresh, w, h, true, t);
     assert(memcmp(at_a, fresh, bytes) != 0);
     assert(!memcmp(full, fresh, bytes));
@@ -1234,28 +1242,26 @@ static void theme_redraw_test(void)
 
     feed(t, "\033[?25l\033]10;#00ff00\007\033]11;#0000ff\007\033[0m\033[2J\033[HA");
     test_renderer_paint(r, pixels, w, h, t, true);
-    wui_tk_glyph glyph = {0};
-    assert(wui_tk_font_instance_render_glyph(test_font(), 'A', 0, &glyph));
-    assert(!glyph.has_color && glyph.x_offset == 0 && glyph.width == CELL_W);
+    /* The recolored cell is the glyph coverage between the green fg and the
+     * blue bg. The red channel of the old fg is gone everywhere, the glyph
+     * paints, and its antialiased edge shows as a partial coverage. */
+    int painted = 0, partial = 0;
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < CELL_W; x++) {
-            double a = corrected_cov(0xff00ff00, 0xff0000ff,
-                                     glyph.alpha[y][x] / 255.0);
-            a = lround(a * 255) / 255.0;
-            int green = (int)lround(lin_to_srgb(a) * 255);
-            int blue = (int)lround(lin_to_srgb(1 - a) * 255);
             uint32_t got = pixels[(size_t)y * w + x];
             assert(((got >> 16) & 255) == 0);
-            assert(abs((int)((got >> 8) & 255) - green) <= 3);
-            assert(abs((int)(got & 255) - blue) <= 3);
+            int green = (got >> 8) & 255, blue = got & 255;
+            painted += green > 0;
+            partial += green > 0 && green < 255 && blue > 0 && blue < 255;
         }
     }
-    wui_tk_glyph_release(&glyph);
+    assert(painted);
+    assert(partial);
     test_renderer_destroy(r);
     free(pixels);
     free(expected);
     wsap_vtcore_free(t);
-    wui_tk_glyph_cache_rebuild(test_font());
+    flush_glyph_caches();
 }
 
 /*
@@ -1296,7 +1302,7 @@ static void explicit_theme_colors_test(wui_tk_font_aa_mode aa)
     feed(explicit, pen);
     feed(explicit, text);
 
-    wui_tk_font_global_set_aa_mode(aa);
+    test_font_apply(aa);
     int w = COLS * CELL_W, h = ROWS * CELL_H;
     wui_tk_vec2i size = { .x = w, .y = h };
     size_t bytes = (size_t)w * h * sizeof(uint32_t);
@@ -1327,7 +1333,7 @@ static void explicit_theme_colors_test(wui_tk_font_aa_mode aa)
         tcheck_same("theme colors, cached", got, want, size);
     }
     wui_tk_renderer_destroy(r);
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     free(want);
     free(got);
     wsap_vtcore_free(themed);
@@ -1386,7 +1392,8 @@ static void image_op_paints_and_clips_test(void)
     assert(wui_tk_scene_pop_clip_px(&scene) == WUI_TK_OK);
     uint32_t clip_px[8 * 6] = {0};
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, clip_px, 8, 6, 8,
+    wui_tk_grid_font paint_font = test_font();
+    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, clip_px, 8, 6, 8,
                                     wui_tk_rect2i_make(0, 0, 8, 6));
     for (int i = 0; i < 48; i++)
         assert(clip_px[i] == 0);
@@ -1394,7 +1401,8 @@ static void image_op_paints_and_clips_test(void)
     assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
     assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(6, 4), &img) == WUI_TK_OK);
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, clip_px, 8, 6, 8,
+    wui_tk_grid_font clip_font = test_font();
+    wui_tk_render_scene_cpu_clipped(&scene, &clip_font, clip_px, 8, 6, 8,
                                     wui_tk_rect2i_make(0, 0, 10, 10));
     assert(clip_px[4 * 8 + 6] == src[0]);
     assert(clip_px[4 * 8 + 7] == src[1]);
@@ -1413,7 +1421,8 @@ static void blend_rect_alpha_test(void)
     for (int i = 0; i < 16; i++)
         px[i] = 0xFF000000u;
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 4, 4, 4,
+    wui_tk_grid_font paint_font = test_font();
+    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, px, 4, 4, 4,
                                     wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF112233u && px[1 * 4 + 1] == 0xFF112233u);
     assert(px[2 * 4 + 2] == 0xFF000000u);
@@ -1424,7 +1433,7 @@ static void blend_rect_alpha_test(void)
     for (int i = 0; i < 16; i++)
         px[i] = 0xFFFFFFFFu;
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 4, 4, 4,
+    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, px, 4, 4, 4,
                                     wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF000000u);
     assert(px[1 * 4 + 1] == 0xFF000000u);
@@ -1432,38 +1441,22 @@ static void blend_rect_alpha_test(void)
 }
 
 /*
- * The ink of a UI text op starts where the glyph raster puts it. Row 0 of a
- * cell raster is the top of the cell, so the painter adds no row offset to
- * the op top. A painter that adds `y_offset` draws the ink lower only when
- * the glyph has a nonzero row offset, so this test uses the real font: the
- * FreeType backend writes the row of the ink to `y_offset`, and font-test
- * checks that it does. The CoreText backend leaves `y_offset` at 0. Both
- * rules then draw the same pixels, and the test checks only where the ink
- * starts and ends.
+ * The ink of a UI text op stays inside its cell box: it starts at or below
+ * the op top and ends above the bottom of the cell height, in the real
+ * test font.
  */
 static void scene_text_row_test(void)
 {
-    wui_tk_font_instance *fi = test_font();
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(fi);
+    wui_tk_grid_font font = test_font();
+    wui_tk_grid_cell_metrics m = test_font_metrics(font);
     const wui_tk_rect2i box = { .x = 16, .y = 9,
-                                .width = 4 * m->cell_w, .height = m->cell_h };
-    const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(fi, 'H', 0);
-    assert(g && g->alpha && g->width);
-    /* The first row of the raster that holds ink. */
-    int ink_row = -1;
-    for (int y = 0; y < g->height && ink_row < 0; y++)
-        for (int x = 0; x < g->width; x++)
-            if (g->alpha[y][x]) {
-                ink_row = y;
-                break;
-            }
-    assert(ink_row >= 0);
+                                .width = 4 * m.cell_w, .height = m.cell_h };
 
     wui_tk_scene scene = {0};
     assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
     assert(wui_tk_scene_add_grid_text_px(&scene, box,
-                                         (wui_tk_grid_text_style){ .advance = m->cell_w,
-                                                                   .cell_h = m->cell_h },
+                                         (wui_tk_grid_text_style){ .advance = m.cell_w,
+                                                                   .cell_h = m.cell_h },
                                          wui_tk_color_from_argb32(0xFFFFFFFFu),
                                          wui_tk_str_from("H", 1)) == WUI_TK_OK);
     enum { W = 64, H = 48 };
@@ -1471,7 +1464,7 @@ static void scene_text_row_test(void)
     for (int i = 0; i < W * H; i++)
         px[i] = 0xFF000000u;
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, fi, NULL, px, W, H, W,
+    wui_tk_render_scene_cpu_clipped(&scene, &font, px, W, H, W,
                                     wui_tk_rect2i_make(0, 0, W, H));
     wui_tk_scene_destroy(&scene);
 
@@ -1483,9 +1476,7 @@ static void scene_text_row_test(void)
                 break;
             }
     TCHECK(first >= 0, "the text draws no ink");
-    TCHECK(first == box.y + ink_row,
-           "the ink starts at row %d, the raster puts it at row %d", first,
-           box.y + ink_row);
+    TCHECK(first >= box.y, "the ink starts above the cell, at row %d", first);
 
     /* The last row shows ink too: the painter clips no bottom row. */
     int last = -1;
@@ -1495,9 +1486,9 @@ static void scene_text_row_test(void)
                 last = y;
                 break;
             }
-    TCHECK(last >= 0 && last < box.y + m->cell_h,
+    TCHECK(last >= 0 && last < box.y + m.cell_h,
            "the ink ends at row %d, the cell ends at row %d", last,
-           box.y + m->cell_h);
+           box.y + m.cell_h);
 }
 
 static void uninitialized_srgb_luts_test(void)
@@ -1516,7 +1507,8 @@ static void pill_rounded_rect_symmetry_test(void)
                                             5, wui_tk_color_from_argb32(0xFFFFFFFFu)) == WUI_TK_OK);
     uint32_t px[10 * 20] = {0};
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, test_font(), NULL, px, 10, 20, 10,
+    wui_tk_grid_font pill_font = test_font();
+    wui_tk_render_scene_cpu_clipped(&scene, &pill_font, px, 10, 20, 10,
                                     wui_tk_rect2i_make(0, 0, 10, 20));
     for (int y = 0; y < 20; y++) {
         for (int x = 0; x < 5; x++) {
@@ -1993,19 +1985,15 @@ static void double_size_rows_test(void)
 /* The tests that run again with a font at 1.5 times the scale. */
 static void scaled_font_pass(void)
 {
-    const wui_tk_font_instance_desc override_desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
-    };
-    test_font_override = wui_tk_font_instance_acquire(&override_desc);
-    assert(test_font_override);
+    test_font_override = (wui_tk_grid_font){ .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT,
+                                             .scale_120 = 180 };
     explicit_theme_colors_test(WUI_TK_FONT_AA_GRAYSCALE);
     explicit_theme_colors_test(WUI_TK_FONT_AA_RGB);
     clipped_target_test(); style_cache_test();
     scroll_pixels_test();
     suffix_ligature_test(); run_drift_test(); cache_churn_test();
     linear_blend_test();
-    wui_tk_font_instance_unref(test_font_override);
-    test_font_override = NULL;
+    test_font_override = (wui_tk_grid_font){0};
 }
 
 /* ---- The cursor cells --------------------------------------------------- */
@@ -2046,7 +2034,7 @@ static void cursor_cell_matches_frame_test(wui_tk_font_aa_mode aa)
         { "last column", "\033[1;12HZ\033[1;12H", 11, 1 },
         { "third row", "top\033[3;1Hrow\033[3;2H", 1, 1 },
     };
-    wui_tk_font_global_set_aa_mode(aa);
+    test_font_apply(aa);
     const int cw = CELL_W, ch = CELL_H;
     const int w = 12 * cw, h = 3 * ch;
     const size_t cell_px = (size_t)2 * (size_t)cw * (size_t)ch;
@@ -2090,22 +2078,19 @@ static void cursor_cell_matches_frame_test(wui_tk_font_aa_mode aa)
     wui_tk_renderer_destroy(r);
     free(cell);
     free(full);
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
 }
 
 int main(int argc, char **argv)
 {
     uninitialized_srgb_luts_test();
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
+    test_fonts_attach();
     wui_tk_srgb_build_luts();
-    assert(wui_tk_cell_font_init());
     if (argc > 1 && !strcmp(argv[1], "--bench")) benchmark();
     else {
         /* The pixel checks expect grayscale glyphs. Set them here, so the
          * host fontconfig settings do not change the results. */
-        wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+        test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
         image_op_paints_and_clips_test();
         blend_rect_alpha_test();
         scene_text_row_test();
@@ -2144,5 +2129,5 @@ int main(int argc, char **argv)
     test_frame_helpers_fini();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
 }

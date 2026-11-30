@@ -857,7 +857,7 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
     clear_frame(g);
     if (!g->placements || rows <= 0 || wui_tk_rect2i_is_empty(bounds))
         return result;
-    const wui_tk_cell_metrics *m = terminal_font_metrics(t);
+    const wui_tk_grid_cell_metrics *m = terminal_font_metrics(t);
     wui_tk_vec2i cell = {.x = m->cell_w, .y = m->cell_h};
     if (cell.x <= 0 || cell.y <= 0 ||
         !wui_tk_grow_i32(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||

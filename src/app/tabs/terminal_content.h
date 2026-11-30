@@ -8,7 +8,7 @@ struct wsap_vtcore;
 
 /* Renders the preview thumbnail of a terminal. `ud` belongs to the app. */
 typedef bool (*app_tabs_preview_capture_fn)(void *ud, void **state,
-                                            wui_tk_font_instance *font,
+                                            wui_tk_grid_font font,
                                             struct wsap_vtcore *term, int width,
                                             wui_tk_image_ref *image);
 

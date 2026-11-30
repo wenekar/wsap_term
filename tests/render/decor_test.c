@@ -14,7 +14,7 @@
 
 #include <wui_tk/color.h>
 
-static wui_tk_font_instance *font;
+static wui_tk_grid_font font = {0};
 static wui_tk_renderer *rend;
 static int cw, ch;
 
@@ -252,20 +252,27 @@ static void test_faint(void)
     }
     free(s.px);
 
-    /* A faint glyph: every pixel is the glyph at half coverage. */
+    /* A faint glyph: every pixel is the glyph at half coverage. The alpha
+     * plane stays inside wui_tk, so the check inverts the public blend: the
+     * plain pixel names a coverage, and the faint pixel must be the same
+     * blend at half that coverage. An empty pixel stays the bg. */
     s = draw_row("A \033[2mA", false);
-    wui_tk_glyph_cache_refresh(font);
-    const wui_tk_glyph *g = wui_tk_glyph_cache_fetch(font, 'A', 0);
-    TCHECK(g && g->row_masks && !g->has_subpx_ink, "glyph");
     int inked = 0;
     for (int y = 0; y < ch; y++)
         for (int x = 0; x < cw; x++) {
-            int gx = x - g->x_offset;
-            uint8_t a = gx >= 0 && gx < g->width && y < g->height ? g->alpha[y][gx] : 0;
-            TCHECK(at(&s, 0, x, y) == wui_tk_blend_px_u32(s.fg, s.bg, a), "plain A at (%d, %d)", x, y);
-            TCHECK(at(&s, 2, x, y) == wui_tk_blend_px_u32(s.fg, s.bg, (uint8_t)((a + 1) / 2)),
-                   "faint A at (%d, %d)", x, y);
-            inked += a != 0;
+            uint32_t plain = at(&s, 0, x, y);
+            uint32_t faint = at(&s, 2, x, y);
+            bool ok = faint == s.bg;
+            if (plain != s.bg) {
+                inked++;
+                ok = false;
+                for (int a = 0; a < 256 && !ok; a++) {
+                    if (wui_tk_blend_px_u32(s.fg, s.bg, (uint8_t)a) != plain)
+                        continue;
+                    ok = faint == wui_tk_blend_px_u32(s.fg, s.bg, (uint8_t)((a + 1) / 2));
+                }
+            }
+            TCHECK(ok, "faint A at (%d, %d)", x, y);
         }
     TCHECK(inked, "A has ink");
     free(s.px);
@@ -363,24 +370,18 @@ static void test_cursor(void)
 
 int main(void)
 {
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
     wui_tk_srgb_build_luts();
-    TCHECK(wui_tk_cell_font_init(), "wui_tk_cell_font_init");
-    wui_tk_font_global_set_aa_mode(WUI_TK_FONT_AA_GRAYSCALE);
+    test_fonts_attach();
+    test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     rend = wui_tk_renderer_create(NULL);
     TCHECK(rend, "renderer");
-    const wui_tk_font_instance_desc desc = {
-        .size = { .pt = wui_tk_font_instance_size_pt(wui_tk_font_instance_default()), .scale_120 = 180 },
-    };
-    wui_tk_font_instance *big = wui_tk_font_instance_acquire(&desc);
-    wui_tk_font_instance *fonts[] = { wui_tk_font_instance_default(), big };
+    wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
+    wui_tk_grid_font fonts[] = { (wui_tk_grid_font){0}, big };
     for (int i = 0; i < 2; i++) {
         font = fonts[i];
-        TCHECK(font, "font %d", i);
-        cw = wui_tk_font_instance_metrics(font)->cell_w;
-        ch = wui_tk_font_instance_metrics(font)->cell_h;
+        wui_tk_grid_cell_metrics fm = test_font_metrics(font);
+        cw = fm.cell_w;
+        ch = fm.cell_h;
         test_underline_kinds();
         test_strike_overline_link();
         test_colors();
@@ -389,11 +390,10 @@ int main(void)
         test_cursor();
         printf("decorations: cell %dx%d ok\n", cw, ch);
     }
-    wui_tk_font_instance_unref(big);
     wui_tk_renderer_destroy(rend);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     puts("PASS: decorations and cursor marks");
     return 0;
 }

@@ -191,7 +191,7 @@ static void app_compose_frame(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame,
         app_runtime_note_first_frame(a->runtime);
 }
 
-bool app_thumbnail_capture(void *ud, void **state, wui_tk_font_instance *font,
+bool app_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font,
                            struct wsap_vtcore *term, int width, wui_tk_image_ref *image)
 {
     struct app *a = ud;
@@ -509,13 +509,19 @@ bool app_apply_config(struct app *a, const struct app_config *draft)
     bool new_look = !same_look(&a->config, &next);
     struct app_config previous = a->config;
     wui_tk_font_settings pf = app_config_font_settings(&previous);
+    wui_tk_font_settings nf = app_config_font_settings(&next);
+    if (wui_tk_font_set_settings(&nf) != WUI_TK_OK) {
+        wui_tk_options_destroy(&app_config_spec, &next);
+        return false;
+    }
     a->config = next;
-    wui_tk_font_settings nf = app_config_font_settings(&a->config);
-    wui_tk_font_apply_settings(&pf, &nf);
     if (!new_look) {
         look_changed(a);
     } else if (wui_tk_look_apply_name(&a->look, wui_tk_cstr(a->config.theme)) != WUI_TK_OK) {
-        wui_tk_font_apply_settings(&nf, &pf);
+        /* The settings own copies of the family strings, so the rollback
+         * reads the previous config while it is still alive. */
+        if (wui_tk_font_set_settings(&pf) != WUI_TK_OK)
+            fprintf(stderr, "[%s] the font settings did not roll back\n", app_name());
         a->config = previous;
         wui_tk_options_destroy(&app_config_spec, &next);
         return false;
@@ -590,9 +596,12 @@ static void app_free(struct app *a)
     if (a->render_started) {
         wui_tk_shadow_release_thread_cache();
         wui_tk_grid_thread_scratch_release();
-        wui_tk_cell_font_shutdown();
         a->render_started = false;
     }
+    /* Ends the font session after the renderer is gone. The call is safe
+     * without one, so a startup that fails after an attachment still
+     * releases the fonts. */
+    wui_tk_font_done();
     if (a->look.impl) {
         wui_tk_look_set_listener(&a->look, NULL, NULL);
         wui_tk_look_destroy(&a->look);
@@ -650,12 +659,17 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
     if (gpu_first)
         wui_tk_renderer_start_gpu(a->renderer);
 #ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
+    if (wui_tk_font_attach_dir(WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
+        fprintf(stderr, "[%s] the development fonts did not attach\n", app_name());
 #endif
     wui_tk_font_settings fs = app_config_font_settings(&a->config);
-    wui_tk_font_apply_settings(NULL, &fs);
+    if (wui_tk_font_set_settings(&fs) != WUI_TK_OK) {
+        fprintf(stderr, "wsap_term: cannot apply the font settings\n");
+        *status = 1;
+        app_free(a);
+        return NULL;
+    }
     wui_tk_srgb_build_luts();
-    wui_tk_cell_font_init();
     a->render_started = true;
     a->loop = yasl_loop_create();
     if (!a->loop) {

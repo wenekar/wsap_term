@@ -481,13 +481,12 @@ static void test_dropped_frame_image(void)
 
 int main(void)
 {
-    /* Without the font system a frame has no grid and no UI. */
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
+    /* Without the font session a frame has no grid and no UI. */
     wui_tk_srgb_build_luts();
-    bool fonts = wui_tk_cell_font_init();
-    assert(fonts && wui_tk_font_instance_default());
+    test_fonts_attach();
+    wui_tk_grid_cell_metrics fm = {0};
+    assert(wui_tk_grid_get_cell_metrics((wui_tk_grid_font){0}, &fm) == WUI_TK_OK);
+    assert(fm.cell_w > 0 && fm.cell_h > 0);
     have_display = yasl_init(&(struct yasl_options){ .backend = YASL_BACKEND_AUTO }) >= 0;
     test_lifecycle();
     test_presentation();
@@ -500,7 +499,7 @@ int main(void)
         yasl_shutdown();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    wui_tk_font_done();
     if (!frame_tests_ran) {
         printf("vulkan_render_test: no frame test ran, skipped\n");
         return TEST_SKIP_STATUS;

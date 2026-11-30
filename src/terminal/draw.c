@@ -1,4 +1,5 @@
 #include "terminal/internal.h"
+#include "terminal/render/term_render.h"
 
 wui_tk_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term)
 {
@@ -106,7 +107,7 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
         return false;
     *out = (struct terminal_cursor_overlay){0};
     /* The bell time stays set after the bell ends, so compare it. */
-    if (!t || !t->focused || !source || !source->snapshot || !source->font ||
+    if (!t || !t->focused || !source || !source->snapshot || !source->font.size_pt ||
         t->view.drop_hover || t->view.preedit.text[0] ||
         t->view.visual_bell_until_ms > now_ms || t->view.blink_cells)
         return false;
@@ -115,8 +116,8 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
     if (!v || !v->cursor.visible || !v->cursor.blink)
         return false;
 
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(source->font);
-    int cw = m ? m->cell_w : 0, ch = m ? m->cell_h : 0;
+    const wui_tk_grid_cell_metrics *m = terminal_font_metrics(t);
+    int cw = m->cell_w, ch = m->cell_h;
     if (cw <= 0 || ch <= 0)
         return false;
 
@@ -205,7 +206,7 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
         bool selected = sel.end > sel.begin &&
             span_begin < sel.end && span_begin + span_cols > sel.begin;
         key = mix_hash(0x123456789abcdef0ull,
-                       wui_tk_font_instance_version(source->font));
+                       terminal_font_version(source->font));
         key = mix_hash(key, v->palette_version);
         key = mix_hash(key, color);
         key = mix_hash(key, (uint64_t)rect.width << 32 | (uint32_t)rect.height);
