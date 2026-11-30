@@ -16,6 +16,7 @@
 #include <stdio.h>
 
 #include <wui_tk/damage.h>
+#include <wui_tk/gpu.h>
 #include <wui_tk/host_yasl.h>
 #include <wui_tk/host_yasl_testing.h>
 #include <yasl/yasl.h>
@@ -38,6 +39,8 @@ struct probe {
     /* The frames of this probe present their own drawable. */
     bool own_drawable;
     id<MTLCommandQueue> queue;
+    /* The device as the window host takes it. It must outlive the window. */
+    wui_tk_gpu_native_handles handles;
 };
 
 static void compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
@@ -115,9 +118,13 @@ static void open_window(struct probe *p, bool tearing, void *device)
     wui_tk_yasl_host_init(&p->host, p->loop, &p->config, NULL);
     if (p->own_drawable)
         p->queue = [(id<MTLDevice>)device newCommandQueue];
+    p->handles = (wui_tk_gpu_native_handles){
+        .backend = WUI_TK_GPU_BACKEND_METAL,
+        .metal_device = device,
+    };
     p->w = wui_tk_yasl_window_open(&p->host, &(wui_tk_yasl_open_spec){
         .title = "pacing test",
-        .graphics_device = device,
+        .graphics_device = &p->handles,
         .compose = p->own_drawable ? presenting_compose : compose,
         .compose_ud = p,
         .size = { .x = 360, .y = 220 },
