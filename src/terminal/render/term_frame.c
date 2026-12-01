@@ -3,8 +3,6 @@
 #include <wui_tk/font.h>
 #include <wui_tk/grid.h>
 
-#include <wsap_vtcore/unicode/grapheme.h>
-
 const struct wsap_vtcore_cell *terminal_frame_row(const struct terminal_frame *frame, int row)
 {
     return frame && frame->source ? wsap_vtcore_snapshot_row(frame->source, row) : NULL;
@@ -41,9 +39,9 @@ uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text)
 {
     if (!(text & WSAP_VTCORE_TEXT_CLUSTER))
         return text;
-    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-    int n = wsap_vtcore_snapshot_cluster(frame->source, text, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
-    if (n <= 0)
+    int n = 0;
+    const uint32_t *cps = wsap_vtcore_snapshot_cluster_direct(frame->source, text, &n);
+    if (!cps || n <= 0)
         return ' ';
     if (n == 1)
         return cps[0];
@@ -70,9 +68,14 @@ void terminal_frame_init(struct terminal_frame *frame, const struct wsap_vtcore_
     frame->cursor_x = v->cursor.pos.x;
     frame->cursor_style = v->cursor.style;
     frame->reverse_video = v->reverse_video;
-    for (int y = 0; y < frame->rows && !frame->has_selection; y++) {
-        struct wsap_vtcore_span span = wsap_vtcore_snapshot_row_selection(snap, y);
-        frame->has_selection = span.end > span.begin;
+    const struct wsap_vtcore_span *sel = wsap_vtcore_snapshot_selections(snap);
+    if (sel) {
+        for (int y = 0; y < frame->rows; y++) {
+            if (sel[y].end > sel[y].begin) {
+                frame->has_selection = true;
+                break;
+            }
+        }
     }
     if (cursor_visible && v->cursor.visible)
         frame->cursor_y = v->cursor.pos.y;

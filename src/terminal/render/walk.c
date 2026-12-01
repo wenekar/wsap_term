@@ -1,65 +1,65 @@
 #include "terminal/render/walk.h"
 
-#include <string.h>
-
 #include <wui_tk/grid.h>
 #include <wui_tk/unicode.h>
 #include "terminal/render/term_frame.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#define WALK_NOINLINE __attribute__((noinline))
+#else
+#define WALK_NOINLINE
+#endif
 
 #define ATTR_DECOR_BITS \
     (WSAP_VTCORE_ATTR_UNDERLINE_MASK | WSAP_VTCORE_ATTR_STRIKE | \
      WSAP_VTCORE_ATTR_OVERLINE | WSAP_VTCORE_ATTR_LINK)
 #define ATTR_VARIANT_BITS (WSAP_VTCORE_ATTR_BOLD | WSAP_VTCORE_ATTR_ITALIC)
 
-/* The per-row state of the adapter: the frame, its snapshot views, and the
- * row policy spans. */
-struct row_read {
-    const struct terminal_frame *f;
-    const struct wsap_vtcore_view *view;
-    const struct wsap_vtcore_cell *cells;
-    const wsap_vtcore_color *ul;
-    /* The selection and cursor spans of the row. An empty span means none. */
-    struct wsap_vtcore_span sel, cur;
-    uint32_t sel_fg, sel_bg;
-    uint16_t cur_first, cur_rest;
-    int32_t cols;
-    bool block;
-    bool plain;
-};
+_Static_assert((unsigned)WSAP_VTCORE_ATTR_BOLD == (unsigned)WUI_TK_CELL_STYLE_BOLD,
+               "BOLD attribute bit must match wui_tk style bit");
+_Static_assert((unsigned)WSAP_VTCORE_ATTR_ITALIC == (unsigned)WUI_TK_CELL_STYLE_ITALIC,
+               "ITALIC attribute bit must match wui_tk style bit");
+_Static_assert(((unsigned)WSAP_VTCORE_ATTR_EMOJI << 1) == (unsigned)WUI_TK_CELL_STYLE_EMOJI,
+               "EMOJI attribute bit must shift cleanly into wui_tk style bit");
+_Static_assert(((unsigned)WSAP_VTCORE_ATTR_TEXT << 1) == (unsigned)WUI_TK_CELL_STYLE_TEXT,
+               "TEXT attribute bit must shift cleanly into wui_tk style bit");
+_Static_assert((int)WSAP_VTCORE_UNDERLINE_NONE == (int)WUI_TK_UNDERLINE_NONE &&
+               (int)WSAP_VTCORE_UNDERLINE_SINGLE == (int)WUI_TK_UNDERLINE_SINGLE &&
+               (int)WSAP_VTCORE_UNDERLINE_DOUBLE == (int)WUI_TK_UNDERLINE_DOUBLE &&
+               (int)WSAP_VTCORE_UNDERLINE_CURLY == (int)WUI_TK_UNDERLINE_CURLY &&
+               (int)WSAP_VTCORE_UNDERLINE_DOTTED == (int)WUI_TK_UNDERLINE_DOTTED &&
+               (int)WSAP_VTCORE_UNDERLINE_DASHED == (int)WUI_TK_UNDERLINE_DASHED,
+               "wsap_vtcore underline enum must match wui_tk underline enum");
+_Static_assert(WSAP_VTCORE_COLOR_FG == (WSAP_VTCORE_COLOR_SLOT | WSAP_VTCORE_PALETTE_FG) &&
+               WSAP_VTCORE_COLOR_BG == (WSAP_VTCORE_COLOR_SLOT | WSAP_VTCORE_PALETTE_BG),
+               "default foreground and background color slots must match palette indices");
+
+static const uint32_t zero_palette[WSAP_VTCORE_PALETTE_SIZE];
+
+static inline uint32_t resolve_color(const uint32_t *palette, wsap_vtcore_color c)
+{
+    uint32_t idx = c - WSAP_VTCORE_COLOR_SLOT;
+    if (idx < WSAP_VTCORE_PALETTE_SIZE)
+        return palette[idx];
+    if (!wsap_vtcore_color_is_slot(c))
+        return c;
+    idx = c & WSAP_VTCORE_COLOR_SLOT_INDEX;
+    return idx < WSAP_VTCORE_PALETTE_SIZE ? palette[idx] : 0;
+}
 
 static inline uint16_t cell_style(const struct wsap_vtcore_cell *c)
 {
-    return (uint16_t)((c->attrs & WSAP_VTCORE_ATTR_BOLD ? WUI_TK_CELL_STYLE_BOLD : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_ITALIC ? WUI_TK_CELL_STYLE_ITALIC : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_EMOJI ? WUI_TK_CELL_STYLE_EMOJI : 0) |
-                      (c->attrs & WSAP_VTCORE_ATTR_TEXT ? WUI_TK_CELL_STYLE_TEXT : 0) |
+    uint16_t a = c->attrs;
+    return (uint16_t)((a & ATTR_VARIANT_BITS) |
+                      ((a & (WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) << 1) |
                       (c->width == 2 ? WUI_TK_CELL_STYLE_WIDE : 0));
-}
-
-static inline wui_tk_grid_underline underline_kind(uint16_t attrs)
-{
-    switch (wsap_vtcore_attr_underline(attrs)) {
-    case WSAP_VTCORE_UNDERLINE_SINGLE:
-        return WUI_TK_UNDERLINE_SINGLE;
-    case WSAP_VTCORE_UNDERLINE_DOUBLE:
-        return WUI_TK_UNDERLINE_DOUBLE;
-    case WSAP_VTCORE_UNDERLINE_CURLY:
-        return WUI_TK_UNDERLINE_CURLY;
-    case WSAP_VTCORE_UNDERLINE_DOTTED:
-        return WUI_TK_UNDERLINE_DOTTED;
-    case WSAP_VTCORE_UNDERLINE_DASHED:
-        return WUI_TK_UNDERLINE_DASHED;
-    case WSAP_VTCORE_UNDERLINE_NONE:
-    default:
-        return WUI_TK_UNDERLINE_NONE;
-    }
 }
 
 static inline uint16_t decor_flags(uint16_t attrs)
 {
     if (!(attrs & ATTR_DECOR_BITS))
         return 0;
-    wui_tk_grid_underline ul = underline_kind(attrs);
+    unsigned ul = (unsigned)wsap_vtcore_attr_underline(attrs);
     uint16_t fl = 0;
     if (attrs & WSAP_VTCORE_ATTR_LINK) {
         fl |= WUI_TK_CELL_LINK;
@@ -74,146 +74,152 @@ static inline uint16_t decor_flags(uint16_t attrs)
     return fl;
 }
 
-/* FAINT goes only on a cell that draws a glyph or a decoration. */
+/* Faint applies only when a cell draws a glyph or a decoration. */
 static inline uint16_t faint_flag(uint16_t attrs, uint16_t flags)
 {
     bool marks = !(flags & WUI_TK_CELL_BLANK) || (flags & WUI_TK_CELL_DECOR_MASK);
     return (attrs & WSAP_VTCORE_ATTR_FAINT) && marks ? WUI_TK_CELL_FAINT : 0;
 }
 
-static inline bool hidden_cell(const struct row_read *w, const struct wsap_vtcore_cell *c)
+/* Keep grapheme cluster expansion and interning out of line so LTO does not
+ * pull locking or stack frames into the hot cell loop. */
+static WALK_NOINLINE uint32_t resolve_cluster_glyph(const struct terminal_frame *f, uint32_t text)
 {
-    return (c->attrs & WSAP_VTCORE_ATTR_CONCEAL) ||
-           ((c->attrs & WSAP_VTCORE_ATTR_BLINK) && !w->f->blink_on);
+    return terminal_frame_glyph(f, text);
 }
 
-/* A never-written cell has text 0 and a nonzero width. The core gives it the
- * default colors and no attributes. */
-static inline bool never_written(const struct wsap_vtcore_cell *c)
+/* Resolves only text, style, and flags from a wide head when a sub-row slice
+ * begins on its trailing column, avoiding recursion in the cell loop. */
+static WALK_NOINLINE void translate_wide_head_for_tail(
+    const struct terminal_frame *f, const struct wsap_vtcore_cell *head,
+    uint16_t hidden_mask, wui_tk_grid_cell *out)
 {
-    return c->width != 0 && c->text == 0;
-}
-
-/*
- * A cell that can join a shaping segment: text above ' ', no grapheme
- * handle, and one column. wui_tk splits segments everywhere else: at a
- * variant change, at a cell-aligned symbol, and at any other cell that
- * cannot participate. This test is deliberately wider than wui_tk's, so a
- * color split never misses a segment that wui_tk would shape as one.
- */
-static inline bool shapeable(const wui_tk_grid_cell *c)
-{
-    return c->text > ' ' && c->text < WUI_TK_GRAPHEME_HANDLE_BASE &&
-           !(c->flags & (WUI_TK_CELL_WIDE | WUI_TK_CELL_WIDE_TAIL));
-}
-
-static inline bool in_span(struct wsap_vtcore_span s, int col)
-{
-    return (unsigned)(col - s.begin) < (unsigned)(s.end - s.begin);
-}
-
-/*
- * One translated cell of the row, without the row policy. A hidden cell
- * keeps its underlying code point under WUI_TK_CELL_BLANK, so shaping keeps
- * its context while the glyph paint stays off.
- */
-static void translate_cell(const struct row_read *w, int col, wui_tk_grid_cell *rc)
-{
-    const struct wsap_vtcore_cell *c = w->cells ? &w->cells[col] : NULL;
-    uint16_t width = c && c->width == 2 ? WUI_TK_CELL_WIDE : 0;
-    bool hidden = c && hidden_cell(w, c);
-
-    if (!c || never_written(c)) {
-        *rc = (wui_tk_grid_cell){
-            .fg = w->f->default_fg, .bg = w->f->default_bg,
-            .text = ' ', .flags = (uint16_t)(width | WUI_TK_CELL_BLANK),
-        };
+    if (head->text == 0) {
+        out->text = ' ';
+        out->style = 0;
+        out->flags = WUI_TK_CELL_BLANK | WUI_TK_CELL_WIDE_TAIL;
         return;
     }
-    rc->fg = wsap_vtcore_view_color(w->view, c->fg);
-    rc->bg = wsap_vtcore_view_color(w->view, c->bg);
-    rc->style = cell_style(c);
-    if (c->width == 0) {
-        if (col == 0 || w->cells[col - 1].width != 2) {
-            /* A width-0 cell with no wide head is a blank. */
-            rc->text = ' ';
-            rc->flags = hidden ? WUI_TK_CELL_BLANK
-                               : (uint16_t)(decor_flags(c->attrs) | WUI_TK_CELL_BLANK);
-            if (!hidden)
-                rc->flags |= faint_flag(c->attrs, rc->flags);
-            return;
-        }
-        /* A tail carries the head's text, style, and decoration bits. The
-         * head's underline color stays the head's own. */
-        wui_tk_grid_cell head = {0};
-        translate_cell(w, col - 1, &head);
-        rc->text = head.text;
-        rc->style = head.style;
-        rc->flags = (uint16_t)((head.flags & ~(WUI_TK_CELL_WIDE | WUI_TK_CELL_UL_COLOR)) |
-                               WUI_TK_CELL_WIDE_TAIL);
+    out->style = cell_style(head);
+    uint32_t text = (head->text & WSAP_VTCORE_TEXT_CLUSTER)
+                        ? resolve_cluster_glyph(f, head->text)
+                        : head->text;
+    out->text = text;
+    if (head->attrs & hidden_mask) {
+        out->flags = WUI_TK_CELL_BLANK | WUI_TK_CELL_WIDE_TAIL;
         return;
     }
-    if (c->text & WSAP_VTCORE_TEXT_CLUSTER) {
-        rc->text = terminal_frame_glyph(w->f, c->text);
-    } else {
-        rc->text = c->text;
-    }
-    if (hidden) {
-        rc->flags = (uint16_t)(width | WUI_TK_CELL_BLANK);
-        return;
-    }
-    rc->flags = (uint16_t)(decor_flags(c->attrs) | width);
-    if (rc->text <= ' ')
-        rc->flags |= WUI_TK_CELL_BLANK;
-    rc->flags |= faint_flag(c->attrs, rc->flags);
+    uint16_t flags = (uint16_t)(decor_flags(head->attrs) | WUI_TK_CELL_WIDE);
+    if (text <= ' ')
+        flags |= WUI_TK_CELL_BLANK;
+    flags |= faint_flag(head->attrs, flags);
+    out->flags = (uint16_t)((flags & ~WUI_TK_CELL_WIDE) | WUI_TK_CELL_WIDE_TAIL);
 }
 
-/* The underline color of `col`, when the cell draws a decoration and the
- * snapshot has an SGR 58 color for the column. */
-static void apply_underline_color(const struct row_read *w, int col, wui_tk_grid_cell *rc)
-{
-    if (!(rc->flags & WUI_TK_CELL_UNDERLINE_MASK) || !w->ul)
-        return;
-    wsap_vtcore_color c = w->ul[col];
-    if (c == WSAP_VTCORE_COLOR_NONE)
-        return;
-    rc->ul = wsap_vtcore_view_color(w->view, c);
-    rc->flags |= WUI_TK_CELL_UL_COLOR;
-}
-
-/* Reverse video, the selection, and the cursor, in this order. */
-static void apply_policy(const struct row_read *w, int col, wui_tk_grid_cell *rc)
-{
-    if (w->f->reverse_video) {
-        uint32_t fg = rc->fg;
-        rc->fg = rc->bg;
-        rc->bg = fg;
-    }
-    if (in_span(w->sel, col)) {
-        rc->fg = w->sel_fg;
-        rc->bg = w->sel_bg;
-    }
-    if (in_span(w->cur, col)) {
-        if (w->block) {
-            rc->fg = rc->bg == w->f->cursor_color ? w->f->default_bg : rc->bg;
-            rc->bg = w->f->cursor_color;
-        }
-        rc->flags |= col == w->cur.begin ? w->cur_first : w->cur_rest;
-    }
-}
-
-/* The columns that the cursor covers: the cell at `x`, plus the other half
- * when that cell is half of a two-column glyph. */
-static struct wsap_vtcore_span cursor_span(const struct row_read *w, int x)
+static inline struct wsap_vtcore_span cursor_span(
+    const struct wsap_vtcore_cell *cells, int32_t cols, int x)
 {
     struct wsap_vtcore_span s = { .begin = x, .end = x + 1 };
-    if (!w->cells)
+    if (!cells)
         return s;
-    if (w->cells[x].width == 2 && x + 1 < w->cols && w->cells[x + 1].width == 0)
+    if (cells[x].width == 2 && x + 1 < cols && cells[x + 1].width == 0)
         s.end = x + 2;
-    else if (w->cells[x].width == 0 && x > 0 && w->cells[x - 1].width == 2)
+    else if (cells[x].width == 0 && x > 0 && cells[x - 1].width == 2)
         s.begin = x - 1;
     return s;
+}
+
+/* Applies reverse video, selection, and cursor policy in that order after
+ * cell translation completes so policy state stays off the hot cell loop. */
+static WALK_NOINLINE void apply_policy_row(
+    const struct terminal_frame *f, const struct wsap_vtcore_cell *cells,
+    int32_t cols, int32_t row, int32_t c0, int32_t c1,
+    wui_tk_grid_cell *out_cells)
+{
+    int32_t n = c1 - c0;
+    if (f->reverse_video) {
+        for (int32_t i = 0; i < n; i++) {
+            uint32_t fg = out_cells[i].fg;
+            out_cells[i].fg = out_cells[i].bg;
+            out_cells[i].bg = fg;
+        }
+    }
+    if (f->has_selection) {
+        struct wsap_vtcore_span sel = wsap_vtcore_snapshot_row_selection(f->source, row);
+        if (sel.begin < 0)
+            sel.begin = 0;
+        if (sel.end > cols)
+            sel.end = cols;
+        if (sel.begin < sel.end) {
+            int32_t s0 = sel.begin > c0 ? sel.begin : c0;
+            int32_t s1 = sel.end < c1 ? sel.end : c1;
+            if (s0 < s1) {
+                uint32_t sel_fg = terminal_frame_selection_fg(f);
+                uint32_t sel_bg = terminal_frame_selection_bg(f);
+                for (int32_t col = s0; col < s1; col++) {
+                    out_cells[col - c0].fg = sel_fg;
+                    out_cells[col - c0].bg = sel_bg;
+                }
+            }
+        }
+    }
+    if (f->cursor_y == row && f->cursor_x >= 0 && f->cursor_x < cols) {
+        bool block = false;
+        uint16_t cur_first = 0;
+        uint16_t cur_rest = 0;
+        struct wsap_vtcore_span cur = { 0 };
+        switch (f->cursor_style) {
+        case WSAP_VTCORE_CURSOR_BLOCK:
+            block = true;
+            cur = cursor_span(cells, cols, f->cursor_x);
+            break;
+        case WSAP_VTCORE_CURSOR_BAR:
+            cur_first = WUI_TK_CELL_CURSOR_BAR;
+            cur = cursor_span(cells, cols, f->cursor_x);
+            break;
+        case WSAP_VTCORE_CURSOR_UNDERLINE:
+            cur_first = cur_rest = WUI_TK_CELL_CURSOR_UNDERLINE;
+            cur = cursor_span(cells, cols, f->cursor_x);
+            break;
+        default:
+            return;
+        }
+        int32_t k0 = cur.begin > c0 ? cur.begin : c0;
+        int32_t k1 = cur.end < c1 ? cur.end : c1;
+        if (k0 < k1) {
+            uint32_t cur_color = f->cursor_color;
+            uint32_t default_bg = f->default_bg;
+            for (int32_t col = k0; col < k1; col++) {
+                wui_tk_grid_cell *rc = &out_cells[col - c0];
+                if (block) {
+                    rc->fg = rc->bg == cur_color ? default_bg : rc->bg;
+                    rc->bg = cur_color;
+                }
+                rc->flags |= col == cur.begin ? cur_first : cur_rest;
+            }
+        }
+    }
+}
+
+/* Keep the out-of-range blank fill out of line so auto-vectorizing that loop
+ * does not force 64-byte stack realignment in the hot term_read_row prologue. */
+static WALK_NOINLINE void fill_blank_row(
+    const struct terminal_frame *f, int32_t cols, int32_t row,
+    int32_t c0, int32_t c1, wui_tk_grid_cell *out_cells)
+{
+    uint32_t fg = f->default_fg;
+    uint32_t bg = f->default_bg;
+    int32_t n = c1 - c0;
+    for (int32_t i = 0; i < n; i++) {
+        out_cells[i].fg = fg;
+        out_cells[i].bg = bg;
+        out_cells[i].text = ' ';
+        out_cells[i].ul = 0;
+        out_cells[i].style = 0;
+        out_cells[i].flags = WUI_TK_CELL_BLANK;
+    }
+    if (f->reverse_video || f->has_selection || f->cursor_y == row)
+        apply_policy_row(f, NULL, cols, row, c0, c1, out_cells);
 }
 
 void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
@@ -231,64 +237,198 @@ void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
         c1 = cols;
     if (c0 >= c1)
         return;
-    struct row_read w = {
-        .f = f,
-        .view = wsap_vtcore_snapshot_view(f->source),
-        .cells = terminal_frame_row(f, row),
-        .ul = wsap_vtcore_snapshot_row_underline_colors(f->source, row),
-        .cols = cols,
-    };
-    if (f->has_selection) {
-        w.sel = terminal_frame_row_selection(f, row);
-        w.sel_fg = terminal_frame_selection_fg(f);
-        w.sel_bg = terminal_frame_selection_bg(f);
+
+    const struct wsap_vtcore_cell *cells = terminal_frame_row(f, row);
+    if (!cells) {
+        fill_blank_row(f, cols, row, c0, c1, out_cells);
+        return;
     }
-    if (f->cursor_y == row && f->cursor_x >= 0 && f->cursor_x < cols) {
-        switch (f->cursor_style) {
-        case WSAP_VTCORE_CURSOR_BLOCK:
-            w.block = true;
-            w.cur = cursor_span(&w, f->cursor_x);
-            break;
-        case WSAP_VTCORE_CURSOR_BAR:
-            w.cur_first = WUI_TK_CELL_CURSOR_BAR;
-            w.cur = cursor_span(&w, f->cursor_x);
-            break;
-        case WSAP_VTCORE_CURSOR_UNDERLINE:
-            w.cur_first = w.cur_rest = WUI_TK_CELL_CURSOR_UNDERLINE;
-            w.cur = cursor_span(&w, f->cursor_x);
-            break;
-        default:
-            break;
+
+    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(f->source);
+    const uint32_t *palette = (view && view->palette) ? view->palette : zero_palette;
+    const wsap_vtcore_color *ul = wsap_vtcore_snapshot_row_underline_colors(f->source, row);
+    const uint32_t default_fg = f->default_fg;
+    const uint32_t default_bg = f->default_bg;
+    const uint16_t hidden_mask = (uint16_t)(WSAP_VTCORE_ATTR_CONCEAL |
+                                            (f->blink_on ? 0u : WSAP_VTCORE_ATTR_BLINK));
+    const uint16_t special_mask = (uint16_t)(ATTR_DECOR_BITS | WSAP_VTCORE_ATTR_FAINT |
+                                             WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT |
+                                             hidden_mask);
+
+    /* Maintain two loop invariants: (last_fg, last_bg) always equals the
+     * resolved colors of (last_raw_fg, last_raw_bg), and whenever
+     * prev_shapeable is true those raw colors equal the raw colors in
+     * cells[col - 1] so color changes detect shape breaks without re-reading
+     * the previous cell. */
+    wsap_vtcore_color last_raw_fg = WSAP_VTCORE_COLOR_FG;
+    wsap_vtcore_color last_raw_bg = WSAP_VTCORE_COLOR_BG;
+    uint32_t last_fg = palette[WSAP_VTCORE_PALETTE_FG];
+    uint32_t last_bg = palette[WSAP_VTCORE_PALETTE_BG];
+    bool prev_shapeable = false;
+    if (c0 > 0) {
+        const struct wsap_vtcore_cell *p = &cells[c0 - 1];
+        if (p->width != 0 && p->width != 2 && p->text != 0) {
+            uint32_t pt = (p->text & WSAP_VTCORE_TEXT_CLUSTER)
+                              ? resolve_cluster_glyph(f, p->text)
+                              : p->text;
+            prev_shapeable = pt > ' ' && pt < WUI_TK_GRAPHEME_HANDLE_BASE;
+        }
+        if (prev_shapeable) {
+            last_raw_fg = p->fg;
+            last_raw_bg = p->bg;
+            last_fg = resolve_color(palette, last_raw_fg);
+            last_bg = resolve_color(palette, last_raw_bg);
         }
     }
-    w.plain = !f->reverse_video && w.sel.end <= w.sel.begin && w.cur.end <= w.cur.begin;
 
-    /*
-     * The shaping segments split where the source colors change between two
-     * cells that can join a segment. wui_tk splits them everywhere else: at
-     * a variant change, at a blank, at a wide cell, and at a grapheme
-     * handle. The flag goes on before the policy colors. The previous cell
-     * of the range is translated once so the split does not depend on where
-     * the range starts.
-     */
-    wui_tk_grid_cell prev = {0};
-    bool have_prev = false;
-    if (c0 > 0 && w.cells) {
-        translate_cell(&w, c0 - 1, &prev);
-        have_prev = true;
+    wui_tk_grid_cell *out = out_cells;
+    int32_t col = c0;
+    while (col < c1) {
+        const struct wsap_vtcore_cell *c = &cells[col];
+
+        if (c->width == 1 && !(c->attrs & special_mask) &&
+            c->fg == last_raw_fg && c->bg == last_raw_bg &&
+            (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u) {
+            uint32_t last_text;
+            do {
+                uint32_t text = c->text;
+                last_text = text;
+                out->fg = last_fg;
+                out->bg = last_bg;
+                out->text = text;
+                out->ul = 0;
+                out->style = (uint16_t)(c->attrs & ATTR_VARIANT_BITS);
+                out->flags = text <= ' ' ? WUI_TK_CELL_BLANK : 0;
+                out++;
+                col++;
+                if (col >= c1)
+                    goto done_cells;
+                c = &cells[col];
+            } while (c->width == 1 && !(c->attrs & special_mask) &&
+                     c->fg == last_raw_fg && c->bg == last_raw_bg &&
+                     (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u);
+            prev_shapeable = last_text > ' ';
+        }
+
+        if (c->width != 0 && c->text == 0) {
+            out->fg = default_fg;
+            out->bg = default_bg;
+            out->text = ' ';
+            out->ul = 0;
+            out->style = 0;
+            out->flags = (uint16_t)((c->width == 2 ? WUI_TK_CELL_WIDE : 0) |
+                                    WUI_TK_CELL_BLANK);
+            prev_shapeable = false;
+            out++;
+            col++;
+            continue;
+        }
+
+        bool color_changed = false;
+        if (c->fg != last_raw_fg) {
+            last_raw_fg = c->fg;
+            last_fg = resolve_color(palette, c->fg);
+            color_changed = true;
+        }
+        if (c->bg != last_raw_bg) {
+            last_raw_bg = c->bg;
+            last_bg = resolve_color(palette, c->bg);
+            color_changed = true;
+        }
+
+        if (c->width == 1 && !(c->attrs & special_mask) &&
+            (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u) {
+            uint32_t text = c->text;
+            bool is_shape = text > ' ';
+            out->fg = last_fg;
+            out->bg = last_bg;
+            out->text = text;
+            out->ul = 0;
+            out->style = (uint16_t)(c->attrs & ATTR_VARIANT_BITS);
+            out->flags = !is_shape
+                             ? WUI_TK_CELL_BLANK
+                             : (prev_shapeable ? WUI_TK_CELL_SHAPE_BREAK : 0);
+            prev_shapeable = is_shape;
+            out++;
+            col++;
+            continue;
+        }
+
+        if (c->width == 0) {
+            uint16_t flags;
+            if (col == 0 || cells[col - 1].width != 2) {
+                out->text = ' ';
+                out->style = cell_style(c);
+                if (c->attrs & hidden_mask) {
+                    flags = WUI_TK_CELL_BLANK;
+                } else {
+                    flags = (uint16_t)(decor_flags(c->attrs) | WUI_TK_CELL_BLANK);
+                    flags |= faint_flag(c->attrs, flags);
+                }
+            } else if (col > c0) {
+                out->text = out[-1].text;
+                out->style = out[-1].style;
+                flags = (uint16_t)((out[-1].flags & ~(WUI_TK_CELL_WIDE | WUI_TK_CELL_UL_COLOR)) |
+                                   WUI_TK_CELL_WIDE_TAIL);
+            } else {
+                translate_wide_head_for_tail(f, &cells[col - 1], hidden_mask, out);
+                flags = out->flags;
+            }
+            uint32_t ul_color = 0;
+            if ((flags & WUI_TK_CELL_UNDERLINE_MASK) && ul) {
+                wsap_vtcore_color uc = ul[col];
+                if (uc != WSAP_VTCORE_COLOR_NONE) {
+                    ul_color = resolve_color(palette, uc);
+                    flags |= WUI_TK_CELL_UL_COLOR;
+                }
+            }
+            out->fg = last_fg;
+            out->bg = last_bg;
+            out->ul = ul_color;
+            out->flags = flags;
+            prev_shapeable = false;
+            out++;
+            col++;
+            continue;
+        }
+
+        uint16_t width_flag = c->width == 2 ? WUI_TK_CELL_WIDE : 0;
+        uint32_t text = (c->text & WSAP_VTCORE_TEXT_CLUSTER)
+                            ? resolve_cluster_glyph(f, c->text)
+                            : c->text;
+        uint16_t style = cell_style(c);
+        uint16_t flags;
+        if (c->attrs & hidden_mask) {
+            flags = (uint16_t)(width_flag | WUI_TK_CELL_BLANK);
+        } else {
+            flags = (uint16_t)(decor_flags(c->attrs) | width_flag);
+            if (text <= ' ')
+                flags |= WUI_TK_CELL_BLANK;
+            flags |= faint_flag(c->attrs, flags);
+        }
+        bool is_shape = text > ' ' && text < WUI_TK_GRAPHEME_HANDLE_BASE && !width_flag;
+        if (is_shape && prev_shapeable && color_changed)
+            flags |= WUI_TK_CELL_SHAPE_BREAK;
+        uint32_t ul_color = 0;
+        if ((flags & WUI_TK_CELL_UNDERLINE_MASK) && ul) {
+            wsap_vtcore_color uc = ul[col];
+            if (uc != WSAP_VTCORE_COLOR_NONE) {
+                ul_color = resolve_color(palette, uc);
+                flags |= WUI_TK_CELL_UL_COLOR;
+            }
+        }
+        out->fg = last_fg;
+        out->bg = last_bg;
+        out->text = text;
+        out->ul = ul_color;
+        out->style = style;
+        out->flags = flags;
+        prev_shapeable = is_shape;
+        out++;
+        col++;
     }
-    for (int32_t col = c0; col < c1; col++) {
-        wui_tk_grid_cell rc = {0};
-        translate_cell(&w, col, &rc);
-        if (have_prev && shapeable(&rc) && shapeable(&prev) &&
-            (w.cells[col].fg != w.cells[col - 1].fg ||
-             w.cells[col].bg != w.cells[col - 1].bg))
-            rc.flags |= WUI_TK_CELL_SHAPE_BREAK;
-        apply_underline_color(&w, col, &rc);
-        if (!w.plain)
-            apply_policy(&w, col, &rc);
-        out_cells[col - c0] = rc;
-        prev = rc;
-        have_prev = w.cells != NULL;
-    }
+
+done_cells:
+    if (f->reverse_video || f->has_selection || f->cursor_y == row)
+        apply_policy_row(f, cells, cols, row, c0, c1, out_cells);
 }
