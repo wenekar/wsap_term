@@ -34,11 +34,11 @@ It provides the theme-picker host interface for the terminal menu.
 The core interface provides these operations:
 
 ```c
-struct terminal *terminal_create(struct window *window,
+struct terminal *terminal_create(wui_tk_yasl_window *window,
                                  const struct terminal_spec *spec);
 void terminal_destroy(struct terminal *terminal);
-struct ui_widget *terminal_widget(struct terminal *terminal);
-void terminal_set_window(struct terminal *terminal, struct window *window);
+struct wui_tk_widget *terminal_widget(struct terminal *terminal);
+void terminal_set_window(struct terminal *terminal, wui_tk_yasl_window *window);
 struct session *terminal_session(struct terminal *terminal);
 const char *terminal_title(const struct terminal *terminal);
 void terminal_commit_geometry(struct terminal *terminal);
@@ -184,7 +184,7 @@ The view updates labels immediately when widgets are removed.
 
 The laid-out content widget is the only source of terminal geometry.
 The application derives the content rectangle from native window bounds, CSS, and tab presentation.
-Interfaces pass whole `rect2i` and `vector2i` values.
+Interfaces pass whole `wui_tk_rect2i` and `wui_tk_vec2i` values.
 
 The view reserves the full CSS tab-bar height while two or more tab entries exist.
 A closing display entry keeps this reservation until its presentation ends.
@@ -198,7 +198,7 @@ The content then expands once at its final origin.
 A drag preview can display as an overlay.
 Animation progress can change the content origin.
 Animation progress does not change content size or the cell grid.
-The function `ui_tabbar_steady_height` provides the full CSS height.
+The function `wui_tk_tabbar_steady_height` provides the full CSS height.
 This height does not depend on animation progress or widget tab count.
 
 A tab mutation, configure event, restyle, scale change, or zoom invalidates layout.

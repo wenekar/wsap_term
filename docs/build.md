@@ -19,7 +19,7 @@ The build requires these tools and libraries:
 
 Linux builds require these additional packages:
 
-- Wayland development files (`libwayland-dev`, `wayland-protocols`)
+- Wayland client development files and `wayland-scanner` (`libwayland-dev`, `libwayland-bin`)
 - FreeType and Fontconfig
 - libpng and zlib development files (`libpng-dev`, `zlib1g-dev`)
 - xkbcommon development files (`libxkbcommon-dev`)
@@ -90,7 +90,7 @@ Use `meson configure BUILD_DIR` to change an existing build directory.
 `make install` sets the prefix of the build to `PREFIX` before it builds.
 It builds and installs only the application.
 It does not build the tests.
-It does not install the yasl or wsap_vtcore libraries or headers.
+It does not install the `wui_tk`, `yasl`, or `wsap_vtcore` libraries or headers.
 A `--prefix` in `MESON_SETUP_FLAGS` does not change where `make install` installs files.
 
 | Meson option | Effect |

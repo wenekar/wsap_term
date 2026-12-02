@@ -4,7 +4,7 @@ This document defines the writing, source layout, testing, and performance rules
 
 ## Writing
 
-Read [WRITING_RULES.md](WRITING_RULES.md) before writing or reviewing documentation, code comments, or work summaries.
+Read `WRITING_RULES.md` at the `guistuff` workspace root before writing or reviewing documentation, code comments, or work summaries.
 
 ## Source and build layout
 
@@ -69,7 +69,7 @@ The terminal core builds, tests, and benchmarks independently. It does not inclu
 Yasl provides the platform layer. The `wui_tk` yasl host keeps pacing, presentation, input, clipboard, drag, and input method handling together with the window host, popup menus, accessibility, and inspector server.
 
 - Keep window content in its own subsystem directory, such as `src/terminal/`. The content supplies its root widget and frame data to the app. Open app windows from `src/app/` and mount their root widgets with `wui_tk_yasl_ui_mount()`.
-- The app owns one renderer. The window tracks framebuffer history for each native surface and presents the frame with its damage region. The terminal app calls its `render_draw()` adapter for window frames and thumbnails, and calls `wui_tk_renderer_draw()` directly for scene captures.
+- The app owns one renderer. The window tracks framebuffer history for each native surface and presents the frame with its damage region. The terminal app calls its `render_draw()` adapter for window frames and thumbnails, and calls `wui_tk_renderer_draw_grid()` directly for scene captures.
 - The window host chooses GPU or CPU presentation for each window. It opens a CPU surface when the app supplies no GPU device or when the display cannot present Vulkan images, such as a Wayland compositor without `zwp_linux_dmabuf_v1`. Tests that need GPU presentation must check `yasl_has_feature(YASL_FEATURE_VULKAN)` and skip when it returns false.
 
 | Interface or resource | Location or owner |

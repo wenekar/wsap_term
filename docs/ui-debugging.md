@@ -26,11 +26,7 @@ The code has two layers:
 The build always includes the inspector.
 The inspector stays idle until you start the socket or activate the overlay.
 
-When the app loads a CSS file, it reports an unknown property, invalid value,
-invalid syntax, or unsupported pseudo-class with the file path and location.
-The parser keeps the other valid declarations.
-Use `css_parse_with_diagnostics()` to collect these messages in a UI client.
-The callback receives borrowed strings during the call.
+When the app loads a CSS file, it reports an unknown property, invalid value, invalid syntax, or unsupported pseudo-class with the file path and location. The parser preserves the remaining valid declarations. Use `wui_tk_css_parse_with_diagnostics()` to collect these messages in a UI client; the callback receives borrowed strings during the call.
 
 ## Quick start
 
@@ -118,11 +114,7 @@ Commands that take a widget accept these selectors:
 | `@key` | The first widget with this inspector key. View nodes use their descriptor key. |
 | `0x55d0…` | A widget address. The inspector accepts it only when the widget is in the tree. |
 
-Type names come from `ui_widget_ops.name`.
-Paths follow paint order.
-For sibling widgets, the last child paints on top.
-An overlay widget is not a child of the root, so its path starts with `~<index>`.
-Overlay 0 is the bottom one.
+Type names come from `wui_tk_widget_ops.name`. Paths follow paint order, and among sibling widgets the last child paints on top. An overlay widget is not a child of the root, so its path starts with `~<index>`, with overlay 0 at the bottom.
 
 ### The window tree
 
@@ -164,53 +156,23 @@ A window with a UI mount places the mounted root (`wui_tk_yasl_ui_spec.root`) at
 A native popup places `menu-popup-root` at `/`.
 The menu-level widget of the popup is `/0`.
 
-The UI surface sends key events and committed text to the focused widget.
-Committed text uses `UI_EVENT_TEXT`.
-Paste uses `UI_EVENT_PASTE`.
-An unhandled Tab key moves focus forward.
-Shift+Tab moves focus backward.
-Pointer input targets the topmost visible widget.
-Unhandled pointer events bubble to widget ancestors.
-Actions also bubble to widget ancestors.
+The UI surface sends key events and committed text to the focused widget. Committed text uses `WUI_TK_EVENT_TEXT`, and paste uses `WUI_TK_EVENT_PASTE`. An unhandled Tab key moves focus forward, and Shift+Tab moves focus backward. Pointer input targets the topmost visible widget, and unhandled pointer events and actions bubble to widget ancestors.
 
 ### Parts
 
-Some widgets lay out sub-rectangles without child widgets.
-Examples include tabs, close buttons, menu items, list rows, and the scroll bar.
-These widgets report sub-rectangles through `ui_widget_ops.debug_parts`.
-They report them in the frame used for hit testing.
-A part with a name other than `content` is a hit region.
-A widget with hit regions occupies only those regions for `hit` and for the overlay.
-This rule is necessary.
-The tab bar paints into a canvas of window size.
+Some widgets lay out sub-rectangles without child widgets, such as tabs, close buttons, menu items, list rows, and the scroll bar. These widgets report sub-rectangles through `wui_tk_widget_ops.debug_parts` in the coordinate space used for hit testing. A part with a name other than `content` is a hit region, and a widget with hit regions occupies only those regions for `hit` and for the overlay because the tab bar paints into a canvas of window size.
 
-`content` is the box-model content rectangle.
-`ui_box` reports this rectangle.
+`content` is the box-model content rectangle, which `wui_tk_box` reports.
 
 ### Scene scopes
 
-Every scene records which widget emitted each operation.
-Each widget paints inside a scope.
-A widget can split operations into parts, such as one tab or one row.
-`wui_tk` gives each child widget its own scope.
-Widget paint callbacks draw only their own content.
-The inspector does not dereference a scope owner removed from the tree.
+Every scene records which widget emitted each operation. Each widget paints inside a scope and can split operations into parts, such as a single tab or a single row. `wui_tk` assigns each child widget its own scope, widget paint callbacks draw only their own content, and the inspector does not dereference a scope owner removed from the tree.
 
-Scopes also control redraw damage.
-A scope hashes its own operations.
-It records the pixels that those operations touch.
-`ui_damage_track()` compares scopes between two frames.
-It marks the old and new pixels of each changed scope as damaged.
+Scopes also control redraw damage. Each scope hashes its own operations and records the pixels that those operations touch. `wui_tk_damage_track()` compares scopes between two frames and marks the old and new pixels of each changed scope as damaged.
 
 ### Coordinates
 
-Widget bounds and event positions use surface space.
-A widget paints in its local frame.
-The local origin sits at the top left of the widget bounds.
-Widget APIs use this local frame.
-Use `ui_widget_to_local()` to convert a position to the local frame.
-Use `ui_widget_rect_to_surface()` to convert a rectangle to surface space.
-Do not add `bounds.pos` manually.
+Widget bounds and event positions use surface space, while a widget paints in its local frame with the local origin at the top left of the widget bounds. Widget APIs use this local frame. Use `wui_tk_widget_to_local()` to convert a position to the local frame and `wui_tk_widget_rect_to_surface()` to convert a rectangle to surface space; do not add `bounds.pos` manually.
 
 ### Damage
 
@@ -268,13 +230,7 @@ A `frame` or `screenshot` command waits for the next frame.
 Subsequent lines wait for that frame as well.
 A wait times out after three seconds.
 
-Injected input passes through `window_drain_input()`.
-This is the same path used by native input.
-Key chords use the active keymap.
-A bound chord executes its configured shortcut.
-The injection queue expands as needed.
-A long `type` command loses no input characters.
-Run `frame` after input before you inspect the result.
+Injected input passes through `wui_tk_yasl_window_drain_input()`, which is the same path used by native input. Key chords use the active keymap, so a bound chord executes its configured shortcut. The injection queue expands as needed so a long `type` command loses no input characters. Run `frame` after input before inspecting the result.
 
 ## The overlay
 
@@ -337,18 +293,9 @@ gdb -ex "source scripts/gdb_ui_inspector.py" build-debug/bin/wsap_term
 (gdb) ui-widget &((struct app_tabs *)w->ui.spec.content)->tabbar.widget
 ```
 
-A window embeds its UI state in `w->ui` as a `struct window_ui`.
-The field `spec.content` holds the pointer returned by `window_ui_content()`.
+A window embeds its UI state in `w->ui` as a `struct wui_tk_yasl_ui`. The field `spec.content` contains the pointer returned by `wui_tk_yasl_ui_content()`.
 
-`ui-cmd` calls `window_debug_eval()` inside the stopped process.
-The socket server does not need to run.
-A stopped process does not render frames.
-The server therefore rejects input injection, `frame`, and `screenshot`.
-`ui-tree` and `ui-widget` only read memory.
-They also work on core dump files.
-They start from the first host in `window_host_registry`.
-They walk `first_child` only, so they do not show the surface overlays.
-Use `ui-cmd tree` or `scripts/wsap-debug tree` for the overlay list.
+`ui-cmd` invokes `wui_tk_yasl_debug_eval()` inside the stopped process without requiring the socket server to run. Because a stopped process does not render frames, the server rejects input injection, `frame`, and `screenshot`. `ui-tree` and `ui-widget` read memory only and also work on core dump files, starting from the first host in `wui_tk_yasl_host_registry` and walking `first_child` only, so they omit surface overlays. Use `ui-cmd tree` or `scripts/wsap-debug tree` to inspect the overlay list.
 
 A release build lacks debug information.
 Configure a separate build directory with `--buildtype=debug` or `debugoptimized` for GDB.
