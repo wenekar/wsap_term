@@ -60,10 +60,6 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
-      - name: Build the LTO release
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "14.0"
-        run: make release
       - name: Build and test
         run: bash tools/ci/build.sh
       - name: Upload build and test logs

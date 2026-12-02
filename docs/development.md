@@ -102,16 +102,15 @@ Add tests with arguments or symbol overrides to `standalone_tests` in
 `tests/meson.build`.
 
 | Command | Scope |
-| --- | --- |
-| `make test` | Regular host tests in `$(BUILD_DIR)-test`. |
-| `make test-asan` | Address, leak, and undefined behavior checks. |
-| `make test-tsan` | Thread checks. |
-| `make test-msan` | Memory checks without the `extlib` suite. On Linux it builds with clang. |
-| `make test-sanitizers` | All sanitizer targets. |
-| `make test-fuzz` | 50,000 parser fuzz seeds. |
-| `meson test -C build --suite isa --print-errorlogs` | ISA tests. |
+|---|---|
+| `meson test -C build --print-errorlogs` | Regular host tests (Make compatibility: `make test`) |
+| `meson setup build-asan -Db_sanitize=address,undefined && meson test -C build-asan --setup=asan --print-errorlogs` | Address, leak, and undefined behavior checks (`make test-asan`) |
+| `meson setup build-tsan -Db_sanitize=thread && meson test -C build-tsan --setup=tsan --print-errorlogs` | Thread checks (`make test-tsan`) |
+| `CC=clang meson setup build-msan -Db_sanitize=memory -Db_lundef=false && meson test -C build-msan --setup=msan --print-errorlogs` | Memory checks without the `extlib` suite (`make test-msan`) |
+| `meson setup build-fuzz -Dwrite_fuzz_seeds=50000 && meson test -C build-fuzz write-fuzz-test --timeout-multiplier=0 --print-errorlogs` | 50,000 parser fuzz seeds (`make test-fuzz`) |
+| `meson test -C build --suite isa --print-errorlogs` | ISA tests |
 
-Linux Wayland tests require Wayland client development files (`wayland-client`), `xkbcommon`, and `wayland-scanner`; protocol XML files for test helpers are vendored under `tests/helpers/`. `make test` also enables Sway integration tests and Kitty parser tests on Linux. The Sway integration tests require `sway`, `swaymsg`, and `grim`. Font and render tests require JetBrains Mono, CJK, color emoji, and musical symbol fonts; JetBrains Mono is the reference family, and without it some font checks fail or skip. The render and font tests set grayscale antialiasing explicitly and also check raster invariants with RGB subpixel antialiasing, so host Fontconfig settings do not change the results.
+Linux Wayland tests require Wayland client development files (`wayland-client`), `xkbcommon`, and `wayland-scanner`; protocol XML files for test helpers are vendored under `tests/helpers/`. Configuring with `-Dsway_tests=enabled -Dkitty_tests=enabled` (also enabled by `make test`) adds the Sway integration tests and Kitty parser tests on Linux. The Sway integration tests require `sway`, `swaymsg`, and `grim`. Font and render tests require JetBrains Mono, CJK, color emoji, and musical symbol fonts; JetBrains Mono is the reference family, and without it some font checks fail or skip. The render and font tests set grayscale antialiasing explicitly and also check raster invariants with RGB subpixel antialiasing, so host Fontconfig settings do not change the results.
 
 `python3 tools/test-matrix.py` runs sanitizer checks across CPU targets.
 On x86-64, the default targets are native, x86-64-v2, x86-64-v3, and znver5.
@@ -185,5 +184,4 @@ The `msan` test setup excludes the `extlib` suite. Tests that call uninstrumente
 Keep suppressions limited to system code.
 
 The regular suite runs `write-fuzz-test` with 1,000 seeds.
-Set `-Dwrite_fuzz_seeds=50000` for the full workload.
-`make test-fuzz` runs 50,000 seeds without a timeout.
+Set `-Dwrite_fuzz_seeds=50000` and `--timeout-multiplier=0` for the full workload (also wrapped by `make test-fuzz`).

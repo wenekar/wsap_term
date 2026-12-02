@@ -1,0 +1,27 @@
+--- a/meson.build
++++ b/meson.build
+@@ -45,8 +45,10 @@ appkit_dep = dependency('appleframeworks', modules: 'AppKit',
+                         required: host_system == 'darwin')
+ uikit_dep = dependency('appleframeworks', modules: 'UIKit',
+                        required: host_system in non_macos_apple_systems)
+-objc_dep = cc.find_library('objc', required: host_system in apple_systems)
+-cxx_dep = cc.find_library('c++', required: host_system in apple_systems)
++if host_system in apple_systems
++  objc_dep = cc.find_library('objc', required: true)
++  cxx_dep = cc.find_library('c++', required: true)
++endif
+ m_dep = cc.find_library('m', required: false)
+ uiautomationcore_dep = cc.find_library('uiautomationcore',
+                                        required: host_system == 'windows')
+@@ -203,7 +205,10 @@ if host_system == 'windows'
+   endforeach
+ endif
+ 
+-private_dependencies += [m_dep, appkit_dep, uikit_dep, objc_dep, cxx_dep, uiautomationcore_dep, runtimeobject_dep, propsys_dep]
++private_dependencies += [m_dep, appkit_dep, uikit_dep, uiautomationcore_dep, runtimeobject_dep, propsys_dep]
++if host_system in apple_systems
++  private_dependencies += [objc_dep, cxx_dep]
++endif
+ library_dependencies += other_library_dependencies
+ library_dependencies += private_dependencies
+ 

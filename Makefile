@@ -1,3 +1,4 @@
+# Compatibility targets for the Meson build, test, install, and release commands.
 ifeq ($(shell uname -s),Darwin)
 # Meson picks `cc` and `c++` for C and C++, but `clang` for Objective-C. With
 # Homebrew LLVM in PATH, that mixes Apple clang and Homebrew clang, and LTO

@@ -231,6 +231,7 @@ wui_tk_options = [
     'vulkan_render=' + get_option('vulkan_render'),
     'json=enabled',
     'accessibility=enabled',
+    'accesskit-c:default_library=static',
     'cell_grid=enabled',
     'cpu_render=enabled',
     'yasl:default_library=static',

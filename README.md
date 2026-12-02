@@ -9,14 +9,15 @@ wsap_term is a terminal emulator for Linux and macOS. It supports tabs and lets 
 
 ## Build and run
 
-Install the prerequisites for your platform from the [build guide](docs/build.md), then run `make` from the repository root.
+Install the prerequisites for your platform from the [build guide](docs/build.md), then configure and build with Meson from the repository root:
 
-| Platform | Launch command |
-|---|---|
-| Linux | `./build/bin/wsap_term` |
-| macOS | `./build-homebrew/bin/wsap_term` |
+```sh
+meson setup build --prefix="$HOME/.local" --buildtype=release -Doptimization=3 -Db_lto=true -Disa=native
+meson compile -C build
+./build/bin/wsap_term
+```
 
-**Local installation:** `make install` installs under `~/.local` by default. The [installation guide](docs/build.md#installation) explains where to launch the installed app.
+**Local installation.** Set the Meson prefix to `~/.local` for a per-user installation. Follow the [build and installation guide](docs/build.md).
 
 ## Using the terminal
 
@@ -30,7 +31,7 @@ Install the prerequisites for your platform from the [build guide](docs/build.md
 
 ## Development
 
-**Test suite:** `make test`
+**Test suite.** Run `meson test -C build --print-errorlogs`.
 
 Start with the [development guide](docs/development.md) for the source layout and test workflow. The [documentation index](docs/README.md) links to the architecture notes, debugging tools, and CI setup.
 

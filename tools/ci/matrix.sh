@@ -15,7 +15,7 @@ meson setup --wipe build/ci-x11 \
     -Dvulkan_render=disabled \
     -Dtests=false \
     -Dbenchmarks=false
-ninja -C build/ci-x11
+meson compile -C build/ci-x11
 
 meson setup --wipe build/ci-cpu \
     --buildtype=release \
@@ -24,7 +24,7 @@ meson setup --wipe build/ci-cpu \
     -Dvulkan_render=disabled \
     -Dtests=false \
     -Dbenchmarks=false
-ninja -C build/ci-cpu
+meson compile -C build/ci-cpu
 
 meson setup --wipe build/ci-bench \
     --buildtype=release \
@@ -32,4 +32,4 @@ meson setup --wipe build/ci-bench \
     -Db_lto=false \
     -Dtests=false \
     -Dbenchmarks=true
-ninja -C build/ci-bench
+meson compile -C build/ci-bench

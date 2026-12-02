@@ -9,6 +9,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
     export CC="$llvm_bin/clang"
     export CXX="$llvm_bin/clang++"
     export OBJC="$llvm_bin/clang"
+    export OBJCXX="$llvm_bin/clang++"
     export AR="$llvm_bin/llvm-ar"
     export NM="$llvm_bin/llvm-nm"
     export MACOSX_DEPLOYMENT_TARGET=14.0
@@ -24,6 +25,11 @@ fi
 
 unset LD_PRELOAD DYLD_INSERT_LIBRARIES
 export WSAP_NO_PRELOAD=1
+
+if [[ "$(uname -s)" == Darwin ]]; then
+    meson setup --wipe build-homebrew --buildtype=release -Doptimization=3 -Db_lto=true -Disa=native
+    meson compile -C build-homebrew install-targets
+fi
 
 # With LTO, each test binary gets a whole-program link. Test without LTO.
 meson setup --wipe build/ci \

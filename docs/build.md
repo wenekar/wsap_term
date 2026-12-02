@@ -51,59 +51,70 @@ The first build downloads the Rust dependencies.
 Later builds use the Cargo cache.
 Set `PKG_CONFIG_PATH` if the system package uses a custom prefix.
 Use `--wrap-mode=nofallback` to require the system package.
-`make install` skips subprojects and installs only the application files.
+`meson install --skip-subprojects` installs the application files.
 
 ## Build targets
 
-| Command | Result |
-| --- | --- |
-| `make` | Build the application, tests, and benchmarks. |
-| `make release` | Build the application and other install targets without installing them |
-| `make test` | Build and run tests in a separate build directory |
-| `make install` | Build and install programs after confirmation. |
-| `make PREFIX=/usr/local install` | Install under a different prefix. |
-| `make dist` | Build and test a source archive from a clean Git tree. |
-| `make dist-local` | Build a source archive without archive tests. |
+Configure and build with Meson from the repository root.
 
-`make dist` packages the checked-out commit. `make dist-local` allows a dirty working tree, but the archive still excludes uncommitted changes.
+```sh
+meson setup build --prefix="$HOME/.local" --buildtype=release -Doptimization=3 -Db_lto=true -Disa=native
+meson compile -C build
+meson test -C build --print-errorlogs
+```
 
-## Configuration
+For a macOS LTO build, set the compiler and archive tools from the same Homebrew LLVM installation before running `meson setup`.
 
-| Variable | Default |
-| --- | --- |
-| `BUILD_DIR` | `build` on Linux; `build-homebrew` on macOS. |
-| `PREFIX` | `~/.local`. |
-| `LLVM_BIN` | Homebrew LLVM `bin` directory on macOS. |
-| `TEST_BUILD_DIR` | `$(BUILD_DIR)-test`. |
-| `DIST_BUILD_DIR` | `$(BUILD_DIR)-dist`. |
-| `DIST_ISA` | `x86-64-v2` on x86-64; compiler default elsewhere. |
+```sh
+llvm_bin="$(brew --prefix llvm)/bin"
+export CC="$llvm_bin/clang" CXX="$llvm_bin/clang++" OBJC="$llvm_bin/clang"
+export AR="$llvm_bin/llvm-ar" NM="$llvm_bin/llvm-nm"
+export MACOSX_DEPLOYMENT_TARGET=14.0
+```
 
-The default build uses `-O3`, native CPU instructions, and LTO.
-`MESON_SETUP_FLAGS` replaces all default setup flags:
+| Task | Command |
+|---|---|
+| Build the install targets | `meson compile -C build install-targets` |
+| Install the built application | `meson install -C build --no-rebuild --skip-subprojects` |
+| Run the test suite | `meson test -C build --print-errorlogs` |
+| Verify and package a source release | `meson dist -C build-dist` |
+
+Use a separate `build-dist` directory and configure a portable CPU target such as `-Disa=x86-64-v2` on x86-64 or `-Disa=` elsewhere. `meson dist` packages the checked-out commit. The `--allow-dirty --no-tests` flags allow a dirty working tree and skip archive tests. The archive still contains the checked-out commit.
+
+### Make compatibility
+
+`make`, `make release`, `make test`, `make install`, `make dist`, and `make dist-local` delegate to Meson. `make install` sets the build prefix to `PREFIX`, builds the application install targets without tests, and confirms the destination before installing without subproject libraries or headers. `make dist-local` uses `meson dist --allow-dirty --no-tests`.
+
+| Make variable | Default |
+|---|---|
+| `BUILD_DIR` | `build` on Linux; `build-homebrew` on macOS |
+| `PREFIX` | `~/.local` |
+| `LLVM_BIN` | Homebrew LLVM `bin` directory on macOS |
+| `TEST_BUILD_DIR` | `$(BUILD_DIR)-test` |
+| `DIST_BUILD_DIR` | `$(BUILD_DIR)-dist` |
+| `DIST_ISA` | `x86-64-v2` on x86-64; compiler default elsewhere |
+
+The Make wrapper defaults to `-O3`, native CPU instructions, and LTO. `MESON_SETUP_FLAGS` replaces all default setup flags:
 
 ```sh
 make BUILD_DIR=build-portable MESON_SETUP_FLAGS="--prefix=$HOME/.local --buildtype=release -Disa=x86-64-v3"
 ```
 
-Setup flags apply to new build directories.
-Use `meson configure BUILD_DIR` to change an existing build directory.
-`make install` sets the prefix of the build to `PREFIX` before it builds.
-It builds and installs only the application.
-It does not build the tests.
-It does not install the `wui_tk`, `yasl`, or `wsap_vtcore` libraries or headers.
-A `--prefix` in `MESON_SETUP_FLAGS` does not change where `make install` installs files.
+## Configuration
+
+Pass Meson options to `meson setup` when creating a build directory, or update an existing build directory with `meson configure BUILD_DIR`.
 
 | Meson option | Effect |
-| --- | --- |
-| `-Disa=` | Use the compiler default CPU target. |
-| `-Disa=x86-64-v3` | Set an explicit CPU target. |
-| `-Db_lto=false` | Disable LTO. |
-| `-Dtests=false` | Exclude tests. |
-| `-Dbenchmarks=false` | Exclude benchmarks. |
-| `-Dvulkan_render=auto` | Enable Vulkan on Linux when Vulkan 1.3 and `glslc` are available. Fall back to CPU rendering if either is missing. |
-| `-Dvulkan_render=enabled` | Require Vulkan 1.3 and `glslc` on Linux. Fail the build if either is missing. |
-| `-Dvulkan_render=disabled` | Disable Vulkan rendering. Use only the CPU renderer. |
-| `-Dmacos_app_dir=DIR` | Set the macOS application directory. |
+|---|---|
+| `-Disa=` | Use the compiler default CPU target |
+| `-Disa=x86-64-v3` | Set an explicit CPU target |
+| `-Db_lto=false` | Disable LTO |
+| `-Dtests=false` | Exclude tests |
+| `-Dbenchmarks=false` | Exclude benchmarks |
+| `-Dvulkan_render=auto` | Enable Vulkan on Linux when Vulkan 1.3 and `glslc` are available; fall back to CPU rendering if either is missing |
+| `-Dvulkan_render=enabled` | Require Vulkan 1.3 and `glslc` on Linux; fail the build if either is missing |
+| `-Dvulkan_render=disabled` | Disable Vulkan rendering and use the CPU renderer |
+| `-Dmacos_app_dir=DIR` | Set the macOS application directory |
 
 The term core selects its SIMD level at run time at or above the CPU target.
 
@@ -124,7 +135,7 @@ sudo ~/.local/bin/install-terminfo.sh
 ```
 
 Use your install prefix if it differs from `~/.local`.
-Remove installed files with `ninja -C BUILD_DIR uninstall`.
+Remove installed files with `meson compile -C BUILD_DIR uninstall`.
 
 ## macOS updates
 
@@ -132,7 +143,8 @@ Update a source installation with these commands:
 
 ```sh
 git pull --ff-only
-make install
+meson compile -C build install-targets
+meson install -C build --no-rebuild --skip-subprojects
 ```
 
 Restart the app after the install.
@@ -148,7 +160,7 @@ Keep the same application directory and bundle identifier.
 
 Do not delete the `wsap_term local development` identity from Keychain.
 Keep a Keychain backup that includes its private key.
-`make clean` does not remove this identity.
+Removing a build directory does not remove this identity.
 The certificate remains valid for ten years.
 A new certificate can require new permissions.
 The installer does not replace an identity that lacks its private key.
@@ -158,11 +170,11 @@ Run local installs without `sudo`.
 To use an existing signing identity, set its name or fingerprint:
 
 ```sh
-MACOS_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make install
+MACOS_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" meson install -C build --no-rebuild --skip-subprojects
 ```
 
 Use the same value for every update.
-To disable persistent signing, run `MACOS_SIGN_IDENTITY=- make install`.
+To disable persistent signing, run `MACOS_SIGN_IDENTITY=- meson install -C build --no-rebuild --skip-subprojects`.
 Ad-hoc signatures do not keep permissions across changed builds.
 Staged installs with `DESTDIR` use ad-hoc signing by default.
 They do not create a local Keychain identity.

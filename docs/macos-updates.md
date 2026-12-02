@@ -4,7 +4,7 @@ This guide distinguishes local source updates from the requirements for a public
 
 ## Local installation and release status
 
-`make install` updates the local source build.
+`meson install -C build --no-rebuild --skip-subprojects` (or `make install`) updates the local source build.
 It reuses a local signing certificate to keep the application identity stable.
 See [Build and install](build.md#macos-updates).
 
