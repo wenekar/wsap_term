@@ -17,7 +17,7 @@ pty_lib = static_library(
 
 latency_probe_lib = static_library(
     'wsap-latency-probe',
-    files('runtime/latency_probe.c'),
+    files('session/latency_probe.c'),
     include_directories: inc,
     dependencies: [wui_tk_base_dep, thread_dep],
     install: false,

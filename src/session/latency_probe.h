@@ -1,5 +1,5 @@
-#ifndef WSAP_RUNTIME_LATENCY_PROBE_H
-#define WSAP_RUNTIME_LATENCY_PROBE_H
+#ifndef WSAP_SESSION_LATENCY_PROBE_H
+#define WSAP_SESSION_LATENCY_PROBE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -63,4 +63,4 @@ uint32_t wsap_latency_probe_shm_ready(const wsap_latency_probe_shm *shm);
 uint32_t wsap_latency_probe_shm_fullscreen(const wsap_latency_probe_shm *shm);
 uint64_t wsap_latency_probe_shm_focus_losses(const wsap_latency_probe_shm *shm);
 
-#endif /* WSAP_RUNTIME_LATENCY_PROBE_H */
+#endif /* WSAP_SESSION_LATENCY_PROBE_H */

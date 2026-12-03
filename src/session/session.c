@@ -11,7 +11,7 @@
 #include "session/session.h"
 
 #include "pty/shell.h"
-#include "runtime/latency_probe.h"
+#include "session/latency_probe.h"
 #include "wsap_vtcore/unicode/unicode.h"
 
 #include <wui_tk/platform.h>

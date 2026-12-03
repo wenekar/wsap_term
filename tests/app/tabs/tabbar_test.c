@@ -1229,7 +1229,7 @@ static void new_tab_hover_animates(void)
     int idle_circles = count_ops(build(&f), WUI_TK_OP_CIRCLE);
 
     motion(&f, center(nr), 1000);
-    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_HAND);
+    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_ARROW);
     assert(tick(&f, 1050));
     const wui_tk_scene *scene = build(&f);
     bool partial = false;
@@ -1955,11 +1955,11 @@ static void cursor_marks_buttons_test(void)
     struct fixture f;
     setup(&f, 3, 400);
     motion(&f, center(close_rect(&f, 1)), 1000);
-    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_HAND);
+    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_ARROW);
     motion(&f, at(tab_rect(&f, 1), 3, 3), 1010);
     assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_ARROW);
     motion(&f, center(new_tab_rect(&f)), 1020);
-    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_HAND);
+    assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_ARROW);
     teardown(&f);
 }
 

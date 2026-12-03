@@ -8,7 +8,7 @@
 #  undef NDEBUG
 #endif
 
-#include "runtime/latency_probe.h"
+#include "session/latency_probe.h"
 
 #include <wui_tk/types.h>
 

@@ -10,7 +10,7 @@
 #include "app/config/settings.h"
 #include "app/style.h"
 #include "app/thumbnail.h"
-#include "runtime/latency_probe.h"
+#include "session/latency_probe.h"
 #include "runtime/runtime.h"
 #include "yasl/yasl.h"
 #include <wui_tk/color.h>
