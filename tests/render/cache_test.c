@@ -108,6 +108,7 @@ static void bench_open(struct bench *b)
     *b = (struct bench){ .n = MAX_SUBJECTS };
     for (int i = 0; i < b->n; i++) {
         b->s[i] = subjects[i];
+        b->s[i].opt.fonts = test_fonts();
         b->s[i].r = wui_tk_renderer_create(&b->s[i].opt);
         TCHECK(b->s[i].r, "renderer %s", b->s[i].name);
     }
@@ -300,7 +301,10 @@ static void steady_case(const char *name, int threads, int cols, int rows,
                                      bool *fresh, bool *history))
 {
     struct steady s = {
-        .r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .cpu_threads = threads }),
+        .r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .cpu_threads = threads,
+            .fonts = test_fonts(),
+        }),
     };
     TCHECK(s.r, "renderer");
     struct tterm tt;
@@ -405,7 +409,8 @@ int main(void)
     int default_pt = WUI_TK_FONT_DEFAULT_SIZE_PT;
     fonts[1] = (wui_tk_grid_font){ .size_pt = default_pt, .scale_120 = 180 };
     oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(oracle, "oracle");
 
     mixed_workload();
@@ -425,7 +430,7 @@ int main(void)
     wui_tk_renderer_destroy(oracle);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     puts("PASS: pixels do not depend on the cell cache or the threads");
     return 0;
 }

@@ -13,16 +13,19 @@ struct app_runtime;
 struct wsap_vtcore;
 struct yasl_loop;
 
-/* The runtime borrows the renderer and the loop for its lifetime and holds
- * the frame state that must outlive one window. It sits above render and
- * ui_yasl, so the app and the window host share it.
+/* The runtime borrows the renderer, font session, and loop for its lifetime
+ * and holds the frame state that must outlive one window. It sits above render
+ * and ui_yasl, so the app and the window host share it.
  *
  * Returns NULL when `renderer` is NULL or the memory is missing. */
 struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
+                                       wui_tk_font_session *fonts,
                                        struct yasl_loop *loop);
 void app_runtime_destroy(struct app_runtime *rt);
 /* Returns the borrowed renderer, or NULL when `rt` is NULL. */
 wui_tk_renderer *app_runtime_renderer(struct app_runtime *rt);
+/* Returns the borrowed font session, or NULL when `rt` is NULL. */
+wui_tk_font_session *app_runtime_fonts(struct app_runtime *rt);
 
 /* Records a GPU frame at `now_ms`, a monotonic time in milliseconds on the
  * clock of yasl_time_ns(), and starts the idle timer. When 500 ms have passed

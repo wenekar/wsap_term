@@ -35,7 +35,8 @@ struct wsap_vtcore_span terminal_frame_row_selection(const struct terminal_frame
     return span;
 }
 
-uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text)
+uint32_t terminal_frame_glyph(const struct terminal_frame *frame,
+                              wui_tk_font_session *fonts, uint32_t text)
 {
     if (!(text & WSAP_VTCORE_TEXT_CLUSTER))
         return text;
@@ -45,7 +46,7 @@ uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text)
         return ' ';
     if (n == 1)
         return cps[0];
-    uint32_t id = wui_tk_grid_intern_grapheme(cps, n);
+    uint32_t id = wui_tk_grid_intern_grapheme(fonts, cps, n);
     return id ? id : 0xFFFDu;
 }
 

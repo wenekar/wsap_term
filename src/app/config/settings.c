@@ -133,8 +133,8 @@ static void identity(wui_tk_widget *widget, const char *classes, const char *id)
     wui_tk_widget_set_style_identity(widget, classes, id, NULL);
 }
 
-static bool build_choices(struct settings_row *row, wui_tk_look *look,
-                          const char *antialias);
+static bool build_choices(struct settings_row *row, wui_tk_font_session *fonts,
+                          wui_tk_look *look, const char *antialias);
 
 static const char *row_value(const struct settings_row *row)
 {
@@ -263,7 +263,10 @@ static bool sync_hinting_choices(struct settings_form *form)
         return true;
     char value[SETTINGS_VALUE_CAP];
     snprintf(value, sizeof(value), "%s", row_value(hinting));
-    if (!build_choices(hinting, form->host.look, row_value(antialias)))
+    wui_tk_font_session *fonts = form->window
+        ? wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(form->window))
+        : NULL;
+    if (!build_choices(hinting, fonts, form->host.look, row_value(antialias)))
         return false;
     bool ok = set_row_value(hinting, value);
     if (row_value(hinting)[0] == '\0')
@@ -506,12 +509,12 @@ static bool root_event(wui_tk_widget *widget, const wui_tk_ui_event *event,
     return handle_root_event(form, event);
 }
 
-static bool build_choices(struct settings_row *row, wui_tk_look *look,
-                          const char *antialias)
+static bool build_choices(struct settings_row *row, wui_tk_font_session *fonts,
+                          wui_tk_look *look, const char *antialias)
 {
     struct settings_choices choices = {0};
     if (!settings_choices_build(&choices, row->choice_source, row->option.key,
-                                look, antialias))
+                                fonts, look, antialias))
         return false;
     bool ok = wui_tk_dropdown_set_items(row->dropdown, choices.items, choices.count);
     settings_choices_destroy(&choices);
@@ -630,7 +633,8 @@ static wui_tk_node_desc box_node(wui_tk_node_kind kind, const char *key,
     };
 }
 
-static bool init_row(struct settings_row *row, size_t index, wui_tk_look *look)
+static bool init_row(struct settings_row *row, size_t index,
+                     wui_tk_font_session *fonts, wui_tk_look *look)
 {
     if (!wui_tk_options_at(&app_config_spec, index, &row->option)) return false;
     const char *key = row->option.key;
@@ -661,7 +665,7 @@ static bool init_row(struct settings_row *row, size_t index, wui_tk_look *look)
     snprintf(row->input_key, sizeof(row->input_key), "input-%s", key);
     snprintf(row->dropdown_key, sizeof(row->dropdown_key), "dropdown-%s", key);
     if ((row->choice || row->combo) &&
-        !settings_choices_build(&row->choices, row->choice_source, key, look, ""))
+        !settings_choices_build(&row->choices, row->choice_source, key, fonts, look, ""))
         return false;
 
     row->description_children[0] = label_node((struct label_spec){
@@ -834,7 +838,8 @@ static bool mount_form(struct settings_form *form)
     return true;
 }
 
-static struct settings_form *form_create(const struct settings_host *host)
+static struct settings_form *form_create(const struct settings_host *host,
+                                         wui_tk_font_session *fonts)
 {
     struct settings_form *form = calloc(1, sizeof(*form));
     if (!form) return NULL;
@@ -843,7 +848,7 @@ static struct settings_form *form_create(const struct settings_host *host)
     form->rows = calloc(form->count, sizeof(*form->rows));
     if (!form->rows) { free(form); return NULL; }
     for (size_t i = 0; i < form->count; i++)
-        if (!init_row(&form->rows[i], i, host->look)) {
+        if (!init_row(&form->rows[i], i, fonts, host->look)) {
             form_destroy(form);
             return NULL;
         }
@@ -884,7 +889,8 @@ static wui_tk_yasl_ui_spec settings_spec(struct settings_form *form)
 
 bool settings_mount(wui_tk_yasl_window *w, const struct settings_host *host)
 {
-    struct settings_form *form = form_create(host);
+    wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(w));
+    struct settings_form *form = form_create(host, fonts);
     if (!form)
         return false;
     wui_tk_yasl_ui_spec spec_ui = settings_spec(form);

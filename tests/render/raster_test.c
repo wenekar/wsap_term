@@ -99,7 +99,9 @@ static void test_isa_parity(void)
                 wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
                     .cpu_isa = levels[li],
                     .cpu_threads = variant & 1 ? 3 : WUI_TK_RENDER_NONE,
-                    .cache_bytes = variant & 2 ? 64 << 10 : 0 });
+                    .cache_bytes = variant & 2 ? 64 << 10 : 0,
+                    .fonts = test_fonts(),
+                });
                 TCHECK(r, "renderer");
                 if (wui_tk_renderer_isa(r) != levels[li]) {
                     wui_tk_renderer_destroy(r);
@@ -136,9 +138,9 @@ static void test_isa_parity(void)
 static void test_isa_incremental(void)
 {
     wui_tk_renderer *ref = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_isa = WUI_TK_ISA_SCALAR });
+        .cpu_isa = WUI_TK_ISA_SCALAR, .fonts = test_fonts() });
     wui_tk_renderer *best = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_isa = wui_tk_render_isa_best() });
+        .cpu_isa = wui_tk_render_isa_best(), .fonts = test_fonts() });
     TCHECK(ref && best, "renderers");
     struct tterm tt;
     tterm_open(&tt, 60, 12);
@@ -277,9 +279,10 @@ static void test_spills(void)
         { "W", 'W', 0 },
         { "\033[1mW\033[22m", 'W', WUI_TK_CELL_STYLE_BOLD },
     };
-    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     wui_tk_renderer *direct = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(r && direct, "renderers");
     int alpha = 0, subpx = 0;
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -306,7 +309,7 @@ static void test_spills(void)
  * margin keep their colors. */
 static void test_spill_clip(void)
 {
-    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     TCHECK(r, "renderer");
     int cw = cell_w(), ch = cell_h();
     struct tterm tt;
@@ -347,9 +350,10 @@ static void test_spill_clip(void)
  */
 static void test_window_repaint(void)
 {
-    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(r && oracle, "renderers");
     int cw = cell_w(), ch = cell_h();
     for (int rgb = 0; rgb < 2; rgb++) {
@@ -438,7 +442,7 @@ static void scan_windows(wui_tk_grid_font f, wui_tk_renderer *oracle)
     int cols = 24, rows = 4;
     wui_tk_vec2i size = { .x = cols * m.cell_w + 5, .y = rows * m.cell_h };
     wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .fonts = test_fonts() });
     TCHECK(r, "renderer");
     struct tcanvas c;
     tcanvas_init(&c, size.x, size.y);
@@ -499,7 +503,8 @@ static void scan_windows(wui_tk_grid_font f, wui_tk_renderer *oracle)
 static void test_window_scan(void)
 {
     wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(oracle, "oracle");
     wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
     for (int aa = 0; aa < 2; aa++) {
@@ -525,7 +530,7 @@ int main(void)
     test_window_scan();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     puts("PASS: row raster");
     return 0;
 }

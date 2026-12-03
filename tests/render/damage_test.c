@@ -345,9 +345,10 @@ int main(void)
     wui_tk_grid_cell_metrics fm = test_font_metrics(font);
     cw = fm.cell_w;
     ch = fm.cell_h;
-    rend = wui_tk_renderer_create(NULL);
+    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(rend && oracle, "renderers");
     test_first_and_idle();
     test_typing();
@@ -359,7 +360,7 @@ int main(void)
     wui_tk_renderer_destroy(oracle);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     puts("PASS: damage");
     return 0;
 }

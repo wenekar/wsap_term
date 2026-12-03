@@ -108,7 +108,9 @@ static bool input(struct fixture *f, int scenario, int frame)
 static bool run(int scenario, double *samples, int n)
 {
     struct fixture f = {0};
+    wui_tk_font_session *fonts = NULL;
     bool ok = false;
+    if (wui_tk_font_new_session(&fonts) != WUI_TK_OK) goto done;
     if (!setup(&f, scenario)) goto done;
     for (int i = -WARMUP; i < n; i++) {
         if (!input(&f, scenario, i + WARMUP)) goto done;
@@ -123,7 +125,7 @@ static bool run(int scenario, double *samples, int n)
         wui_tk_damage_track(&f.damage, &f.scene, &damage);
         wui_tk_grid_font paint_font = {0};
         wui_tk_render_scene_cpu_clipped(
-            &f.scene, &paint_font,
+            &f.scene, fonts, &paint_font,
             f.pixels, f.size.x, f.size.y, f.size.x, wui_tk_rect2i_make(0, 0, 0, 0));
         uint64_t elapsed = bench_now_ns() - start;
         if (i >= 0) samples[i] = (double)elapsed * 1e-3;
@@ -134,6 +136,7 @@ done:
     wui_tk_widget_destroy(&f.root);
     wui_tk_scene_destroy(&f.scene);
     wui_tk_damage_tracker_destroy(&f.damage);
+    wui_tk_font_done_session(fonts);
     free(f.pixels);
     return ok;
 }

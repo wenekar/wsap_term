@@ -157,7 +157,7 @@ static void draw_cb(const wui_tk_yasl_gpu_frame *wf, void *ud)
             wui_tk_gpu_present_pixels(call->f->g, &call->f->rs, &fb, call->damage) ==
             WUI_TK_GPU_GRID_PRESENTED;
     } else {
-        call->status = render_gpu_draw(call->f->g, &call->f->rs, &fb, call->frame);
+        call->status = render_gpu_draw(call->f->g, test_fonts(), &call->f->rs, &fb, call->frame);
     }
 }
 
@@ -222,7 +222,7 @@ static void test_lifecycle(void)
     wui_tk_grid_surface surface = {0};
     wui_tk_framebuffer fb = { .size = { .x = 100, .y = 100 } };
     struct render_frame frame = {0};
-    assert(render_gpu_draw(g, &surface, &fb, &frame) == WUI_TK_GPU_GRID_UNUSED);
+    assert(render_gpu_draw(g, test_fonts(), &surface, &fb, &frame) == WUI_TK_GPU_GRID_UNUSED);
     assert(wui_tk_gpu_present_pixels(g, &surface, &fb, NULL) != WUI_TK_GPU_GRID_PRESENTED);
     assert(!wui_tk_gpu_get_native_handles(NULL, &dev));
     wui_tk_gpu_grid_surface_free(NULL);
@@ -485,7 +485,7 @@ int main(void)
     wui_tk_srgb_build_luts();
     test_fonts_attach();
     wui_tk_grid_cell_metrics fm = {0};
-    assert(wui_tk_grid_get_cell_metrics((wui_tk_grid_font){0}, &fm) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(test_fonts(), (wui_tk_grid_font){0}, &fm) == WUI_TK_OK);
     assert(fm.cell_w > 0 && fm.cell_h > 0);
     have_display = yasl_init(&(struct yasl_options){ .backend = YASL_BACKEND_AUTO }) >= 0;
     test_lifecycle();
@@ -499,7 +499,7 @@ int main(void)
         yasl_shutdown();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     if (!frame_tests_ran) {
         printf("vulkan_render_test: no frame test ran, skipped\n");
         return TEST_SKIP_STATUS;

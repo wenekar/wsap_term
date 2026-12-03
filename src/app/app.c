@@ -511,7 +511,7 @@ bool app_apply_config(struct app *a, const struct app_config *draft)
     struct app_config previous = a->config;
     wui_tk_font_settings pf = app_config_font_settings(&previous);
     wui_tk_font_settings nf = app_config_font_settings(&next);
-    if (wui_tk_font_set_settings(&nf) != WUI_TK_OK) {
+    if (wui_tk_font_set_settings(a->fonts, &nf) != WUI_TK_OK) {
         wui_tk_options_destroy(&app_config_spec, &next);
         return false;
     }
@@ -521,7 +521,7 @@ bool app_apply_config(struct app *a, const struct app_config *draft)
     } else if (wui_tk_look_apply_name(&a->look, wui_tk_cstr(a->config.theme)) != WUI_TK_OK) {
         /* The settings own copies of the family strings, so the rollback
          * reads the previous config while it is still alive. */
-        if (wui_tk_font_set_settings(&pf) != WUI_TK_OK)
+        if (wui_tk_font_set_settings(a->fonts, &pf) != WUI_TK_OK)
             fprintf(stderr, "[%s] the font settings did not roll back\n", app_name());
         a->config = previous;
         wui_tk_options_destroy(&app_config_spec, &next);
@@ -599,10 +599,10 @@ static void app_free(struct app *a)
         wui_tk_grid_thread_scratch_release();
         a->render_started = false;
     }
-    /* Ends the font session after the renderer is gone. The call is safe
-     * without one, so a startup that fails after an attachment still
-     * releases the fonts. */
-    wui_tk_font_done();
+    /* Ends the font session after the renderer and host are gone. NULL is a
+     * no-op, so a startup that fails before session creation is safe. */
+    wui_tk_font_done_session(a->fonts);
+    a->fonts = NULL;
     if (a->look.impl) {
         wui_tk_look_set_listener(&a->look, NULL, NULL);
         wui_tk_look_destroy(&a->look);
@@ -636,11 +636,19 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
         app_free(a);
         return NULL;
     }
-    /* The renderer comes before the font system, so a GPU device can start
-     * while the process holds little else. */
+    /* Allocate the lightweight session container before creating the renderer
+     * (no Fontconfig or FreeType loads until first attach/query), so a GPU
+     * device still starts while the process holds little else. */
+    if (wui_tk_font_new_session(&a->fonts) != WUI_TK_OK) {
+        fprintf(stderr, "wsap_term: cannot create the font session\n");
+        *status = 1;
+        app_free(a);
+        return NULL;
+    }
     bool cpu_mode = app_wants_cpu(a);
     wui_tk_renderer_desc ro = {
         .disable_gpu = cpu_mode,
+        .fonts = a->fonts,
     };
     if (a->config.lightweight) {
         ro.cache_bytes = (ptrdiff_t)1 << 20;
@@ -660,11 +668,11 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
     if (gpu_first)
         wui_tk_renderer_start_gpu(a->renderer);
 #ifdef WSAP_DEV_FONTS_DIR
-    if (wui_tk_font_attach_dir(WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
+    if (wui_tk_font_attach_dir(a->fonts, WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
         fprintf(stderr, "[%s] the development fonts did not attach\n", app_name());
 #endif
     wui_tk_font_settings fs = app_config_font_settings(&a->config);
-    if (wui_tk_font_set_settings(&fs) != WUI_TK_OK) {
+    if (wui_tk_font_set_settings(a->fonts, &fs) != WUI_TK_OK) {
         fprintf(stderr, "wsap_term: cannot apply the font settings\n");
         *status = 1;
         app_free(a);
@@ -679,7 +687,7 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
         app_free(a);
         return NULL;
     }
-    a->runtime = app_runtime_create(a->renderer, a->loop);
+    a->runtime = app_runtime_create(a->renderer, a->fonts, a->loop);
     if (!a->runtime) {
         *status = 1;
         app_free(a);
@@ -713,6 +721,7 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
                               .wake = host_wake_window,
                               .ud = a,
                           });
+    wui_tk_yasl_host_set_fonts(&a->host, a->fonts);
     wui_tk_look_set_listener(&a->look, look_changed, a);
     return a;
 }

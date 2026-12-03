@@ -38,11 +38,12 @@ static bool reserve(uint32_t **buf, size_t *cap, size_t count)
 }
 
 static uint64_t content_signature(const struct wsap_vtcore_snapshot *snapshot,
+                                  const wui_tk_font_session *fonts,
                                   wui_tk_grid_font font, int width)
 {
     uint64_t h = wsap_vtcore_snapshot_view(snapshot)->version * 0x9E3779B97F4A7C15ull ^
                  (uint64_t)width;
-    return (h ^ terminal_font_version(font)) * 1099511628211ull;
+    return (h ^ terminal_font_version(fonts, font)) * 1099511628211ull;
 }
 
 struct sample_range {
@@ -121,10 +122,11 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font
         return false;
     struct terminal_frame grid;
     terminal_frame_init(&grid, thumb->snapshot, false);
+    wui_tk_font_session *fonts = app_runtime_fonts(rt);
     wui_tk_grid_cell_metrics metrics;
-    if (wui_tk_grid_get_cell_metrics(font, &metrics) != WUI_TK_OK)
+    if (wui_tk_grid_get_cell_metrics(fonts, font, &metrics) != WUI_TK_OK)
         return false;
-    uint64_t signature = content_signature(thumb->snapshot, font, width);
+    uint64_t signature = content_signature(thumb->snapshot, fonts, font, width);
     if (thumb->source == term && thumb->signature == signature && thumb->image.pixels) {
         *image = thumb->image;
         return true;

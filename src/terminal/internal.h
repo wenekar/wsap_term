@@ -134,9 +134,10 @@ enum ctx_action {
 /* One terminal content: one session and its widgets. It has no tab state. */
 struct terminal {
     wui_tk_yasl_window *window;
-    /* The loop of the window at creation. The content keeps it, because a
-     * detached content still owns timers. */
+    /* The loop and font session of the window at creation. The content keeps
+     * them, because a detached content still owns timers and queries metrics. */
     struct yasl_loop *loop;
+    wui_tk_font_session *fonts;
     const struct terminal_config *config;
     struct terminal_host host;
     /* The committed cell-font descriptor, the metrics that it resolved to,

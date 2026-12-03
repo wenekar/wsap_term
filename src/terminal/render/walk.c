@@ -83,16 +83,19 @@ static inline uint16_t faint_flag(uint16_t attrs, uint16_t flags)
 
 /* Keep grapheme cluster expansion and interning out of line so LTO does not
  * pull locking or stack frames into the hot cell loop. */
-static WALK_NOINLINE uint32_t resolve_cluster_glyph(const struct terminal_frame *f, uint32_t text)
+static WALK_NOINLINE uint32_t resolve_cluster_glyph(const struct terminal_frame *f,
+                                                    wui_tk_font_session *fonts,
+                                                    uint32_t text)
 {
-    return terminal_frame_glyph(f, text);
+    return terminal_frame_glyph(f, fonts, text);
 }
 
 /* Resolves only text, style, and flags from a wide head when a sub-row slice
  * begins on its trailing column, avoiding recursion in the cell loop. */
 static WALK_NOINLINE void translate_wide_head_for_tail(
-    const struct terminal_frame *f, const struct wsap_vtcore_cell *head,
-    uint16_t hidden_mask, wui_tk_grid_cell *out)
+    const struct terminal_frame *f, wui_tk_font_session *fonts,
+    const struct wsap_vtcore_cell *head, uint16_t hidden_mask,
+    wui_tk_grid_cell *out)
 {
     if (head->text == 0) {
         out->text = ' ';
@@ -102,7 +105,7 @@ static WALK_NOINLINE void translate_wide_head_for_tail(
     }
     out->style = cell_style(head);
     uint32_t text = (head->text & WSAP_VTCORE_TEXT_CLUSTER)
-                        ? resolve_cluster_glyph(f, head->text)
+                        ? resolve_cluster_glyph(f, fonts, head->text)
                         : head->text;
     out->text = text;
     if (head->attrs & hidden_mask) {
@@ -222,8 +225,8 @@ static WALK_NOINLINE void fill_blank_row(
         apply_policy_row(f, NULL, cols, row, c0, c1, out_cells);
 }
 
-void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
-                   wui_tk_grid_cell *out_cells)
+void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
+                   int32_t c0, int32_t c1, wui_tk_grid_cell *out_cells)
 {
     const struct terminal_frame *f = source;
     if (!f || !f->source || !out_cells || c1 <= c0)
@@ -269,7 +272,7 @@ void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
         const struct wsap_vtcore_cell *p = &cells[c0 - 1];
         if (p->width != 0 && p->width != 2 && p->text != 0) {
             uint32_t pt = (p->text & WSAP_VTCORE_TEXT_CLUSTER)
-                              ? resolve_cluster_glyph(f, p->text)
+                              ? resolve_cluster_glyph(f, fonts, p->text)
                               : p->text;
             prev_shapeable = pt > ' ' && pt < WUI_TK_GRAPHEME_HANDLE_BASE;
         }
@@ -371,7 +374,7 @@ void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
                 flags = (uint16_t)((out[-1].flags & ~(WUI_TK_CELL_WIDE | WUI_TK_CELL_UL_COLOR)) |
                                    WUI_TK_CELL_WIDE_TAIL);
             } else {
-                translate_wide_head_for_tail(f, &cells[col - 1], hidden_mask, out);
+                translate_wide_head_for_tail(f, fonts, &cells[col - 1], hidden_mask, out);
                 flags = out->flags;
             }
             uint32_t ul_color = 0;
@@ -394,7 +397,7 @@ void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
 
         uint16_t width_flag = c->width == 2 ? WUI_TK_CELL_WIDE : 0;
         uint32_t text = (c->text & WSAP_VTCORE_TEXT_CLUSTER)
-                            ? resolve_cluster_glyph(f, c->text)
+                            ? resolve_cluster_glyph(f, fonts, c->text)
                             : c->text;
         uint16_t style = cell_style(c);
         uint16_t flags;

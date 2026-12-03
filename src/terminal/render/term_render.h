@@ -25,7 +25,7 @@
  * A key for the pixels that `font` paints: the font epoch of wui_tk mixed
  * with the descriptor. Two equal values paint the same cell pixels.
  */
-uint64_t terminal_font_version(wui_tk_grid_font font);
+uint64_t terminal_font_version(const wui_tk_font_session *fonts, wui_tk_grid_font font);
 
 struct terminal_frame;
 
@@ -98,6 +98,7 @@ bool render_cursor_cell(wui_tk_renderer *r, wui_tk_grid_font font,
  * from the terminal frame.
  */
 wui_tk_gpu_grid_status render_gpu_draw(wui_tk_gpu_context *g,
+                                       wui_tk_font_session *fonts,
                                        wui_tk_grid_surface *s,
                                        wui_tk_framebuffer *fb,
                                        const struct render_frame *frame);

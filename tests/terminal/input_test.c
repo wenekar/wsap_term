@@ -268,7 +268,7 @@ int main(void)
     assert(wsap_vtcore_snapshot_update(content->snapshot, session->term));
     wui_tk_rect2i vrect = terminal_view_rect(content);
     wui_tk_grid_cell_metrics met;
-    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &met) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(app.app->fonts, terminal_font(content), &met) == WUI_TK_OK);
     /* Cell on row 0 (double width): x position at 2 * cw + 2 must map to column 1 */
     wui_tk_vec2i pt = { .x = vrect.x + 2 * met.cell_w + 2, .y = vrect.y + 4 };
     wui_tk_vec2i c = terminal_cell_at(content, pt);

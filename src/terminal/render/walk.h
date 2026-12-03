@@ -48,7 +48,7 @@
  * Threads: any paint worker thread. read_row takes no font lock; grapheme
  * interning runs inside wui_tk.
  */
-void term_read_row(const void *source, int32_t row, int32_t c0, int32_t c1,
-                   wui_tk_grid_cell *out_cells);
+void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
+                   int32_t c0, int32_t c1, wui_tk_grid_cell *out_cells);
 
 #endif

@@ -206,7 +206,7 @@ bool terminal_cursor_overlay_prepare(const struct terminal *t,
         bool selected = sel.end > sel.begin &&
             span_begin < sel.end && span_begin + span_cols > sel.begin;
         key = mix_hash(0x123456789abcdef0ull,
-                       terminal_font_version(source->font));
+                       terminal_font_version(t->fonts, source->font));
         key = mix_hash(key, v->palette_version);
         key = mix_hash(key, color);
         key = mix_hash(key, (uint64_t)rect.width << 32 | (uint32_t)rect.height);

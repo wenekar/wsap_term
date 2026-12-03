@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include <wui_tk/font.h>
 #include <wui_tk/look.h>
 #include <wui_tk/view.h>
 
@@ -39,8 +40,8 @@ struct settings_choices {
  * *choices unchanged. */
 bool settings_choices_build(struct settings_choices *choices,
                             enum settings_choice_source source,
-                            const char *key, wui_tk_look *look,
-                            const char *antialias);
+                            const char *key, wui_tk_font_session *fonts,
+                            wui_tk_look *look, const char *antialias);
 void settings_choices_destroy(struct settings_choices *choices);
 
 #endif

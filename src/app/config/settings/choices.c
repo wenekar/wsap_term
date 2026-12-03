@@ -55,10 +55,10 @@ static bool build_spec(struct settings_choices *choices, const char *key,
     return true;
 }
 
-static bool build_font(struct settings_choices *choices)
+static bool build_font(struct settings_choices *choices, wui_tk_font_session *fonts)
 {
     wui_tk_font_family_list *list = NULL;
-    if (wui_tk_font_new_family_list(&list) != WUI_TK_OK)
+    if (!fonts || wui_tk_font_new_family_list(fonts, &list) != WUI_TK_OK)
         list = NULL;
     size_t string_count = list ? list->count : 0;
     /* The settings choices own their strings, so the snapshot is copied
@@ -143,11 +143,12 @@ static bool build_theme(struct settings_choices *choices, wui_tk_look *look)
 
 static bool fill_list(struct settings_choices *choices,
                       enum settings_choice_source source, const char *key,
-                      wui_tk_look *look, const char *antialias)
+                      wui_tk_font_session *fonts, wui_tk_look *look,
+                      const char *antialias)
 {
     switch (source) {
     case SETTINGS_CHOICE_FONT:
-        return build_font(choices);
+        return build_font(choices, fonts);
     case SETTINGS_CHOICE_LOCALE:
         return build_locale(choices);
     case SETTINGS_CHOICE_THEME:
@@ -174,11 +175,11 @@ void settings_choices_destroy(struct settings_choices *choices)
 
 bool settings_choices_build(struct settings_choices *choices,
                             enum settings_choice_source source,
-                            const char *key, wui_tk_look *look,
-                            const char *antialias)
+                            const char *key, wui_tk_font_session *fonts,
+                            wui_tk_look *look, const char *antialias)
 {
     struct settings_choices made = {0};
-    if (!fill_list(&made, source, key, look, antialias)) {
+    if (!fill_list(&made, source, key, fonts, look, antialias)) {
         settings_choices_destroy(&made);
         return false;
     }

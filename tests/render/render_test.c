@@ -33,7 +33,10 @@
 
 static wui_tk_renderer *test_renderer(void)
 {
-    return wui_tk_renderer_create(&(wui_tk_renderer_desc){ .disable_gpu = true });
+    return wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .disable_gpu = true,
+        .fonts = test_fonts(),
+    });
 }
 
 static void feed(struct wsap_vtcore *t, const char *s) { wsap_vtcore_feed(t, s, strlen(s), 0); }
@@ -49,12 +52,12 @@ static const wui_tk_damage no_ui_damage = {0};
 static void flush_glyph_caches(void)
 {
     wui_tk_font_settings fs = {0};
-    assert(wui_tk_font_get_settings(&fs) == WUI_TK_OK);
+    assert(wui_tk_font_get_settings(test_fonts(), &fs) == WUI_TK_OK);
     int pt = fs.cell_size_pt > 0 ? fs.cell_size_pt : WUI_TK_FONT_DEFAULT_SIZE_PT;
     fs.cell_size_pt = pt < WUI_TK_FONT_MAX_SIZE_PT ? pt + 1 : pt - 1;
-    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+    assert(wui_tk_font_set_settings(test_fonts(), &fs) == WUI_TK_OK);
     fs.cell_size_pt = pt;
-    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+    assert(wui_tk_font_set_settings(test_fonts(), &fs) == WUI_TK_OK);
 }
 
 /*
@@ -247,6 +250,7 @@ static void worker_pool_lifecycle_test(void)
         wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
             .disable_gpu = true,
             .cpu_threads = 3,
+            .fonts = test_fonts(),
         });
         assert(r);
 #ifdef __linux__
@@ -265,7 +269,9 @@ static void worker_pool_lifecycle_test(void)
     }
     wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
         .disable_gpu = true,
-        .cpu_threads = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts(),
+    });
     assert(r);
 #ifdef __linux__
     assert(live_thread_count() == before);
@@ -1393,7 +1399,7 @@ static void image_op_paints_and_clips_test(void)
     uint32_t clip_px[8 * 6] = {0};
     assert(wui_tk_scene_is_valid(&scene));
     wui_tk_grid_font paint_font = test_font();
-    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, clip_px, 8, 6, 8,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &paint_font, clip_px, 8, 6, 8,
                                     wui_tk_rect2i_make(0, 0, 8, 6));
     for (int i = 0; i < 48; i++)
         assert(clip_px[i] == 0);
@@ -1402,7 +1408,7 @@ static void image_op_paints_and_clips_test(void)
     assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(6, 4), &img) == WUI_TK_OK);
     assert(wui_tk_scene_is_valid(&scene));
     wui_tk_grid_font clip_font = test_font();
-    wui_tk_render_scene_cpu_clipped(&scene, &clip_font, clip_px, 8, 6, 8,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &clip_font, clip_px, 8, 6, 8,
                                     wui_tk_rect2i_make(0, 0, 10, 10));
     assert(clip_px[4 * 8 + 6] == src[0]);
     assert(clip_px[4 * 8 + 7] == src[1]);
@@ -1422,7 +1428,7 @@ static void blend_rect_alpha_test(void)
         px[i] = 0xFF000000u;
     assert(wui_tk_scene_is_valid(&scene));
     wui_tk_grid_font paint_font = test_font();
-    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, px, 4, 4, 4,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &paint_font, px, 4, 4, 4,
                                     wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF112233u && px[1 * 4 + 1] == 0xFF112233u);
     assert(px[2 * 4 + 2] == 0xFF000000u);
@@ -1433,7 +1439,7 @@ static void blend_rect_alpha_test(void)
     for (int i = 0; i < 16; i++)
         px[i] = 0xFFFFFFFFu;
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, &paint_font, px, 4, 4, 4,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &paint_font, px, 4, 4, 4,
                                     wui_tk_rect2i_make(0, 0, 4, 4));
     assert(px[0] == 0xFF000000u);
     assert(px[1 * 4 + 1] == 0xFF000000u);
@@ -1464,7 +1470,7 @@ static void scene_text_row_test(void)
     for (int i = 0; i < W * H; i++)
         px[i] = 0xFF000000u;
     assert(wui_tk_scene_is_valid(&scene));
-    wui_tk_render_scene_cpu_clipped(&scene, &font, px, W, H, W,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &font, px, W, H, W,
                                     wui_tk_rect2i_make(0, 0, W, H));
     wui_tk_scene_destroy(&scene);
 
@@ -1508,7 +1514,7 @@ static void pill_rounded_rect_symmetry_test(void)
     uint32_t px[10 * 20] = {0};
     assert(wui_tk_scene_is_valid(&scene));
     wui_tk_grid_font pill_font = test_font();
-    wui_tk_render_scene_cpu_clipped(&scene, &pill_font, px, 10, 20, 10,
+    wui_tk_render_scene_cpu_clipped(&scene, test_fonts(), &pill_font, px, 10, 20, 10,
                                     wui_tk_rect2i_make(0, 0, 10, 20));
     for (int y = 0; y < 20; y++) {
         for (int x = 0; x < 5; x++) {
@@ -2129,5 +2135,5 @@ int main(int argc, char **argv)
     test_frame_helpers_fini();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
 }

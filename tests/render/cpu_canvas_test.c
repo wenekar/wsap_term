@@ -229,7 +229,7 @@ int main(void)
     wui_tk_grid_cell_metrics fm = test_font_metrics(font);
     cw = fm.cell_w;
     ch = fm.cell_h;
-    rend = wui_tk_renderer_create(NULL);
+    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     TCHECK(rend, "renderer");
     test_on_demand_canvas();
     test_failed_supplier();
@@ -238,7 +238,7 @@ int main(void)
     wui_tk_renderer_destroy(rend);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     puts("PASS: cpu canvas");
     return 0;
 }

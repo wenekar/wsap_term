@@ -231,9 +231,10 @@ static int fit_width(wui_tk_yasl_window *w, wui_tk_grid_font font,
     if (width < min_px || max_height < min_px)
         return 0;
     struct wsap_vtcore_vector2i cells = wsap_vtcore_size(term);
+    wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(w));
     wui_tk_grid_cell_metrics metrics;
     if (!font.size_pt || cells.x <= 0 || cells.y <= 0 ||
-        wui_tk_grid_get_cell_metrics(font, &metrics) != WUI_TK_OK ||
+        wui_tk_grid_get_cell_metrics(fonts, font, &metrics) != WUI_TK_OK ||
         metrics.cell_w <= 0 || metrics.cell_h <= 0)
         return 0;
     int64_t full_x = (int64_t)cells.x * metrics.cell_w;

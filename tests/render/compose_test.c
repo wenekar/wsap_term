@@ -42,7 +42,7 @@ int main(void)
     wui_tk_srgb_build_luts();
     test_fonts_attach();
     test_font_apply(WUI_TK_FONT_AA_AUTO);
-    wui_tk_renderer *r = wui_tk_renderer_create(NULL);
+    wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
     assert(r);
 
     struct tterm term;
@@ -120,7 +120,7 @@ int main(void)
     wui_tk_renderer_destroy(r);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     printf("compose_test passed\n");
     return 0;
 }

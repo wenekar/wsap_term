@@ -142,7 +142,7 @@ static void bench_blend(void)
     BENCH_RUN("paint/blend", 1, {
         wui_tk_grid_font paint_font = {0};
         wui_tk_render_scene_cpu_clipped(
-            &scene, &paint_font,
+            &scene, NULL, &paint_font,
             pixels, size.x, size.y, size.x, wui_tk_rect2i_make(0, 0, 0, 0));
     });
     wui_tk_scene_destroy(&scene);

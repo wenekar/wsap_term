@@ -63,7 +63,7 @@ static void check(const char *what, bool ok)
 static void read_row0(const struct terminal_frame *f, wui_tk_grid_cell *cells, int cols)
 {
     memset(cells, 0xAA, (size_t)cols * sizeof(*cells));
-    term_read_row(f, 0, 0, cols, cells);
+    term_read_row(f, test_fonts(), 0, 0, cols, cells);
 }
 
 static void test_presentation(void)
@@ -388,7 +388,7 @@ int main(void)
 
     test_frame_helpers_fini();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     if (failures) {
         printf("font_test: %d of %d checks failed\n", failures, checks);
         return 1;

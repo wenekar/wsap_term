@@ -141,7 +141,7 @@ static wui_tk_gpu_grid_status draw_with(struct fixture *f, wui_tk_framebuffer *f
     fb->drawable = NULL;
     f->acquires = 0;
     f->next = drawable;
-    return render_gpu_draw(f->gpu, NULL, fb, &frame);
+    return render_gpu_draw(f->gpu, NULL, NULL, fb, &frame);
 }
 
 static wui_tk_gpu_grid_status draw(struct fixture *f, wui_tk_framebuffer *fb)

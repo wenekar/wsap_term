@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <wui_tk/font.h>
 #include <wsap_vtcore/wsap_vtcore.h>
 
 /* The built-in selection colors. */
@@ -74,7 +75,8 @@ struct wsap_vtcore_span terminal_frame_row_selection(const struct terminal_frame
  * ' ', and one whose interning fails gives U+FFFD. Thread safe. The intern
  * table takes a lock.
  */
-uint32_t terminal_frame_glyph(const struct terminal_frame *frame, uint32_t text);
+uint32_t terminal_frame_glyph(const struct terminal_frame *frame,
+                              wui_tk_font_session *fonts, uint32_t text);
 
 static inline uint32_t terminal_frame_selection_fg(const struct terminal_frame *frame)
 {

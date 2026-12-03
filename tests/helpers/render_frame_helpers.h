@@ -27,6 +27,20 @@
 #include <wsap_vtcore/wsap_vtcore.h>
 
 static wui_tk_grid_font test_font_override;
+static wui_tk_font_session *test_fonts_session;
+
+static inline wui_tk_font_session *test_fonts(void)
+{
+    if (!test_fonts_session)
+        assert(wui_tk_font_new_session(&test_fonts_session) == WUI_TK_OK);
+    return test_fonts_session;
+}
+
+static inline void test_fonts_fini(void)
+{
+    wui_tk_font_done_session(test_fonts_session);
+    test_fonts_session = NULL;
+}
 
 static inline wui_tk_grid_font test_font(void)
 {
@@ -38,25 +52,25 @@ static inline wui_tk_grid_font test_font(void)
 static inline void test_fonts_attach(void)
 {
 #ifdef WSAP_DEV_FONTS_DIR
-    if (wui_tk_font_attach_dir(WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
+    if (wui_tk_font_attach_dir(test_fonts(), WSAP_DEV_FONTS_DIR) != WUI_TK_OK)
         fprintf(stderr, "test: the development fonts did not attach\n");
 #endif
 }
 
-/* The current font settings with `aa` antialiasing, applied process-wide. */
+/* The current font settings with `aa` antialiasing, applied to the test session. */
 static inline void test_font_apply(wui_tk_font_aa_mode aa)
 {
     wui_tk_font_settings fs = {0};
-    assert(wui_tk_font_get_settings(&fs) == WUI_TK_OK);
+    assert(wui_tk_font_get_settings(test_fonts(), &fs) == WUI_TK_OK);
     fs.antialias = aa;
-    assert(wui_tk_font_set_settings(&fs) == WUI_TK_OK);
+    assert(wui_tk_font_set_settings(test_fonts(), &fs) == WUI_TK_OK);
 }
 
 /* The cell metrics of `font`. */
 static inline wui_tk_grid_cell_metrics test_font_metrics(wui_tk_grid_font font)
 {
     wui_tk_grid_cell_metrics m = {0};
-    assert(wui_tk_grid_get_cell_metrics(font, &m) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(test_fonts(), font, &m) == WUI_TK_OK);
     return m;
 }
 
@@ -69,6 +83,7 @@ static inline wui_tk_renderer *test_oracle(void)
         test_oracle_renderer = wui_tk_renderer_create(&(wui_tk_renderer_desc){
             .cpu_threads = WUI_TK_RENDER_NONE,
             .cache_bytes = WUI_TK_RENDER_NONE,
+            .fonts = test_fonts(),
         });
     assert(test_oracle_renderer);
     return test_oracle_renderer;

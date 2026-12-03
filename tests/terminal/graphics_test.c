@@ -84,7 +84,7 @@ int main(void)
     terminal_commit_geometry(terminal);
     struct wsap_vtcore *term = terminal_session(terminal)->term;
     wui_tk_grid_cell_metrics fm;
-    assert(wui_tk_grid_get_cell_metrics(terminal_font(terminal), &fm) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(app.app->fonts, terminal_font(terminal), &fm) == WUI_TK_OK);
     int cw = fm.cell_w, ch = fm.cell_h;
     wui_tk_framebuffer_history history = {0};
     wui_tk_framebuffer fb = {

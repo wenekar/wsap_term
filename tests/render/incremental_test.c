@@ -484,9 +484,12 @@ static void run(const struct config *cfg, wui_tk_grid_font big)
 {
     rng_state = cfg->seed * UINT64_C(0x9E3779B97F4A7C15) | 1;
     test_font_apply(cfg->aa);
-    wui_tk_renderer *r = wui_tk_renderer_create(&cfg->opt);
+    wui_tk_renderer_desc opt = cfg->opt;
+    opt.fonts = test_fonts();
+    wui_tk_renderer *r = wui_tk_renderer_create(&opt);
     wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE });
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
     TCHECK(r && oracle, "renderers");
 
     struct world w = {
@@ -604,7 +607,7 @@ int main(void)
     test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     puts("PASS: incremental frames equal fresh frames");
     return 0;
 }

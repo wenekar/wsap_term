@@ -215,7 +215,7 @@ static wui_tk_gpu_grid_status draw_into(struct fixture *f, const struct render_f
         if (pixels)
             status = wui_tk_gpu_present_pixels(f->g, &f->rs, &fb, damage);
         else
-            status = render_gpu_draw(f->g, &f->rs, &fb, frame);
+            status = render_gpu_draw(f->g, test_fonts(), &f->rs, &fb, frame);
         if (call.count || status != WUI_TK_GPU_GRID_DROPPED)
             return status;
         usleep(1000);
@@ -255,7 +255,7 @@ static void test_lifecycle(void)
     wui_tk_grid_surface surface = {0};
     wui_tk_framebuffer fb = { .size = { .x = 100, .y = 100 } };
     struct render_frame frame = {0};
-    assert(render_gpu_draw(g, &surface, &fb, &frame) == WUI_TK_GPU_GRID_UNUSED);
+    assert(render_gpu_draw(g, test_fonts(), &surface, &fb, &frame) == WUI_TK_GPU_GRID_UNUSED);
     assert(wui_tk_gpu_present_pixels(g, &surface, &fb, NULL) != WUI_TK_GPU_GRID_PRESENTED);
     assert(!wui_tk_gpu_get_native_handles(NULL, &handles));
     wui_tk_gpu_grid_surface_free(NULL);
@@ -297,11 +297,11 @@ static void scene_fill(wui_tk_scene *scene, const wui_tk_image_ref *image)
     assert(wui_tk_scene_add_shadow_px(scene, wui_tk_rect2i_make(50, 430, 300, 120), 8, 12,
                                       wui_tk_color_from_argb32(0xAA000000u)) == WUI_TK_OK);
     assert(wui_tk_scene_add_cpu_image_px(scene, wui_tk_vec2i_make(600, 300), image) == WUI_TK_OK);
-    const wui_tk_cell_metrics *m = wui_tk_font_instance_metrics(test_font());
-    wui_tk_grid_text_style style = { .advance = m->cell_w, .cell_h = m->cell_h };
+    wui_tk_grid_cell_metrics m = test_font_metrics(test_font());
+    wui_tk_grid_text_style style = { .advance = m.cell_w, .cell_h = m.cell_h };
     assert(wui_tk_scene_push_clip_px(scene, wui_tk_rect2i_make(600, 420, 120, 30)) == WUI_TK_OK);
     const char *text = "clipped UI text \xe4\xbd\xa0\xe5\xa5\xbd";
-    const wui_tk_rect2i bounds = { .x = 580, .y = 425, .width = 300, .height = m->cell_h };
+    const wui_tk_rect2i bounds = { .x = 580, .y = 425, .width = 300, .height = m.cell_h };
     assert(wui_tk_scene_add_grid_text_px(scene, bounds, style,
                                          wui_tk_color_from_argb32(0xFFFFFF00u),
                                          wui_tk_str_from(text, strlen(text))) == WUI_TK_OK);
@@ -586,13 +586,12 @@ static void test_dropped_frame_image(void)
 
 int main(void)
 {
-    /* Without the font system a frame has no grid and no UI. */
-#ifdef WSAP_DEV_FONTS_DIR
-    wui_tk_font_set_dev_fonts_dir(WSAP_DEV_FONTS_DIR);
-#endif
+    /* Without the font session a frame has no grid and no UI. */
     wui_tk_srgb_build_luts();
-    bool fonts = wui_tk_cell_font_init();
-    assert(fonts && wui_tk_font_instance_default());
+    test_fonts_attach();
+    wui_tk_grid_cell_metrics fm = {0};
+    assert(wui_tk_grid_get_cell_metrics(test_fonts(), (wui_tk_grid_font){0}, &fm) == WUI_TK_OK);
+    assert(fm.cell_w > 0 && fm.cell_h > 0);
     test_lifecycle();
     test_same_frame_same_pixels();
     test_images();
@@ -602,7 +601,7 @@ int main(void)
     test_frame_helpers_fini();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_cell_font_shutdown();
+    test_fonts_fini();
     if (!frame_tests_ran) {
         printf("metal_render_test: no frame test ran, skipped\n");
         return TEST_SKIP_STATUS;

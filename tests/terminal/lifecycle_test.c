@@ -54,8 +54,9 @@ static void cell_pixels_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
+    wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(w));
     wui_tk_grid_cell_metrics fm;
-    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &fm) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(content), &fm) == WUI_TK_OK);
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(session->term);
     char want[64];
 
@@ -70,7 +71,7 @@ static void cell_pixels_test(wui_tk_yasl_window *w, struct session *session)
 
     terminal_adjust_font_size(content, 2);
     app_tabs_relayout(w);
-    assert(wui_tk_grid_get_cell_metrics(terminal_font(content), &fm) == WUI_TK_OK);
+    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(content), &fm) == WUI_TK_OK);
     size = wsap_vtcore_size(session->term);
     snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
     feed(session->term, "\033[16t");

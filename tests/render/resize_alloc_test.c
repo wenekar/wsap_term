@@ -120,7 +120,9 @@ static void paint(wui_tk_yasl_frame_stats *st, wui_tk_renderer *r,
 static unsigned long churn(const wui_tk_renderer_desc *opt, const struct terminal_frame *grid,
                            uint8_t *pool, unsigned *resizes_out)
 {
-    wui_tk_renderer *r = wui_tk_renderer_create(opt);
+    wui_tk_renderer_desc d = opt ? *opt : (wui_tk_renderer_desc){0};
+    d.fonts = test_fonts();
+    wui_tk_renderer *r = wui_tk_renderer_create(&d);
     assert(r);
     wui_tk_framebuffer_history history = {0};
     wui_tk_yasl_frame_stats st = { .started_ns = yasl_time_ns(), .frame_min_ms = 1e18 };
@@ -202,6 +204,6 @@ int main(void)
     free(pool);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
-    wui_tk_font_done();
+    test_fonts_fini();
     return failed;
 }

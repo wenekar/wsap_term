@@ -15,6 +15,7 @@
 
 struct app_runtime {
     wui_tk_renderer *renderer;
+    wui_tk_font_session *fonts;
     struct yasl_loop *loop;
     uint64_t gpu_idle_timer;
     uint64_t last_gpu_draw_ms;
@@ -64,6 +65,7 @@ void app_runtime_note_first_frame(struct app_runtime *rt)
 }
 
 struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
+                                       wui_tk_font_session *fonts,
                                        struct yasl_loop *loop)
 {
     if (!renderer)
@@ -72,6 +74,7 @@ struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
     if (!rt)
         return NULL;
     rt->renderer = renderer;
+    rt->fonts = fonts;
     rt->loop = loop;
     return rt;
 }
@@ -79,6 +82,11 @@ struct app_runtime *app_runtime_create(wui_tk_renderer *renderer,
 wui_tk_renderer *app_runtime_renderer(struct app_runtime *rt)
 {
     return rt ? rt->renderer : NULL;
+}
+
+wui_tk_font_session *app_runtime_fonts(struct app_runtime *rt)
+{
+    return rt ? rt->fonts : NULL;
 }
 
 void app_runtime_destroy(struct app_runtime *rt)

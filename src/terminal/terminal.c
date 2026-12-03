@@ -104,10 +104,11 @@ static uint32_t content_scale(const struct terminal *t)
 }
 
 /* The current font epoch of wui_tk. 0 means unknown, and a fit then runs. */
-static uint64_t font_epoch(void)
+static uint64_t font_epoch(const struct terminal *t)
 {
     uint64_t epoch = 0;
-    (void)wui_tk_font_get_epoch(&epoch);
+    if (t && t->fonts)
+        (void)wui_tk_font_get_epoch(t->fonts, &epoch);
     return epoch;
 }
 
@@ -127,14 +128,14 @@ static bool fit_font(struct terminal *t, int size_pt)
     if (size_pt > WUI_TK_FONT_MAX_SIZE_PT)
         size_pt = WUI_TK_FONT_MAX_SIZE_PT;
     wui_tk_grid_font want = { .size_pt = size_pt, .scale_120 = scale };
-    uint64_t epoch = font_epoch();
+    uint64_t epoch = font_epoch(t);
     if (epoch && epoch == t->font_epoch &&
         want.size_pt == t->font.size_pt && want.scale_120 == t->font.scale_120) {
         sync_cell_pixels(t);
         return true;
     }
     wui_tk_grid_cell_metrics m;
-    if (wui_tk_grid_get_cell_metrics(want, &m) != WUI_TK_OK)
+    if (wui_tk_grid_get_cell_metrics(t->fonts, want, &m) != WUI_TK_OK)
         return false;
     t->font = want;
     t->font_size = size_pt;
@@ -158,7 +159,9 @@ static enum wsap_vtcore_color_scheme host_color_scheme(void)
 
 static wui_tk_vec2i default_content_size(const wui_tk_yasl_window *w)
 {
-    return wui_tk_yasl_default_size(wui_tk_yasl_window_host(w)->config);
+    wui_tk_yasl_host *host = wui_tk_yasl_window_host(w);
+    return wui_tk_yasl_default_size(host ? host->config : NULL,
+                                    wui_tk_yasl_host_fonts(host));
 }
 
 _Static_assert(alignof(struct terminal) <= 64,
@@ -173,10 +176,11 @@ struct terminal *terminal_create(wui_tk_yasl_window *window,
     if (!t)
         return NULL;
     memset(t, 0, sizeof(*t));
-    const wui_tk_yasl_config *wcfg =
-        wui_tk_yasl_window_host(window) ? wui_tk_yasl_window_host(window)->config : NULL;
+    wui_tk_yasl_host *whost = wui_tk_yasl_window_host(window);
+    const wui_tk_yasl_config *wcfg = whost ? whost->config : NULL;
     t->window = window;
-    t->loop = wui_tk_yasl_window_host(window)->loop;
+    t->loop = whost->loop;
+    t->fonts = wui_tk_yasl_host_fonts(whost);
     t->config = spec->config;
     t->host = spec->host;
     t->theme_picker = spec->theme_picker;
@@ -278,6 +282,11 @@ void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
         return;
     wui_tk_yasl_window *old = t->window;
     t->window = window;
+    if (window) {
+        wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(window));
+        if (fonts)
+            t->fonts = fonts;
+    }
     /* The caret position belongs to the old window. */
     t->ime_caret = (wui_tk_rect2i){0};
     /* A detached content leaves no text input target behind. */

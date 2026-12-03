@@ -22,6 +22,7 @@ struct app {
     struct wsap_vtcore_theme palette;
     char *config_path;
     struct yasl_loop *loop;
+    wui_tk_font_session *fonts;
     wui_tk_renderer *renderer;
     wui_tk_gpu_native_handles gpu_handles;
     /* The frame state above render and wui_tk host for work that outlives one
