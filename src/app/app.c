@@ -10,6 +10,7 @@
 #include "app/config/settings.h"
 #include "app/style.h"
 #include "app/thumbnail.h"
+#include "runtime/latency_probe.h"
 #include "runtime/runtime.h"
 #include "yasl/yasl.h"
 #include <wui_tk/color.h>
@@ -114,7 +115,7 @@ static void app_compose_frame(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame,
     struct terminal *content = NULL;
     wui_tk_rect2i content_bounds = {0};
     if (main) {
-        wui_tk_latency_probe_stage(WUI_TK_LATENCY_STAGE_RENDER_START);
+        wsap_latency_probe_stage(WSAP_LATENCY_STAGE_RENDER_START);
         /* The service step of the host pass already applied the tab model,
          * with the time of this frame. The UI layout comes first, then the
          * content geometry, and only then the snapshot. Nothing in a frame
@@ -184,7 +185,7 @@ static void app_compose_frame(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame,
     if (result.presented && !render.cpu_only)
         app_runtime_note_gpu_draw(a->runtime, now_ms);
     if (wui_tk_yasl_window_present(w, frame, &result.damage, result.presented) && main)
-        wui_tk_latency_probe_complete();
+        wsap_latency_probe_complete();
     wui_tk_yasl_ui_frame_done(w, frame, now_ms);
 
     if (main)
@@ -746,9 +747,60 @@ void app_destroy(struct app *a)
     app_free(a);
 }
 
+static void probe_on_focus(void *userdata, bool focused)
+{
+    (void)userdata;
+    wsap_latency_probe_set_focus(focused);
+}
+
+static void probe_on_fullscreen(void *userdata, bool fullscreen)
+{
+    (void)userdata;
+    wsap_latency_probe_fullscreen(fullscreen);
+}
+
+static void probe_on_key_input(void *userdata)
+{
+    (void)userdata;
+    wsap_latency_probe_stage(WSAP_LATENCY_STAGE_KEY_IN);
+}
+
+static uint64_t probe_begin_present(void *userdata)
+{
+    (void)userdata;
+    return wsap_latency_probe_frame_target();
+}
+
+static void probe_on_presented(void *userdata, const wui_tk_host_presentation *info)
+{
+    (void)userdata;
+    if (!info)
+        return;
+    uint32_t flags = 0;
+    if (info->flags & WUI_TK_HOST_PRESENT_VSYNC)
+        flags |= WSAP_LATENCY_PRESENTATION_VSYNC;
+    if (info->flags & WUI_TK_HOST_PRESENT_ZERO_COPY)
+        flags |= WSAP_LATENCY_PRESENTATION_ZERO_COPY;
+    wsap_latency_probe_presented(
+        info->token,
+        info->discarded ? 0u : info->presented_ns,
+        info->received_ns,
+        info->refresh_ns,
+        flags);
+}
+
 int app_run(struct app *a)
 {
-    wui_tk_latency_probe_init();
+    if (wsap_latency_probe_init()) {
+        static const wui_tk_host_observer probe_observer = {
+            .on_focus = probe_on_focus,
+            .on_fullscreen = probe_on_fullscreen,
+            .on_key_input = probe_on_key_input,
+            .begin_present = probe_begin_present,
+            .on_presented = probe_on_presented,
+        };
+        wui_tk_yasl_host_set_observer(&a->host, &probe_observer);
+    }
     if (!app_watch_signals(a) ||
         !app_open_terminal(a, 0, NULL, (wui_tk_vec2i){0}))
         return 1;

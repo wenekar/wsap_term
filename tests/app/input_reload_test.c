@@ -42,7 +42,7 @@ static void test_reload_reaches_open_windows(const char *dir)
     char path[128];
     snprintf(path, sizeof(path), "%s/input.conf", dir);
     write_file(path, "ctrl+k = new_tab\n");
-    assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
+    assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
     wui_tk_input_config_init(NULL);
 
     struct test_app t;
@@ -97,7 +97,7 @@ static void test_reload_reaches_open_windows(const char *dir)
     wui_tk_yasl_window_close(two);
     wui_tk_yasl_window_close(one);
     test_app_fini(&t);
-    unsetenv("WSAP_INPUT_CONFIG");
+    unsetenv("WUI_TK_INPUT_CONFIG");
 }
 
 /* Routes the queued input of `w`. Returns the number of shortcut events for
@@ -176,7 +176,7 @@ static void test_held_chord_across_reload(const char *dir)
     char path[128];
     snprintf(path, sizeof(path), "%s/held.conf", dir);
     write_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+k = new_tab\n");
-    assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
+    assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
     wui_tk_input_config_init(NULL);
 
     struct test_app t;
@@ -218,7 +218,7 @@ static void test_held_chord_across_reload(const char *dir)
     wui_tk_yasl_window_close(w);
     test_app_fini(&t);
     close(fds[0]);
-    unsetenv("WSAP_INPUT_CONFIG");
+    unsetenv("WUI_TK_INPUT_CONFIG");
 }
 
 static bool f7_bound(wui_tk_yasl_window *w)
@@ -265,7 +265,7 @@ static void test_reload_keeps_held_key(const char *dir)
     char path[128];
     snprintf(path, sizeof(path), "%s/input.conf", dir);
     write_file(path, "ctrl+k = new_tab\n");
-    assert(setenv("WSAP_INPUT_CONFIG", path, 1) == 0);
+    assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
     wui_tk_input_config_init(NULL);
 
     struct test_app t;
@@ -303,7 +303,7 @@ static void test_reload_keeps_held_key(const char *dir)
     test_app_fini(&t);
     close(fds[0]);
     close(fds[1]);
-    unsetenv("WSAP_INPUT_CONFIG");
+    unsetenv("WUI_TK_INPUT_CONFIG");
 }
 
 int main(void)

@@ -59,9 +59,9 @@ struct render_frame {
  *   demand. The renderer takes the canvas only when the CPU paints the
  *   frame, so a frame that the GPU takes needs no canvas.
  * - Without a history, it paints every pixel and keeps no state.
- * - The environment value WSAP_RENDER_FULL=1 makes every frame a fresh
+ * - The environment value WUI_TK_RENDER_FULL=1 makes every frame a fresh
  *   paint. It is a debug knob.
- * - The environment value WSAP_RENDER_SCROLL=move|paint|auto picks how a
+ * - The environment value WUI_TK_RENDER_SCROLL=move|paint|auto picks how a
  *   scroll is drawn: move the old rows, or paint them again. The default
  *   is auto: the renderer picks the faster one from measured cost. The
  *   renderer reads it once, at creation. Pixels and damage are the same

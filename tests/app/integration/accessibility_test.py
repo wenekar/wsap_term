@@ -272,7 +272,7 @@ def main():
     # Keep the test off the user's accessibility bus.
     env = dict(os.environ)
     env.pop('AT_SPI_BUS_ADDRESS', None)
-    env.pop('WSAP_ACCESSIBILITY', None)
+    env.pop('WUI_TK_ACCESSIBILITY', None)
     # With DISPLAY set, the bus launcher writes the bus address to the root
     # window of the user's X server. The app runs in headless sway.
     env.pop('DISPLAY', None)

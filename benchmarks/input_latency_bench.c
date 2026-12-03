@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <limits.h>
+#include "runtime/latency_probe.h"
 #include <wui_tk/platform.h>
 
 static void sleep_ns(uint64_t ns)
@@ -289,7 +290,7 @@ static int echo_helper(void)
     const char *path = getenv("WSAP_LATENCY_PROBE");
     int fd = path ? open(path, O_RDWR | O_CLOEXEC) : -1;
     if (fd < 0) return 1;
-    wui_tk_latency_probe_shm *probe = mmap(NULL, sizeof(*probe), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    wsap_latency_probe_shm *probe = mmap(NULL, sizeof(*probe), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (probe == MAP_FAILED) return 1;
     __atomic_store_n(&probe->ready, 1u, __ATOMIC_RELEASE);
@@ -377,7 +378,7 @@ int main(int argc, char **argv)
     int result = 1, n = 0, pn = 0;
     double max_presentation_frames = 0.0;
     pid_t pid = -1;
-    wui_tk_latency_probe_shm *probe = MAP_FAILED;
+    wsap_latency_probe_shm *probe = MAP_FAILED;
     uint64_t *values = calloc((size_t)iterations * 8, sizeof(*values));
     if (!values) goto cleanup;
     FILE *conf = mkdir(conf_dir, 0700) == 0 ? fopen(conf_path, "w") : NULL;
@@ -406,18 +407,18 @@ int main(int argc, char **argv)
     bool injector_ready = use_wayland() && injector_open();
     if (use_wayland() && !injector_ready) goto cleanup;
     uint64_t deadline = bench_now_ns() + 15000000000ull;
-    while (!wui_tk_latency_probe_shm_focused(probe)) {
+    while (!wsap_latency_probe_shm_focused(probe)) {
         if (waitpid(pid, NULL, WNOHANG) == pid) { pid = -1; goto cleanup; }
         if (stopped || bench_now_ns() > deadline) { fprintf(stderr, "terminal did not take focus\n"); goto cleanup; }
         sleep_ns(10000000);
     }
     deadline = bench_now_ns() + 5000000000ull;
-    while (!wui_tk_latency_probe_shm_ready(probe)) {
+    while (!wsap_latency_probe_shm_ready(probe)) {
         if (stopped || bench_now_ns() > deadline) { fprintf(stderr, "echo helper did not become ready\n"); goto cleanup; }
         sleep_ns(1000000);
     }
     deadline = bench_now_ns() + 5000000000ull;
-    while (!wui_tk_latency_probe_shm_fullscreen(probe)) {
+    while (!wsap_latency_probe_shm_fullscreen(probe)) {
         if (stopped || bench_now_ns() > deadline) {
             fprintf(stderr, "the window did not confirm fullscreen\n");
             goto cleanup;
@@ -429,31 +430,31 @@ int main(int argc, char **argv)
     /* The frames of the startup screen carry no sample. The probe records the
      * capability from them, so this read does not depend on a finished sample.
      */
-    bool presentation = wui_tk_latency_probe_shm_presentation_supported(probe);
+    bool presentation = wsap_latency_probe_shm_presentation_supported(probe);
     printf("terminal: %s\ninjector: %s\nclock: CLOCK_MONOTONIC\n", bin, injector_name());
     printf("presentation: %s\nworkload: raw userspace echo; 30–50 ms deterministic jitter between samples\n",
            presentation_source(presentation));
     puts(fullscreen_report());
-    uint64_t focus_losses = wui_tk_latency_probe_shm_focus_losses(probe);
+    uint64_t focus_losses = wsap_latency_probe_shm_focus_losses(probe);
     unsigned rng = 1;
     int zero_copy_presentations = 0;
     result = 0;
     for (int i = 0; i < iterations + warmup; i++) {
         rng = rng * 1664525u + 1013904223u;
         sleep_ns(30000000ull + rng % 20000001u);
-        if (stopped || !wui_tk_latency_probe_shm_focused(probe) ||
-            wui_tk_latency_probe_shm_focus_losses(probe) != focus_losses) {
+        if (stopped || !wsap_latency_probe_shm_focused(probe) ||
+            wsap_latency_probe_shm_focus_losses(probe) != focus_losses) {
             fprintf(stderr, "interrupted or focus lost\n"); result = 1; break;
         }
         uint64_t id = (uint64_t)i + 1;
-        wui_tk_latency_probe_shm_set_request(probe, id);
+        wsap_latency_probe_shm_set_request(probe, id);
         uint64_t start = bench_now_ns();
         if (!injector_key()) { perror("injection"); result = 1; break; }
         deadline = start + 1000000000ull;
         bool committed = false, shown = false;
         while (!stopped && bench_now_ns() < deadline) {
-            committed = wui_tk_latency_probe_shm_completed(probe) == id;
-            shown = presentation && wui_tk_latency_probe_shm_presented(probe) == id;
+            committed = wsap_latency_probe_shm_completed(probe) == id;
+            shown = presentation && wsap_latency_probe_shm_presented(probe) == id;
             if (committed && (!presentation || shown)) break;
             sleep_ns(50000);
         }
@@ -463,14 +464,14 @@ int main(int argc, char **argv)
         uint32_t presentation_flags = shown ? probe->presentation_flags : 0;
         if (committed) memcpy(t + 1, probe->stage_ns, sizeof(probe->stage_ns));
         if (shown) {
-            t[6] = presentation_flags & WUI_TK_LATENCY_PRESENTATION_VSYNC
+            t[6] = presentation_flags & WSAP_LATENCY_PRESENTATION_VSYNC
                 ? probe->presentation_ns : probe->presentation_received_ns;
         }
         if (!committed) status = "timeout";
         /* No frame of this sample reached a display. The probe keeps the sample
          * of the last discarded frame, so an older discard is not reported. */
         else if (presentation && !shown &&
-                 wui_tk_latency_probe_shm_discarded(probe) == id)
+                 wsap_latency_probe_shm_discarded(probe) == id)
             status = "discarded";
         else if (presentation && !shown) status = "timeout";
         else if (shown && !refresh_ns) status = "missing-refresh";
@@ -495,8 +496,8 @@ int main(int argc, char **argv)
                         refresh_ns / 1e6);
             }
         }
-        if (!wui_tk_latency_probe_shm_focused(probe) ||
-            wui_tk_latency_probe_shm_focus_losses(probe) != focus_losses) status = "focus-lost";
+        if (!wsap_latency_probe_shm_focused(probe) ||
+            wsap_latency_probe_shm_focus_losses(probe) != focus_losses) status = "focus-lost";
         if (csv) {
             fprintf(csv, "%llu,%d,%s", (unsigned long long)id, i < warmup, status);
             for (int j = 0; j < 7; j++) fprintf(csv, ",%llu", (unsigned long long)t[j]);
@@ -517,7 +518,7 @@ int main(int argc, char **argv)
                 double frames = (double)(t[6] - start) / refresh_ns;
                 if (frames > max_presentation_frames)
                     max_presentation_frames = frames;
-                if (presentation_flags & WUI_TK_LATENCY_PRESENTATION_ZERO_COPY)
+                if (presentation_flags & WSAP_LATENCY_PRESENTATION_ZERO_COPY)
                     zero_copy_presentations++;
             }
         }

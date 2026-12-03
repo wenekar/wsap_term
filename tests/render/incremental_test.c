@@ -20,7 +20,7 @@
  * fresh and repaint frames.
  *
  * The whole walk runs three times: with the scroll method that the
- * renderer picks from cost (WSAP_RENDER_SCROLL=auto), with every scroll
+ * renderer picks from cost (WUI_TK_RENDER_SCROLL=auto), with every scroll
  * moved, and with every scroll painted. Pixels and damage must match in
  * all three.
  *
@@ -591,7 +591,7 @@ int main(void)
     static const char *const scroll_modes[] = { "auto", "move", "paint" };
     for (unsigned m = 0; m < sizeof(scroll_modes) / sizeof(scroll_modes[0]); m++) {
         /* The renderer reads the value once, in renderer_create(). */
-        setenv("WSAP_RENDER_SCROLL", scroll_modes[m], 1);
+        setenv("WUI_TK_RENDER_SCROLL", scroll_modes[m], 1);
         printf("scroll method: %s\n", scroll_modes[m]);
         for (unsigned i = 0; i < sizeof(cfgs) / sizeof(cfgs[0]); i++) {
             struct config c = cfgs[i];
@@ -600,7 +600,7 @@ int main(void)
             run(&c, big);
         }
     }
-    unsetenv("WSAP_RENDER_SCROLL");
+    unsetenv("WUI_TK_RENDER_SCROLL");
     test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();

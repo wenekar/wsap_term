@@ -11,6 +11,7 @@
 #include "session/session.h"
 
 #include "pty/shell.h"
+#include "runtime/latency_probe.h"
 #include "wsap_vtcore/unicode/unicode.h"
 
 #include <wui_tk/platform.h>
@@ -235,7 +236,7 @@ static void on_ring_data(void *ud, int fd, const char *buf, size_t len)
         s->newline_fd = fd;
     }
     session_feed(s, buf, len);
-    wui_tk_latency_probe_scan_output(buf, len);
+    wsap_latency_probe_scan_output(buf, len);
 }
 
 /* Runs on the loop thread: it applies the queued host events and asks for a
@@ -442,7 +443,7 @@ bool session_write_bytes(struct session *s, const char *data, size_t len)
         fprintf(stderr, "[%s] failed to queue terminal input\n", s->app_id ? s->app_id : "");
         return false;
     }
-    wui_tk_latency_probe_stage(WUI_TK_LATENCY_STAGE_PTY_WRITTEN);
+    wsap_latency_probe_stage(WSAP_LATENCY_STAGE_PTY_WRITTEN);
     return true;
 }
 

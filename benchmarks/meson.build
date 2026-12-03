@@ -42,6 +42,7 @@ if system == 'linux' or system == 'darwin'
     executable(
         'input-latency-bench',
         latency_src,
+        link_with: latency_probe_lib,
         dependencies: latency_deps,
         c_args: latency_args,
         include_directories: [inc, include_directories('.')],

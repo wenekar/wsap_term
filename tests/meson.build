@@ -16,6 +16,7 @@ test_cases = [
     ['session-drain-flood-test', files('session/drain_flood_test.c'), [session_lib], deps],
     ['app-reload-test', files('app/reload_test.c'), [app_lib], deps],
     ['app-input-reload-test', files('app/input_reload_test.c'), [app_lib], deps],
+    ['latency-probe-test', files('app/latency_probe_test.c'), [latency_probe_lib], [thread_dep]],
     ['drop-test', files('terminal/drop_test.c'), [app_lib], deps],
     ['terminal-drop-content-test', files('terminal/drop_content_test.c'), [app_lib], deps],
     ['terminal-accessibility-test', files('terminal/accessibility_test.c'), [app_lib], deps],
@@ -149,7 +150,7 @@ isa_tests = [
 ]
 
 standalone_tests = [
-    'pty-fast-test', 'render-test', 'font-test', 'font-coretext-test',
+    'pty-fast-test', 'latency-probe-test', 'render-test', 'font-test', 'font-coretext-test',
     'resize-alloc-test', 'window-compose-test',
     'render-plan-test', 'render-decor-test', 'render-cache-test',
     'render-raster-test', 'render-damage-test', 'render-incremental-test',
