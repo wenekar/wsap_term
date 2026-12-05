@@ -205,6 +205,11 @@ static void test_sixel(void)
     feed(t, "\033[2;3H\033[X");
     assert(r.erases == before + 2 && r.last_erase.action == WSAP_VTCORE_GRAPHICS_ERASE &&
            !r.last_erase.sixel_only);
+    /* A run of colored characters erases the cells it covers. */
+    feed(t, "\033[2;3H\033[38;5;1mA\033[38;5;2mB");
+    assert(r.erases == before + 3 && r.last_erase.sixel_only &&
+           r.last_erase.source_pos.x == 2 && r.last_erase.source_pos.y == 1 &&
+           r.last_erase.source_size.x == 2 && r.last_erase.source_size.y == 1);
     wsap_vtcore_free(t);
 }
 

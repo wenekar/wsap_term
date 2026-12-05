@@ -2653,6 +2653,36 @@ static void test_c0_ends_utf8_sequence(void)
     }
 }
 
+/* Short rows from the line streams share one copy of the text. Colors printed
+ * at the end of one row must not change the rows below it. */
+static void test_bulk_rows_take_color_runs(void)
+{
+    static const char *const edits[] = {
+        "\033[2;5H\033[38;5;1mW\033[38;5;2mX\033[38;5;3mY\033[38;5;4mZ",
+        "\033[3;5H\033[38;2;1;2;3mW\033[48;2;4;5;6mX\033[38;2;7;8;9mY\033[m",
+        "\033[2;5H\033[31mW\033[32mX\033[33mY\033[34mZ",
+    };
+    char flood[2048];
+    size_t n = 0;
+    for (int i = 0; n + 8 < sizeof(flood); i++)
+        n += (size_t)snprintf(flood + n, sizeof(flood) - n, "%c%c%c%c\r\n",
+                              'a' + i % 26, 'a' + i % 26, 'a' + i % 26, 'a' + i % 26);
+    for (size_t k = 0; k < sizeof(edits) / sizeof(edits[0]); k++) {
+        struct wsap_vtcore *bulk = tt_new(20, 5);
+        struct wsap_vtcore *bytes = tt_new(20, 5);
+        tt_write(bulk, flood, n);
+        write_seq(bytes, flood);
+        tt_puts(bulk, edits[k]);
+        write_seq(bytes, edits[k]);
+        assert_same_screen(bulk, bytes);
+        wsap_vtcore_scroll(bulk, 5);
+        wsap_vtcore_scroll(bytes, 5);
+        assert_same_screen(bulk, bytes);
+        wsap_vtcore_free(bulk);
+        wsap_vtcore_free(bytes);
+    }
+}
+
 static void test_bulk_rows_survive_edits(void)
 {
     enum { COLS = 40, ROWS = 6 };
@@ -3909,6 +3939,7 @@ int main(void)
     test_snapshot_follows_new_terminal();
     test_snapshot_null_and_range();
     test_bulk_rows_survive_edits();
+    test_bulk_rows_take_color_runs();
     test_host_name_rejected();
 
     assert(!strcmp(WSAP_VTCORE_UNICODE_DATA_VERSION, "18.0.0"));

@@ -348,6 +348,9 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                     // Stop before the last column, where the general path prints and
                     // sets pending_wrap.
                     struct text_row *tr = &row->text;
+                    // A row from the line streams can point into text that the
+                    // next rows share. Copy it to the row's own storage first.
+                    text_row_unshare(tr);
                     uint8_t *text = tr->text;
                     int text_len = tr->text_len;
                     struct hist_runs *r = &tr->runs;
@@ -389,6 +392,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                         if (cx > row->len)
                             row->len = (uint16_t)cx;
                         row->version++;
+                        sc_graphics_overwrite(t, row, t->cursor_x, t->cursor_y, cx - t->cursor_x);
                         t->last_char = last_char;
                         t->cursor_x = cx;
                         if (p + 2 <= end && p[0] == '\033' && p[1] == '[') {
@@ -442,6 +446,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                     if (row_dirty) {
                         row->len = (uint16_t)row_len;
                         row->version++;
+                        sc_graphics_overwrite(t, row, t->cursor_x, t->cursor_y, cx - t->cursor_x);
                         t->last_char = last_char;
                         if (cx < cols) {
                             t->cursor_x = cx;

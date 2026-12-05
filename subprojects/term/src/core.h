@@ -369,6 +369,8 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
         struct text_row *tr = &row->text;
         if (WSAP_VTCORE_EXPECT(cx != tr->cells || !tr->cells || cx + 1 == cols, 0))
             return sc_text_ascii(t, &ch, 1, pen) == 1;
+        text_row_unshare(tr);
+        sc_graphics_overwrite(t, row, cx, t->cursor_y, 1);
         tr->text[tr->text_len++] = (uint8_t)ch;
         tr->cells++;
         hist_runs_add_pen(&tr->runs, pen, 1);
