@@ -257,6 +257,39 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
     return take;
 }
 
+/* Append an ASCII run to a row that is already a text row. The caller has
+ * checked that the cursor sits at the end of the row's cells. */
+static inline bool sc_text_append_fast(struct wsap_vtcore *t, const char *s, int n,
+                                       struct text_pen pen)
+{
+    if (WSAP_VTCORE_EXPECT(t->pending_wrap || t->insert_mode || t->lr_margin_mode ||
+                         t->inverse, 0))
+        return false;
+    struct srow *row = wsap_vtcore_row(t, t->cursor_y);
+    if (WSAP_VTCORE_EXPECT(row->kind != ROW_TEXT, 0))
+        return false;
+    struct text_row *tr = &row->text;
+    if (WSAP_VTCORE_EXPECT(t->cursor_x != tr->cells, 0))
+        return false;
+    int avail = t->cols - t->cursor_x;
+    if (WSAP_VTCORE_EXPECT(n > avail, 0))
+        return false;
+    text_row_unshare(tr);
+    sc_graphics_overwrite(t, row, t->cursor_x, t->cursor_y, n);
+    memcpy(tr->text + tr->text_len, s, (size_t)n);
+    tr->text_len = (uint16_t)(tr->text_len + n);
+    tr->cells = (uint16_t)(tr->cells + n);
+    hist_runs_add_pen(&tr->runs, pen, (uint32_t)n);
+    if (pen.sl >> 16)
+        tr->flags |= HLINE_HAS_LINK;
+    if (tr->cells > row->len)
+        row->len = tr->cells;
+    row->version++;
+    t->last_char = (unsigned char)s[n - 1];
+    sc_text_advance(t, t->cursor_x, n, avail);
+    return true;
+}
+
 static inline void sc_print_ascii(struct wsap_vtcore *t, const char *s, int n)
 {
     struct text_pen pen = wsap_vtcore_text_pen(t);

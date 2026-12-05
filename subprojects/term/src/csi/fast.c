@@ -836,7 +836,9 @@ tail:
                 flags_pad = wsap_vtcore_flags_pad(t);
                 flags_ok = true;
             }
-            if (!sc_ascii_fast(t, p, run, (struct text_pen){ fg, bg, flags_pad }))
+            struct text_pen tail_pen = { fg, bg, flags_pad };
+            if (!sc_text_append_fast(t, p, run, tail_pen) &&
+                !sc_ascii_fast(t, p, run, tail_pen))
                 sc_print_ascii(t, p, run);
             p += run;
         }
