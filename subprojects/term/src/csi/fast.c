@@ -222,11 +222,14 @@ static int scan_long_ascii_run(const char *p, int len)
  * a scalar check of the first bytes avoids the vector scan for it. */
 static inline int tail_ascii_run(const char *p, int limit)
 {
+    /* A run that reaches the vector width is scanned from the start. The
+     * scalar prologue only pays off for a run that ends inside the first
+     * vector, which is one character before the next escape. */
+    if (WSAP_VTCORE_EXPECT(limit >= 16, 1))
+        return scan_long_ascii_run(p, limit);
     int run = 1;
-    while (run < limit && run < 16 && (unsigned char)(p[run] - 0x20) < 0x5f)
+    while (run < limit && (unsigned char)(p[run] - 0x20) < 0x5f)
         run++;
-    if (run == 16 && run < limit)
-        run += scan_long_ascii_run(p + run, limit - run);
     return run;
 }
 
