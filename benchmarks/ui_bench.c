@@ -82,46 +82,44 @@ static void bench_scene(void)
 
 static void bench_layout(void)
 {
-    wui_tk_box root, rows[16];
+    wui_tk_widget *root = wui_tk_column_new(NULL);
+    assert(root);
     struct wui_tk_widget children[64];
     wui_tk_css_sheet sheet = {0};
     assert(wui_tk_css_parse(&sheet,
                             WUI_TK_LIT(".bench-root { gap: 4px; padding: 8px; }"
                                        ".bench-row { gap: 2px; }")) == WUI_TK_OK);
-    wui_tk_box_init(&root);
-    wui_tk_box_set_direction(&root, WUI_TK_BOX_COLUMN);
-    wui_tk_widget_set_style_identity(&root.widget, "bench-root", NULL, "box");
+    wui_tk_widget_set_style_identity(root, "bench-root", NULL, "box");
     for (int r = 0; r < 16; r++) {
-        wui_tk_box_init(&rows[r]);
-        wui_tk_box_set_direction(&rows[r], WUI_TK_BOX_ROW);
-        wui_tk_widget_set_style_identity(&rows[r].widget, "bench-row", NULL, "box");
-        wui_tk_widget_add_child(&root.widget, &rows[r].widget);
+        wui_tk_widget *row = wui_tk_row_new(root);
+        assert(row);
+        wui_tk_widget_set_style_identity(row, "bench-row", NULL, "box");
         for (int c = 0; c < 4; c++) {
             struct wui_tk_widget *child = &children[r * 4 + c];
             wui_tk_widget_init(child, NULL, NULL);
             wui_tk_widget_set_fixed_size(child, (wui_tk_vec2i){ .x = 80, .y = 24 });
-            wui_tk_widget_add_child(&rows[r].widget, child);
+            wui_tk_widget_add_child(row, child);
         }
     }
     wui_tk_rect2i bounds = { .width = 1024, .height = 768 };
     wui_tk_surface surface = {0};
     wui_tk_surface_init(&surface, NULL, NULL);
     wui_tk_surface_set_sheet(&surface, &sheet);
-    wui_tk_surface_set_root(&surface, &root.widget);
+    wui_tk_surface_set_root(&surface, root);
     wui_tk_surface_resize(&surface, wui_tk_rect2i_size(bounds));
     /* The public path adds the invalidate call and the bounds test of place to
      * each iteration. A comparison with a build that calls the tree layout
      * function once measures those calls too. */
     BENCH_RUN("layout/16x4", 1000, {
         for (int i = 0; i < 1000; i++) {
-            wui_tk_widget_measure(&root.widget,
+            wui_tk_widget_measure(root,
                                   (wui_tk_constraints){ .max = wui_tk_rect2i_size(bounds) });
-            wui_tk_widget_invalidate_flags(&root.widget, WUI_TK_WIDGET_INVALIDATE_LAYOUT);
-            wui_tk_widget_place(&root.widget, bounds);
+            wui_tk_widget_invalidate_flags(root, WUI_TK_WIDGET_INVALIDATE_LAYOUT);
+            wui_tk_widget_place(root, bounds);
         }
     });
     wui_tk_surface_destroy(&surface);
-    wui_tk_widget_destroy(&root.widget);
+    wui_tk_widget_destroy(root);
     wui_tk_css_sheet_destroy(&sheet);
 }
 

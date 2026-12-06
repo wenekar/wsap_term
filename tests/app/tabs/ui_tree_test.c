@@ -161,7 +161,8 @@ static wui_tk_ui_event make_pointer(wui_tk_pointer_kind kind,
 
 static wui_tk_list *menu_list(wui_tk_yasl_window *w, int depth)
 {
-    return &wui_tk_yasl_ui_menu(w)->levels[depth].list;
+    wui_tk_widget *level = wui_tk_menu_level_widget(wui_tk_yasl_ui_menu(w), depth);
+    return wui_tk_list_of(wui_tk_widget_child_at(level, 0));
 }
 
 static void composed_root_exists_test(void)
@@ -185,9 +186,9 @@ static void layout_places_children_test(void)
 
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
-    assert(tab_h == wui_tk_tabbar_bar_height(&tabs->tabbar));
+    assert(tab_h == wui_tk_tabbar_bar_height(tabs->tabbar));
 
-    wui_tk_widget *tb = wui_tk_tabbar_widget(&tabs->tabbar);
+    wui_tk_widget *tb = wui_tk_tabbar_widget(tabs->tabbar);
     assert(tb->bounds.x == 0 && tb->bounds.y == 0);
     assert(tb->bounds.width == viewport.x && tb->bounds.height == tab_h);
 
@@ -261,7 +262,7 @@ static void titlebar_overlay_strip_test(void)
     settle_tabbar(w, viewport);
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     int strip = app_tabs_bar_height(w);
-    assert(strip == wui_tk_max_i32(tb.height, wui_tk_tabbar_bar_height(&tabs->tabbar)));
+    assert(strip == wui_tk_max_i32(tb.height, wui_tk_tabbar_bar_height(tabs->tabbar)));
     assert(wui_tk_yasl_window_titlebar_style(w) == WUI_TK_YASL_TITLEBAR_BUTTONS);
     content = terminal_widget(app_tabs_active(w));
     assert(content->bounds.y == strip && content->bounds.height == viewport.y - strip);
@@ -269,12 +270,12 @@ static void titlebar_overlay_strip_test(void)
     wui_tk_rect2i r;
     int right = 0;
     for (int i = 0; i < 2; i++) {
-        assert(wui_tk_tabbar_tab_rect(&tabs->tabbar, i, &r));
+        assert(wui_tk_tabbar_tab_rect(tabs->tabbar, i, &r));
         assert(r.x >= inset && r.y >= 0 && r.y + r.height <= strip);
         assert(areas_avoid(w, r));
         right = wui_tk_max_i32(right, r.x + r.width);
     }
-    assert(wui_tk_tabbar_new_tab_rect(&tabs->tabbar, &r) && areas_avoid(w, r));
+    assert(wui_tk_tabbar_new_tab_rect(tabs->tabbar, &r) && areas_avoid(w, r));
     right = wui_tk_max_i32(right, r.x + r.width);
     /* The window buttons, the gap before the tabs, and the empty strip end
      * move the window. */
@@ -288,8 +289,8 @@ static void titlebar_overlay_strip_test(void)
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     assert(wui_tk_yasl_window_titlebar_style(w) == WUI_TK_YASL_TITLEBAR_SYSTEM);
     int bar = app_tabs_bar_height(w);
-    assert(bar > 0 && bar == wui_tk_tabbar_bar_height(&tabs->tabbar));
-    assert(wui_tk_tabbar_widget(&tabs->tabbar)->bounds.x == 0);
+    assert(bar > 0 && bar == wui_tk_tabbar_bar_height(tabs->tabbar));
+    assert(wui_tk_tabbar_widget(tabs->tabbar)->bounds.x == 0);
     assert(terminal_widget(app_tabs_active(w))->bounds.y == bar);
     wui_tk_yasl_window_titlebar_areas(w, &n);
     assert(n == 0);
@@ -357,7 +358,7 @@ static void tabbar_scene_in_chrome_test(void)
         .surface = wui_tk_yasl_ui_surface(w),
         .scene = &composed,
     };
-    wui_tk_widget *tabbar = wui_tk_tabbar_widget(&tabs->tabbar);
+    wui_tk_widget *tabbar = wui_tk_tabbar_widget(tabs->tabbar);
     int first, last;
     int ops = subtree_ops(&view, tabbar, &first, &last);
     assert(ops > 0);
@@ -413,12 +414,12 @@ static void palette_scene_at_rect_test(void)
     assert(app_tabs_new(w));
 
     wui_tk_palette_cmd cmds[1] = { { .label = "Test Command", .action = 1 } };
-    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 1));
+    assert(wui_tk_cmd_palette_open(tabs->palette, cmds, 1));
 
     static wui_tk_scene composed;
     assert(wui_tk_surface_build_scene(wui_tk_yasl_ui_surface(w), &composed) == WUI_TK_OK);
 
-    wui_tk_widget *palette = wui_tk_cmd_palette_widget(&tabs->palette);
+    wui_tk_widget *palette = wui_tk_cmd_palette_widget(tabs->palette);
     wui_tk_rect2i prect = palette->bounds;
     /* The palette is centered, so a zero size means it is invisible. */
     assert(prect.width > 0 && prect.height > 0);
@@ -456,7 +457,7 @@ static void dispatch_reaches_tabbar_test(void)
     int tab_h = app_tabs_bar_height(w);
     assert(tab_h > 0);
     wui_tk_rect2i tab0_rect;
-    assert(wui_tk_tabbar_tab_rect(&tabs->tabbar, 0, &tab0_rect));
+    assert(wui_tk_tabbar_tab_rect(tabs->tabbar, 0, &tab0_rect));
 
     wui_tk_ui_event ev = make_pointer(WUI_TK_POINTER_PRESS, center(tab0_rect), 0);
     assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
@@ -551,14 +552,13 @@ static void palette_text_event_updates_query_test(void)
         { .label = "Alpha", .action = 1 },
         { .label = "Beta", .action = 2 },
     };
-    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 2));
-    wui_tk_widget *input = wui_tk_input_widget(&tabs->palette.input);
+    assert(wui_tk_cmd_palette_open(tabs->palette, cmds, 2));
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
-    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) == input);
+    assert(wui_tk_input_of(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w))));
 
     wui_tk_ui_event ev = wui_tk_ui_event_text("z", 1, 0);
     assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(w), &ev));
-    assert(!strcmp(wui_tk_cmd_palette_query(&tabs->palette), "z"));
+    assert(!strcmp(wui_tk_cmd_palette_query(tabs->palette), "z"));
 
     close_terminal_window(w, &a);
 }
@@ -787,13 +787,13 @@ static void surface_tick_reaches_tabbar_test(void)
     assert(app_tabs_new(w));
 
     uint64_t now = wui_tk_yasl_window_frame_time_ms(w);
-    int steady = wui_tk_tabbar_steady_height(&tabs->tabbar);
+    int steady = wui_tk_tabbar_steady_height(tabs->tabbar);
     assert(steady > 0);
     assert(wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), now + WUI_TK_TABBAR_RESIZE_ANIM_MS / 2));
-    int growing = wui_tk_tabbar_height(&tabs->tabbar);
+    int growing = wui_tk_tabbar_height(tabs->tabbar);
     assert(growing > 0 && growing < steady);
     wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), now + WUI_TK_TABBAR_RESIZE_ANIM_MS);
-    assert(wui_tk_tabbar_height(&tabs->tabbar) == steady);
+    assert(wui_tk_tabbar_height(tabs->tabbar) == steady);
 
     close_terminal_window(w, &a);
 }
@@ -845,11 +845,11 @@ static void chrome_is_in_widget_tree_test(void)
     struct terminal *content = app_tabs_active(w);
 
     wui_tk_widget *root = &tabs->root;
-    wui_tk_widget *palette = wui_tk_cmd_palette_widget(&tabs->palette);
+    wui_tk_widget *palette = wui_tk_cmd_palette_widget(tabs->palette);
     assert(rebuild_child(wui_tk_yasl_ui_root(w), w, 0) == root);
     wui_tk_widget *sv = terminal_widget(content);
     assert(rebuild_child(root, w, 0) == sv);
-    assert(rebuild_child(root, w, 1) == wui_tk_tabbar_widget(&tabs->tabbar));
+    assert(rebuild_child(root, w, 1) == wui_tk_tabbar_widget(tabs->tabbar));
     assert(rebuild_child(sv, w, 0) == terminal_input_widget(content));
     assert(wui_tk_widget_child_count(root) == 2);
     /* The tab preview and the palette float above the root. The surface
@@ -857,13 +857,13 @@ static void chrome_is_in_widget_tree_test(void)
     wui_tk_surface *screen = wui_tk_yasl_ui_surface(w);
     assert(wui_tk_surface_overlay_count(screen) == 2);
     assert(wui_tk_surface_overlay_at(screen, 0) ==
-           wui_tk_tab_preview_widget(&tabs->preview));
+           wui_tk_tab_preview_widget(tabs->preview));
     assert(wui_tk_surface_overlay_at(screen, 1) == palette);
     assert(wui_tk_widget_is_hidden(palette));
     wui_tk_palette_cmd cmd = { .label = "Test", .action = 1 };
-    assert(wui_tk_cmd_palette_open(&tabs->palette, &cmd, 1));
+    assert(wui_tk_cmd_palette_open(tabs->palette, &cmd, 1));
     assert(!wui_tk_widget_is_hidden(palette));
-    wui_tk_cmd_palette_close(&tabs->palette);
+    wui_tk_cmd_palette_close(tabs->palette);
     assert(wui_tk_widget_is_hidden(palette));
 
     app_tabs_select(w, 0);
@@ -1061,7 +1061,7 @@ static void bar_press_keeps_tab_focus_test(void)
     settle_tabbar(w, viewport);
     app_tabs_select(w, 0);
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
-    wui_tk_widget *bar = wui_tk_tabbar_widget(&tabs->tabbar);
+    wui_tk_widget *bar = wui_tk_tabbar_widget(tabs->tabbar);
     struct terminal *content = app_tabs_active(w);
 
     wui_tk_surface_focus(wui_tk_yasl_ui_surface(w), bar);

@@ -89,7 +89,7 @@ static void show_incoming(wui_tk_yasl_window *w, bool active, wui_tk_vec2i pos)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     if (tabs && wui_tk_yasl_window_surface(w))
-        wui_tk_tabbar_set_external_drag(&tabs->tabbar, active, pos);
+        wui_tk_tabbar_set_external_drag(tabs->tabbar, active, pos);
 }
 
 static void set_over(struct app_tab_flight *f, wui_tk_yasl_window *w)
@@ -112,7 +112,7 @@ static uint32_t *drag_image_pixels(wui_tk_yasl_window *w, int index,
             ? &tabs->preview_image : NULL;
     wui_tk_scene scene = {0};
     wui_tk_vec2i size, hotspot;
-    if (!wui_tk_tabbar_build_drag_scene(&tabs->tabbar, index, thumb, &scene,
+    if (!wui_tk_tabbar_build_drag_scene(tabs->tabbar, index, thumb, &scene,
                                         &size, &hotspot))
         return NULL;
     uint32_t *pixels = NULL;
@@ -195,7 +195,7 @@ bool app_tabs_drag_begin(wui_tk_yasl_window *w, int index, wui_tk_vec2i grab)
     free(pixels);
     if (!started)
         return false;
-    wui_tk_tab_preview_hide(&tabs->preview);
+    wui_tk_tab_preview_hide(tabs->preview);
     if (carrying)
         carry(w, m, index);
     else
@@ -210,7 +210,7 @@ static bool tab_drop(wui_tk_yasl_window *w, struct app_tab_model *m,
     if (!tabs || !wui_tk_yasl_window_surface(w))
         return false;
     show_incoming(w, true, pos);
-    int slot = wui_tk_tabbar_external_slot(&tabs->tabbar);
+    int slot = wui_tk_tabbar_external_slot(tabs->tabbar);
     if (slot < 0) {
         show_incoming(w, false, pos);
         return false;

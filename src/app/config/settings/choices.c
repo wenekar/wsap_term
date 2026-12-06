@@ -47,8 +47,8 @@ static bool build_spec(struct settings_choices *choices, const char *key,
         const char *label = !strcmp(value, "true") ? "On" :
             !strcmp(value, "false") ? "Off" : value;
         items[kept++] = (wui_tk_dropdown_item){
-            .label = wui_tk_cstr(label),
-            .value = wui_tk_cstr(value),
+            .label = label,
+            .value = value,
         };
     }
     choices->count = kept;
@@ -88,10 +88,10 @@ static bool build_font(struct settings_choices *choices, wui_tk_font_session *fo
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (wui_tk_dropdown_item){ WUI_TK_LIT("Default font"), WUI_TK_LIT("") };
-    items[1] = (wui_tk_dropdown_item){ WUI_TK_LIT("System monospace"), WUI_TK_LIT("monospace") };
+    items[0] = (wui_tk_dropdown_item){ "Default font", "" };
+    items[1] = (wui_tk_dropdown_item){ "System monospace", "monospace" };
     for (size_t i = 0; i < string_count; i++)
-        items[i + 2] = (wui_tk_dropdown_item){ wui_tk_cstr(strings[i]), wui_tk_cstr(strings[i]) };
+        items[i + 2] = (wui_tk_dropdown_item){ strings[i], strings[i] };
     choices->count = string_count + 2;
     return true;
 }
@@ -114,9 +114,9 @@ static bool build_locale(struct settings_choices *choices)
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (wui_tk_dropdown_item){ wui_tk_cstr(choices->heading), WUI_TK_LIT("") };
+    items[0] = (wui_tk_dropdown_item){ choices->heading, "" };
     for (size_t i = 0; i < string_count; i++)
-        items[i + 1] = (wui_tk_dropdown_item){ wui_tk_cstr(strings[i]), wui_tk_cstr(strings[i]) };
+        items[i + 1] = (wui_tk_dropdown_item){ strings[i], strings[i] };
     choices->count = string_count + 1;
     return true;
 }
@@ -128,14 +128,14 @@ static bool build_theme(struct settings_choices *choices, wui_tk_look *look)
     if (!items)
         return false;
     choices->items = items;
-    items[0] = (wui_tk_dropdown_item){ WUI_TK_LIT("Default"), WUI_TK_LIT("") };
+    items[0] = (wui_tk_dropdown_item){ "Default", "" };
     for (size_t i = 1; i < count; i++) {
         wui_tk_look_theme theme = {0};
         if (!wui_tk_look_theme_at(look, i - 1, &theme)) {
             choices->count = i;
             return true;
         }
-        items[i] = (wui_tk_dropdown_item){ theme.label, theme.name };
+        items[i] = (wui_tk_dropdown_item){ theme.label.data, theme.name.data };
     }
     choices->count = count;
     return true;

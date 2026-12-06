@@ -66,7 +66,7 @@ int app_tabs_active_index(const wui_tk_yasl_window *w)
 
 static int bar_css_height(const struct app_tabs *tabs)
 {
-    return tabs ? wui_tk_tabbar_bar_height(&tabs->tabbar) : 0;
+    return tabs ? wui_tk_tabbar_bar_height(tabs->tabbar) : 0;
 }
 
 /* Returns the height of the title bar strip of `tabs` with or without the
@@ -131,7 +131,7 @@ void app_tabs_publish(struct app_tabs *tabs)
             .active = i == tabs->active && app_tab_is_live(entry),
         };
     }
-    wui_tk_tabbar_set_tabs(&tabs->tabbar, tabs->labels, n);
+    wui_tk_tabbar_set_tabs(tabs->tabbar, tabs->labels, n);
 }
 
 void app_tabs_mount_content(struct app_tabs *tabs)
@@ -161,7 +161,7 @@ void app_tabs_mount_content(struct app_tabs *tabs)
     tabs->mounted_content = NULL;
     if (want) {
         wui_tk_widget_insert_child(&tabs->root, want,
-                                   wui_tk_tabbar_widget(&tabs->tabbar));
+                                   wui_tk_tabbar_widget(tabs->tabbar));
         tabs->mounted = want;
         tabs->mounted_content = content;
     }
@@ -208,7 +208,7 @@ static int insert_entry(struct app_tabs *tabs, app_tab_id id, int slot)
     }
     if (slot < 0 || slot > tabs->count)
         slot = tabs->count;
-    if (!wui_tk_tabbar_insert_tab(&tabs->tabbar, slot))
+    if (!wui_tk_tabbar_insert_tab(tabs->tabbar, slot))
         return -1;
     memmove(&tabs->ids[slot + 1], &tabs->ids[slot],
             (size_t)(tabs->count - slot) * sizeof(*tabs->ids));
@@ -234,7 +234,7 @@ static app_tab_id detach_entry(struct app_tabs *tabs, int index)
             (size_t)(tabs->count - index - 1) * sizeof(*tabs->ids));
     tabs->count--;
     tabs->ids[tabs->count] = 0;
-    wui_tk_tabbar_remove_tab(&tabs->tabbar, index);
+    wui_tk_tabbar_remove_tab(tabs->tabbar, index);
     if (tabs->active > index)
         tabs->active--;
     else if (tabs->active == index)
@@ -346,7 +346,7 @@ bool app_tabs_new_in(wui_tk_yasl_window *window, const char *cwd)
     tabs->active = slot;
     app_tabs_publish(tabs);
     if (app_tabs_live_count(tabs) > 1)
-        wui_tk_tabbar_begin_open(&tabs->tabbar, slot, wui_tk_yasl_window_frame_time_ms(window));
+        wui_tk_tabbar_begin_open(tabs->tabbar, slot, wui_tk_yasl_window_frame_time_ms(window));
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
     if (wui_tk_yasl_window_surface(window))
@@ -419,7 +419,7 @@ void app_tabs_close(wui_tk_yasl_window *window, int index)
         tabs->active = next_live_entry(tabs, index);
     bool more = app_tabs_live_count(tabs) > 0;
     if (more)
-        wui_tk_tabbar_begin_close(&tabs->tabbar, index, now);
+        wui_tk_tabbar_begin_close(tabs->tabbar, index, now);
     app_tabs_publish(tabs);
     if (!more) {
         app_tabs_mount_content(tabs);
@@ -467,7 +467,7 @@ void app_tabs_reorder(wui_tk_yasl_window *window, int from, int to)
         memmove(&tabs->ids[to + 1], &tabs->ids[to],
                 (size_t)(from - to) * sizeof(*tabs->ids));
     tabs->ids[to] = id;
-    wui_tk_tabbar_move_tab(&tabs->tabbar, from, to);
+    wui_tk_tabbar_move_tab(tabs->tabbar, from, to);
     wui_tk_widget_invalidate_flags(&tabs->root, WUI_TK_WIDGET_INVALIDATE_LAYOUT);
     if (tabs->active == from)
         tabs->active = to;
@@ -539,7 +539,7 @@ bool app_tabs_bind(wui_tk_yasl_window *window, app_tab_id id, int slot)
     tabs->active = at;
     app_tabs_publish(tabs);
     if (app_tabs_live_count(tabs) > 1)
-        wui_tk_tabbar_begin_open(&tabs->tabbar, at, wui_tk_yasl_window_frame_time_ms(window));
+        wui_tk_tabbar_begin_open(tabs->tabbar, at, wui_tk_yasl_window_frame_time_ms(window));
     app_tabs_update_title(tabs);
     app_tabs_relayout(window);
     if (wui_tk_yasl_window_surface(window))
@@ -627,7 +627,7 @@ void app_tabs_set_theme(wui_tk_yasl_window *window,
     if (!tabs || !theme)
         return;
     tabs->spec.theme = theme;
-    wui_tk_tabbar_set_bg_color(&tabs->tabbar, wui_tk_color_from_argb32(theme->bg));
+    wui_tk_tabbar_set_bg_color(tabs->tabbar, wui_tk_color_from_argb32(theme->bg));
     for (int i = 0; i < tabs->count; i++) {
         const struct app_tab *entry = app_tabs_entry(tabs, i);
         if (entry && entry->content && entry->ops->set_theme)

@@ -10,6 +10,7 @@
 
 #include "session/latency_probe.h"
 
+#include <wui_tk/platform.h>
 #include <wui_tk/types.h>
 
 #include <assert.h>
@@ -412,6 +413,35 @@ int main(void)
         wsap_latency_probe_presented(id, 7000000, 7001000, 1000000, 0);
         assert(p->presentation_ns == taken);
     }
+
+    assert(wsap_latency_probe_flags_from_host(0u) == 0u);
+    assert(wsap_latency_probe_flags_from_host(
+               WUI_TK_HOST_PRESENT_VSYNC | WUI_TK_HOST_PRESENT_HW_CLOCK |
+               WUI_TK_HOST_PRESENT_HW_COMPLETION | WUI_TK_HOST_PRESENT_ZERO_COPY |
+               WUI_TK_HOST_PRESENT_FIXED_RATE | WUI_TK_HOST_PRESENT_VARIABLE_RATE) ==
+           (WSAP_LATENCY_PRESENTATION_VSYNC | WSAP_LATENCY_PRESENTATION_HW_CLOCK |
+            WSAP_LATENCY_PRESENTATION_HW_COMPLETION | WSAP_LATENCY_PRESENTATION_ZERO_COPY));
+    assert(wsap_latency_probe_flags_from_host(
+               WUI_TK_HOST_PRESENT_ESTIMATED | WUI_TK_HOST_PRESENT_FIXED_RATE) ==
+           WSAP_LATENCY_PRESENTATION_ESTIMATED);
+    assert(wsap_latency_probe_flags_from_host(
+               WUI_TK_HOST_PRESENT_ESTIMATED | WUI_TK_HOST_PRESENT_VSYNC |
+               WUI_TK_HOST_PRESENT_HW_CLOCK | WUI_TK_HOST_PRESENT_HW_COMPLETION |
+               WUI_TK_HOST_PRESENT_ZERO_COPY) ==
+           (WSAP_LATENCY_PRESENTATION_ESTIMATED | WSAP_LATENCY_PRESENTATION_ZERO_COPY));
+    assert(wsap_latency_probe_flags_from_host(WUI_TK_HOST_PRESENT_UNTRACKED) == 0u);
+
+    start_sample(p, 7);
+    wsap_latency_probe_complete();
+    wsap_latency_probe_presented(
+        7, 130000, 140000, 16666667,
+        wsap_latency_probe_flags_from_host(
+            WUI_TK_HOST_PRESENT_ESTIMATED | WUI_TK_HOST_PRESENT_FIXED_RATE));
+    assert(wsap_latency_probe_shm_presented(p) == 7);
+    assert(p->presentation_ns == 130000);
+    assert(p->presentation_received_ns == 140000);
+    assert(p->presentation_refresh_ns == 16666667);
+    assert(p->presentation_flags == WSAP_LATENCY_PRESENTATION_ESTIMATED);
 
     late_reports_across_requests(p);
 

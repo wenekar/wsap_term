@@ -177,7 +177,7 @@ struct terminal {
     const struct wsap_vtcore *snapshot_term;
     wui_tk_rect2i ime_caret;
 
-    wui_tk_scrollview scrollview;
+    wui_tk_scrollview *scrollview;
     struct terminal_view view;
 
     bool applied_cursor_blink;
@@ -205,7 +205,7 @@ int terminal_row_cell_width(const struct terminal *terminal, int row);
 /* Returns the column count of row `row`, halved on a wide line. */
 int terminal_row_cols(const struct terminal *terminal, int row);
 
-void terminal_view_init(struct terminal *terminal);
+bool terminal_view_init(struct terminal *terminal);
 void terminal_view_attach(struct terminal *terminal);
 wui_tk_rect2i terminal_view_rect(const struct terminal *terminal);
 wui_tk_vec2i terminal_cell_at(const struct terminal *terminal,

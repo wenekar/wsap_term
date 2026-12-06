@@ -41,14 +41,7 @@ frequency estimates, or inferred core-cycle counts are involved.
 
 - **Injection → submission:** immediately before the first synthetic input
   event write until the present call for the matching frame returns.
-- **Injection → presentation:** the timestamp of the frame that a display
-  reported, when the window layer gives presentation feedback. On macOS the Metal drawable reports
-  `presentedTime`, which is the time of the display commit. When the frame is
-  not paced, the benchmark uses the local time of the presented callback.
-  That time is an upper bound on presentation completion. It can overstate
-  latency by the time spent waiting for and dispatching the event. No path
-  measures panel response or physical key-to-photon latency. Hardware keyboard
-  scanning and USB transport are outside the interval.
+- **Injection → presentation:** the timestamp of the frame that a display reported, when the window host or renderer supplies presentation feedback. On Linux, `wui_tk` reports Wayland CPU frames via `wp_presentation`, Wayland Vulkan frames via `VK_EXT_present_timing`, X11 CPU frames via `PresentPixmap`, and X11 Vulkan frames via `VK_EXT_present_timing` (marked `ESTIMATED`); on macOS, the Metal drawable reports `presentedTime`, which is the time of the display commit. When `WSAP_LATENCY_PRESENTATION_VSYNC` is clear (unpaced frames, headless compositors that do not set any kind bits, or `ESTIMATED` reports), the benchmark uses the local feedback receipt time (`received_ns`). That receipt time is an upper bound on presentation completion and can overstate latency by event-wait and dispatch delay. No path measures panel response or physical key-to-photon latency, and hardware keyboard scanning and USB transport lie outside the measured interval.
 - **Stages:** input delivery to the terminal key callback; encoding and input
   queue submission; PTY transport plus helper scheduling, echo and VT parsing;
   wait before rendering; rendering and frame submission. The five stage
@@ -64,15 +57,7 @@ frequency estimates, or inferred core-cycle counts are involved.
   fullscreen style mask on macOS. Fullscreen does not guarantee direct
   scanout. The compositor also checks the buffer and output.
 
-The output reports min, mean, nearest-rank p50/p95/p99, and max in milliseconds.
-The window layer of Wayland reports no presentation feedback. A Wayland run
-therefore never reports presentation, and the benchmark prints
-`presentation: unavailable; submission only`. The macOS Metal path reports
-feedback when a display presents the frame. A session with no presentation
-(remote, occluded, or headless) reports submissions only. The presentation
-measurements above apply only when a window layer reports feedback. Missing
-feedback or refresh data then fails the run instead of producing an unverified
-frame count.
+The output reports min, mean, nearest-rank p50/p95/p99, and max in milliseconds. On Linux, `wui_tk` reports presentation feedback for Wayland CPU (`wp_presentation`), Wayland Vulkan (`VK_EXT_present_timing` with `VK_KHR_present_id2` and `VK_KHR_calibrated_timestamps`), X11 CPU (`PresentPixmap`), and X11 Vulkan (`VK_EXT_present_timing`, marked `ESTIMATED`); on macOS, the Metal path reports drawable presentation feedback. A session or backend without a presentation source (such as a Wayland compositor without `wp_presentation`, a Vulkan driver without `VK_EXT_present_timing` such as lavapipe, or a remote or occluded session that does not present frames) prints `presentation: unavailable; submission only` and reports submissions only. When the host reports presentation feedback, missing feedback or a zero refresh interval fails the run instead of producing an unverified frame count. Under headless Sway or headless Weston, `wp_presentation` reports feedback with presentation flags set to `0`, so the benchmark uses feedback receipt time (`received_ns`).
 
 ## Workload and attribution
 
@@ -85,7 +70,7 @@ benchmark's line-discipline echo workload or an interactive shell prompt.
 
 The probe recognizes the complete sequence marker and its following printable character
 after VT parsing, including markers split across PTY reads, on both direct-read and ring-buffer paths.
-Only a render following that response can publish the sample. The Metal presentation handler captures the corresponding sample number before the frame leaves the loop. Unrelated
+Only a render following that response can publish the sample. The window host or renderer captures the corresponding sample number through `begin_present` before the frame leaves the loop. Unrelated
 redraws, old responses, and delayed feedback from earlier samples cannot
 complete the current request. Release/acquire publication makes each result
 immutable until the next request. One request is outstanding at a time.
@@ -108,15 +93,7 @@ samples.
 
 ## CSV and comparisons
 
-CSV includes warmup rows, sequence number, status, seven absolute nanosecond
-timestamps, and presentation flags. The presentation timestamp column uses
-feedback time for vsync and local event receipt time for async mode. Zero
-timestamps denote unavailable stages in failed rows, or unsupported presentation. Subtract adjacent
-columns to analyze individual stage delays. Presentation flags carry the
-protocol bitmask: 1 = vsync, 2 = hardware clock, 4 = hardware completion,
-8 = zero-copy. These describe the reported timing quality. The macOS Metal path
-sets only bit 1, and it sets that bit only when the layer paces its
-presentation. The other bits stay zero there.
+CSV includes warmup rows, sequence number, status, seven absolute nanosecond timestamps, and presentation flags. The presentation timestamp column uses `presented_ns` when `WSAP_LATENCY_PRESENTATION_VSYNC` is set and `received_ns` otherwise (unpaced frames, headless compositors with zero flags, or `ESTIMATED` reports). Zero timestamps denote unavailable stages in failed rows or unsupported presentation. Subtract adjacent columns to analyze individual stage delays. Presentation flags carry the probe bitmask: `1` = vsync, `2` = hardware clock, `4` = hardware completion, `8` = zero-copy, and `256` = estimated. When bit `256` (estimated) is set, bits `1`, `2`, and `4` stay clear because the timestamp records platform scheduling rather than display scanout. The macOS Metal path sets bit `1` when the layer paces presentation and leaves the other bits zero.
 
 For useful before/after comparisons, retain the CSV and record the git revision,
 build options, CPU, compositor/version, refresh rate, display configuration,

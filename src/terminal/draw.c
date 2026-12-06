@@ -28,7 +28,7 @@ bool terminal_cursor_visible(const struct terminal *t, uint64_t now_ms)
 void terminal_show_scrollbar(struct terminal *t)
 {
     if (t)
-        wui_tk_scrollview_flash(&t->scrollview);
+        wui_tk_scrollview_flash(t->scrollview);
 }
 
 void terminal_update_ime(struct terminal *t, const struct wsap_vtcore *term)

@@ -6,7 +6,10 @@
 #include <stdint.h>
 
 #define WSAP_LATENCY_PRESENTATION_VSYNC (1u << 0)
+#define WSAP_LATENCY_PRESENTATION_HW_CLOCK (1u << 1)
+#define WSAP_LATENCY_PRESENTATION_HW_COMPLETION (1u << 2)
 #define WSAP_LATENCY_PRESENTATION_ZERO_COPY (1u << 3)
+#define WSAP_LATENCY_PRESENTATION_ESTIMATED (1u << 8)
 
 typedef enum wsap_latency_stage {
     WSAP_LATENCY_STAGE_KEY_IN = 0,
@@ -44,6 +47,7 @@ void wsap_latency_probe_stage(wsap_latency_stage stage);
 void wsap_latency_probe_scan_output(const char *data, size_t len);
 void wsap_latency_probe_fullscreen(bool fullscreen);
 uint64_t wsap_latency_probe_frame_target(void);
+uint32_t wsap_latency_probe_flags_from_host(uint32_t host_flags);
 void wsap_latency_probe_presented(
     uint64_t sample,
     uint64_t presented_ns,

@@ -234,7 +234,8 @@ struct terminal *terminal_create(wui_tk_yasl_window *window,
         goto fail;
     t->grid = grid;
     session_set_host(&t->session, &SESSION_HOST, t);
-    terminal_view_init(t);
+    if (!terminal_view_init(t))
+        goto fail;
     terminal_view_attach(t);
     return t;
 
@@ -252,7 +253,7 @@ void terminal_destroy(struct terminal *t)
 {
     if (!t)
         return;
-    wui_tk_widget_destroy(&t->scrollview.widget);
+    wui_tk_widget_destroy(wui_tk_scrollview_widget(t->scrollview));
     session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
     free(t->menu_theme_items);
@@ -315,7 +316,7 @@ void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
 
 struct wui_tk_widget *terminal_widget(struct terminal *t)
 {
-    return t ? &t->scrollview.widget : NULL;
+    return t ? wui_tk_scrollview_widget(t->scrollview) : NULL;
 }
 
 struct wui_tk_widget *terminal_input_widget(struct terminal *t)
@@ -517,12 +518,12 @@ void terminal_focus(struct terminal *t, bool focused)
 void terminal_hide_scrollbar(struct terminal *t)
 {
     if (t)
-        wui_tk_scrollview_hide(&t->scrollview);
+        wui_tk_scrollview_hide(t->scrollview);
 }
 
 bool terminal_scrollbar_visible(const struct terminal *t)
 {
-    return t && wui_tk_scrollview_is_shown(&t->scrollview);
+    return t && wui_tk_scrollview_is_shown(t->scrollview);
 }
 
 void terminal_paste(struct terminal *t, const char *text, size_t len)

@@ -23,9 +23,9 @@ struct app_tabs {
     struct app_tabs_spec spec;
 
     wui_tk_widget root;
-    wui_tk_tabbar tabbar;
-    wui_tk_tab_preview preview;
-    wui_tk_cmd_palette palette;
+    wui_tk_tabbar *tabbar;
+    wui_tk_tab_preview *preview;
+    wui_tk_cmd_palette *palette;
     /* The title bar strip of a window whose content covers the system title
      * bar, in surface pixels. Empty without the overlay. */
     wui_tk_rect2i strip;

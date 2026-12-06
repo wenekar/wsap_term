@@ -26,8 +26,8 @@ enum { IDLE, HOVER, TAB_OPEN, MENU, SCENARIO_COUNT = 4, WARMUP = 50 };
 struct fixture {
     wui_tk_surface surface;
     struct wui_tk_widget root;
-    wui_tk_tabbar tabbar;
-    wui_tk_list list;
+    wui_tk_tabbar *tabbar;
+    wui_tk_list *list;
     wui_tk_scene scene;
     wui_tk_damage_tracker damage;
     wui_tk_tab_label tabs[51];
@@ -54,22 +54,20 @@ static bool setup(struct fixture *f, int scenario)
                  scenario == MENU ? "Menu item %02d" : "tab%02d", i);
         f->tabs[i] = (wui_tk_tab_label){ .text = f->names[i], .active = i == 0 };
     }
-    struct wui_tk_widget *child;
     if (scenario == MENU) {
-        wui_tk_list_init(&f->list);
-        child = wui_tk_list_widget(&f->list);
+        f->list = wui_tk_list_new(&f->root);
+        if (!f->list) return false;
     } else {
-        wui_tk_tabbar_init(&f->tabbar);
-        child = wui_tk_tabbar_widget(&f->tabbar);
+        f->tabbar = wui_tk_tabbar_new(&f->root);
+        if (!f->tabbar) return false;
     }
-    if (!wui_tk_widget_add_child(&f->root, child)) return false;
     if (scenario == MENU) {
         wui_tk_list_item items[20];
         for (int i = 0; i < 20; i++)
             items[i] = (wui_tk_list_item){ .label = f->names[i], .action = i };
-        if (!wui_tk_list_set_items(&f->list, items, 20)) return false;
+        if (wui_tk_list_set_items(f->list, items, 20) != WUI_TK_OK) return false;
     } else {
-        wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, scenario == TAB_OPEN ? 50 : 12);
+        wui_tk_tabbar_set_tabs(f->tabbar, f->tabs, scenario == TAB_OPEN ? 50 : 12);
     }
     if (!wui_tk_surface_set_root(&f->surface, &f->root)) return false;
     wui_tk_surface_resize(&f->surface, f->size);
@@ -82,7 +80,7 @@ static bool input(struct fixture *f, int scenario, int frame)
 {
     if (scenario == HOVER) {
         wui_tk_rect2i tab;
-        if (!wui_tk_tabbar_tab_rect(&f->tabbar, frame % 12, &tab)) return false;
+        if (!wui_tk_tabbar_tab_rect(f->tabbar, frame % 12, &tab)) return false;
         wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
             .kind = WUI_TK_POINTER_MOTION,
             .pos = { .x = tab.x + tab.width / 2, .y = tab.y + tab.height / 2 },
@@ -91,16 +89,16 @@ static bool input(struct fixture *f, int scenario, int frame)
     }
     if (scenario == TAB_OPEN && frame % WUI_TK_TABBAR_RESIZE_ANIM_MS == 0) {
         if (frame) {
-            if (!wui_tk_tabbar_remove_tab(&f->tabbar, 50)) return false;
-            wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, 50);
+            if (!wui_tk_tabbar_remove_tab(f->tabbar, 50)) return false;
+            wui_tk_tabbar_set_tabs(f->tabbar, f->tabs, 50);
             f->now_ms += 1000;
             wui_tk_surface_tick(&f->surface, f->now_ms);
             wui_tk_surface_prepare(&f->surface);
         }
-        if (!wui_tk_tabbar_insert_tab(&f->tabbar, 50)) return false;
-        wui_tk_tabbar_set_tabs(&f->tabbar, f->tabs, 51);
+        if (!wui_tk_tabbar_insert_tab(f->tabbar, 50)) return false;
+        wui_tk_tabbar_set_tabs(f->tabbar, f->tabs, 51);
         wui_tk_surface_prepare(&f->surface);
-        return wui_tk_tabbar_begin_open(&f->tabbar, 50, f->now_ms);
+        return wui_tk_tabbar_begin_open(f->tabbar, 50, f->now_ms);
     }
     return true;
 }

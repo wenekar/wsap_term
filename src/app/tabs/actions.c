@@ -43,8 +43,8 @@ static void palette_toggle(struct app_tabs *tabs)
     wui_tk_yasl_window *w = tabs->window;
     if (!w || wui_tk_yasl_window_closed(w))
         return;
-    if (wui_tk_cmd_palette_is_open(&tabs->palette)) {
-        wui_tk_cmd_palette_close(&tabs->palette);
+    if (wui_tk_cmd_palette_is_open(tabs->palette)) {
+        wui_tk_cmd_palette_close(tabs->palette);
         return;
     }
     if (!wui_tk_yasl_window_surface(w))
@@ -100,7 +100,7 @@ static void palette_toggle(struct app_tabs *tabs)
     n = add_cmd(cmds, sc, n, w, "Settings", WUI_TK_COMMAND_SETTINGS,
                 WUI_TK_COMMAND_SETTINGS);
 
-    wui_tk_cmd_palette_open(&tabs->palette, cmds, n);
+    wui_tk_cmd_palette_open(tabs->palette, cmds, n);
     for (int i = 0; i < TAB_CMDS; i++)
         free(tab_labels[i]);
 }
@@ -162,7 +162,7 @@ static bool palette_swallow(wui_tk_widget *widget,
 static void tab_moved(struct app_tabs *tabs, const wui_tk_action *action)
 {
     wui_tk_yasl_window *w = tabs->window;
-    wui_tk_tab_preview_suppress(&tabs->preview);
+    wui_tk_tab_preview_suppress(tabs->preview);
     if (action->arg >= 0) {
         app_tabs_reorder(w, action->index, action->arg);
         return;
@@ -180,14 +180,14 @@ static void handle_action(struct app_tabs *tabs, const wui_tk_action *action)
      * WUI_TK_ACTION_USER. */
     switch ((int)action->kind) {
     case WUI_TK_ACTION_ACTIVATE:
-        wui_tk_tab_preview_suppress(&tabs->preview);
+        wui_tk_tab_preview_suppress(tabs->preview);
         if (action->id == WUI_TK_TABBAR_NEW_TAB)
             (void)app_tabs_new(w);
         else
             app_tabs_select(w, action->index);
         break;
     case WUI_TK_ACTION_CLOSE:
-        wui_tk_tab_preview_suppress(&tabs->preview);
+        wui_tk_tab_preview_suppress(tabs->preview);
         app_tabs_close(w, action->index);
         break;
     case WUI_TK_ACTION_HIGHLIGHT:
@@ -220,11 +220,11 @@ static bool tabbar_action(wui_tk_widget *source, const wui_tk_action *action,
 
 void app_tabs_actions_init(struct app_tabs *tabs)
 {
-    wui_tk_widget_set_action_handler(wui_tk_tabbar_widget(&tabs->tabbar),
+    wui_tk_widget_set_action_handler(wui_tk_tabbar_widget(tabs->tabbar),
                                      tabbar_action, tabs);
-    wui_tk_widget_set_action_handler(wui_tk_cmd_palette_widget(&tabs->palette),
+    wui_tk_widget_set_action_handler(wui_tk_cmd_palette_widget(tabs->palette),
                                      palette_action, tabs);
-    wui_tk_widget_set_event_handler(wui_tk_cmd_palette_widget(&tabs->palette),
+    wui_tk_widget_set_event_handler(wui_tk_cmd_palette_widget(tabs->palette),
                                     palette_swallow, NULL);
     app_tabs_preview_init(tabs);
 }
@@ -293,7 +293,7 @@ void app_tabs_shortcut(wui_tk_yasl_window *w, wui_tk_command_id sc)
         return;
     case WUI_TK_COMMAND_FOCUS_TABS: {
         if (live > 1) {
-            wui_tk_widget *bar = wui_tk_tabbar_widget(&tabs->tabbar);
+            wui_tk_widget *bar = wui_tk_tabbar_widget(tabs->tabbar);
             wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
             wui_tk_surface_focus(surface,
                 wui_tk_surface_focused(surface) == bar ? NULL : bar);

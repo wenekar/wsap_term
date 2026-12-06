@@ -785,17 +785,12 @@ static void probe_on_presented(void *userdata, const wui_tk_host_presentation *i
     (void)userdata;
     if (!info)
         return;
-    uint32_t flags = 0;
-    if (info->flags & WUI_TK_HOST_PRESENT_VSYNC)
-        flags |= WSAP_LATENCY_PRESENTATION_VSYNC;
-    if (info->flags & WUI_TK_HOST_PRESENT_ZERO_COPY)
-        flags |= WSAP_LATENCY_PRESENTATION_ZERO_COPY;
     wsap_latency_probe_presented(
         info->token,
         info->discarded ? 0u : info->presented_ns,
         info->received_ns,
         info->refresh_ns,
-        flags);
+        wsap_latency_probe_flags_from_host(info->flags));
 }
 
 int app_run(struct app *a)

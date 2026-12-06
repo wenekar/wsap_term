@@ -8,6 +8,7 @@
 
 #include "session/latency_probe.h"
 
+#include <wui_tk/platform.h>
 #include <wui_tk/types.h>
 
 #include <stdio.h>
@@ -20,6 +21,30 @@
 #  include <sys/mman.h>
 #  include <unistd.h>
 #endif
+
+uint32_t wsap_latency_probe_flags_from_host(uint32_t host_flags)
+{
+    uint32_t flags = 0;
+    /* Estimated reports carry platform scheduling times rather than display scanout times,
+     * so keep display-timing bits clear when WUI_TK_HOST_PRESENT_ESTIMATED is set. */
+    if (host_flags & WUI_TK_HOST_PRESENT_ESTIMATED) {
+        flags |= WSAP_LATENCY_PRESENTATION_ESTIMATED;
+    } else {
+        if (host_flags & WUI_TK_HOST_PRESENT_VSYNC) {
+            flags |= WSAP_LATENCY_PRESENTATION_VSYNC;
+        }
+        if (host_flags & WUI_TK_HOST_PRESENT_HW_CLOCK) {
+            flags |= WSAP_LATENCY_PRESENTATION_HW_CLOCK;
+        }
+        if (host_flags & WUI_TK_HOST_PRESENT_HW_COMPLETION) {
+            flags |= WSAP_LATENCY_PRESENTATION_HW_COMPLETION;
+        }
+    }
+    if (host_flags & WUI_TK_HOST_PRESENT_ZERO_COPY) {
+        flags |= WSAP_LATENCY_PRESENTATION_ZERO_COPY;
+    }
+    return flags;
+}
 
 #ifndef _WIN32
 

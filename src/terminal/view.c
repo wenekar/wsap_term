@@ -1474,7 +1474,7 @@ static uint64_t view_tick(struct wui_tk_widget *widget, uint64_t now_ms)
 static void view_prepare(struct wui_tk_widget *widget)
 {
     struct terminal *t = view_terminal(widget);
-    wui_tk_scrollview_set_metrics(&t->scrollview, t->session.term
+    wui_tk_scrollview_set_metrics(t->scrollview, t->session.term
         ? terminal_scroll_metrics(t->session.term)
         : (wui_tk_scroll_metrics){0});
 }
@@ -1544,7 +1544,7 @@ static bool scrollview_action(struct wui_tk_widget *source,
     return true;
 }
 
-void terminal_view_init(struct terminal *t)
+bool terminal_view_init(struct terminal *t)
 {
     view_parts_init();
     t->view = (struct terminal_view){0};
@@ -1552,17 +1552,22 @@ void terminal_view_init(struct terminal *t)
     wui_tk_widget_set_accessible_name(&t->view.widget, "Terminal");
     wui_tk_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,
                                      "terminal-view");
-    wui_tk_scrollview_init(&t->scrollview);
-    wui_tk_scrollview_set_overlay(&t->scrollview, true);
-    wui_tk_scrollview_set_metrics(&t->scrollview, (wui_tk_scroll_metrics){0});
-    wui_tk_widget_add_child(wui_tk_scrollview_widget(&t->scrollview), &t->view.widget);
+    t->scrollview = wui_tk_scrollview_new(NULL);
+    if (!t->scrollview) {
+        wui_tk_widget_destroy(&t->view.widget);
+        return false;
+    }
+    wui_tk_scrollview_set_overlay(t->scrollview, true);
+    wui_tk_scrollview_set_metrics(t->scrollview, (wui_tk_scroll_metrics){0});
+    wui_tk_widget_add_child(wui_tk_scrollview_widget(t->scrollview), &t->view.widget);
+    return true;
 }
 
 void terminal_view_attach(struct terminal *t)
 {
-    wui_tk_widget_set_action_handler(wui_tk_scrollview_widget(&t->scrollview),
+    wui_tk_widget_set_action_handler(wui_tk_scrollview_widget(t->scrollview),
                                      scrollview_action, t);
-    wui_tk_widget_set_event_handler(&t->scrollview.widget, view_drop_event, t);
+    wui_tk_widget_set_event_handler(wui_tk_scrollview_widget(t->scrollview), view_drop_event, t);
 }
 
 void terminal_set_drop_hover(struct terminal *t, bool over)

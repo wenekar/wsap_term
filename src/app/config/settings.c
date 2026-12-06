@@ -224,7 +224,7 @@ static void filter_rows(struct settings_form *form)
             (strcasestr(row->label, query) || strcasestr(row->option.key, query) ||
              strcasestr(row->help_text, query) || strcasestr(categories[row->category], query) ||
              strcasestr(row_value(row), query));
-        wui_tk_widget_set_hidden(&row->row->widget, !match);
+        wui_tk_widget_set_hidden(wui_tk_box_widget(row->row), !match);
         sections[row->category] |= match;
         visible += match;
     }
@@ -232,17 +232,25 @@ static void filter_rows(struct settings_form *form)
         wui_tk_widget_set_hidden(wui_tk_label_widget(form->section[i]), !sections[i]);
     wui_tk_widget_set_hidden(wui_tk_label_widget(form->empty), visible != 0);
     for (int i = 0; i < CATEGORY_COUNT; i++)
-        identity(&form->nav[i]->widget, form->category == (enum category)i
+        identity(wui_tk_button_widget(form->nav[i]), form->category == (enum category)i
                     ? "settings-button settings-nav active" : "settings-button settings-nav",
                     category_ids[i]);
 }
 
+static bool set_choice_value(struct settings_row *row, const char *value)
+{
+    wui_tk_status status = wui_tk_dropdown_set_value(row->dropdown, value);
+    if (status == WUI_TK_ERR_NOT_FOUND && row->combo)
+        status = wui_tk_dropdown_set_value(row->dropdown, NULL);
+    return status == WUI_TK_OK;
+}
+
 static bool set_row_value(struct settings_row *row, const char *value)
 {
-    if (!row->choice && !wui_tk_input_set_text(row->input, value))
+    if (!row->choice && wui_tk_input_set_text(row->input, value) != WUI_TK_OK)
         return false;
     if ((row->choice || row->combo) &&
-        !wui_tk_dropdown_set_value(row->dropdown, value))
+        !set_choice_value(row, value))
         return false;
     return true;
 }
@@ -373,7 +381,7 @@ static void save_form(struct settings_form *form)
     if (!valid) {
         update_status(form);
     } else if (has_file && !host->save(host->ud, &draft, keys, count)) {
-        char error[WUI_TK_LABEL_TEXT_CAP];
+        char error[256];
         snprintf(error, sizeof(error), "Save failed: %s", strerror(errno));
         wui_tk_label_set_text(form->status, error);
     } else {
@@ -423,16 +431,16 @@ static bool form_action(wui_tk_widget *source, const wui_tk_action *action,
         }
         for (size_t i = 0; i < form->count; i++) {
             struct settings_row *row = &form->rows[i];
-            if ((row->choice || row->combo) && source == &row->dropdown->widget) {
-                if (row->combo && !wui_tk_input_set_text(
-                        row->input, wui_tk_dropdown_value(row->dropdown))) {
+            if ((row->choice || row->combo) && source == wui_tk_dropdown_widget(row->dropdown)) {
+                if (row->combo && wui_tk_input_set_text(
+                        row->input, wui_tk_dropdown_value(row->dropdown)) != WUI_TK_OK) {
                     wui_tk_dropdown_set_value(row->dropdown, wui_tk_input_text(row->input));
                     wui_tk_label_set_text(form->status, "Cannot update the value.");
                     return true;
                 }
-            } else if (!row->choice && source == &row->input->widget) {
+            } else if (!row->choice && source == wui_tk_input_widget(row->input)) {
                 if (row->combo &&
-                    !wui_tk_dropdown_set_value(row->dropdown, row_value(row))) {
+                    !set_choice_value(row, row_value(row))) {
                     wui_tk_label_set_text(form->status, "Cannot update the value.");
                     return true;
                 }
@@ -516,7 +524,7 @@ static bool build_choices(struct settings_row *row, wui_tk_font_session *fonts,
     if (!settings_choices_build(&choices, row->choice_source, row->option.key,
                                 fonts, look, antialias))
         return false;
-    bool ok = wui_tk_dropdown_set_items(row->dropdown, choices.items, choices.count);
+    bool ok = wui_tk_dropdown_set_items(row->dropdown, choices.items, choices.count) == WUI_TK_OK;
     settings_choices_destroy(&choices);
     return ok;
 }

@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "wui_tk/audit.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -141,7 +142,7 @@ static wui_tk_yasl_window *open_two_tabs(struct app *app)
 /* Returns the center of the tab bar. The hit test there finds the bar. */
 static wui_tk_vec2i over_tab_bar(wui_tk_yasl_window *w)
 {
-    struct wui_tk_widget *bar = wui_tk_tabbar_widget(&app_tabs_of(w)->tabbar);
+    struct wui_tk_widget *bar = wui_tk_tabbar_widget(app_tabs_of(w)->tabbar);
     wui_tk_vec2i pos = wui_tk_rect2i_center(bar->bounds);
     bool on_bar = false;
     for (struct wui_tk_widget *x = wui_tk_surface_hit_test(wui_tk_yasl_ui_surface(w), pos);
@@ -190,7 +191,7 @@ static void focus_state(wui_tk_yasl_window *w, int state)
     struct wui_tk_surface *s = wui_tk_yasl_ui_surface(w);
     struct wui_tk_widget *widget = NULL;
     if (state == 1)
-        widget = wui_tk_tabbar_widget(&app_tabs_of(w)->tabbar);
+        widget = wui_tk_tabbar_widget(app_tabs_of(w)->tabbar);
     else if (state == 2)
         widget = terminal_input_widget(app_tabs_active(w));
     wui_tk_surface_focus(s, widget);
@@ -219,13 +220,12 @@ static void palette_paste_after_a_lost_drag_test(void)
     drop_event(w, YASL_DROP_OVER, "text/uri-list", NULL, over_terminal);
 
     wui_tk_palette_cmd cmds[1] = { { .label = "Alpha", .action = 1 } };
-    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 1));
+    assert(wui_tk_cmd_palette_open(tabs->palette, cmds, 1));
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
-    assert(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)) ==
-           wui_tk_input_widget(&tabs->palette.input));
+    assert(wui_tk_input_of(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w))));
 
     clipboard(w, "zz");
-    assert(!strcmp(wui_tk_cmd_palette_query(&tabs->palette), "zz"));
+    assert(!strcmp(wui_tk_cmd_palette_query(tabs->palette), "zz"));
     assert(pastes == 0);
 
     wui_tk_yasl_window_close(w);
@@ -300,8 +300,10 @@ static void drop_on_the_scroll_bar_reaches_the_terminal_test(void)
     wui_tk_scrollview_flash(sv);
     wui_tk_surface_prepare(s);
     assert(wui_tk_scrollview_is_shown(sv));
-    wui_tk_vec2i on_bar = wui_tk_rect2i_center(sv->bar.bounds);
-    assert(wui_tk_surface_hit_test(s, on_bar) == &sv->bar);
+    const wui_tk_widget *bar = wui_tk_debug_find(wui_tk_scrollview_widget(sv), "scrollbar");
+    assert(bar);
+    wui_tk_vec2i on_bar = wui_tk_rect2i_center(wui_tk_widget_bounds(bar));
+    assert(wui_tk_surface_hit_test(s, on_bar) == bar);
 
     for (int state = 0; state < 3; state += 2) {
         focus_state(w, state);
@@ -332,24 +334,24 @@ static void drop_with_the_palette_open_test(void)
     wui_tk_palette_cmd cmds[2] = {
         { .label = "Alpha", .action = 1 }, { .label = "Beta", .action = 2 },
     };
-    assert(wui_tk_cmd_palette_open(&tabs->palette, cmds, 2));
+    assert(wui_tk_cmd_palette_open(tabs->palette, cmds, 2));
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
-    struct wui_tk_widget *palette = wui_tk_cmd_palette_widget(&tabs->palette);
+    struct wui_tk_widget *palette = wui_tk_cmd_palette_widget(tabs->palette);
     assert(!wui_tk_rect2i_contains(palette->bounds, over_terminal));
 
     text_drop(w, "pi", wui_tk_rect2i_center(
-        wui_tk_input_widget(&tabs->palette.input)->bounds));
-    assert(!strcmp(wui_tk_cmd_palette_query(&tabs->palette), "pi"));
+        wui_tk_widget_bounds(wui_tk_surface_focused(wui_tk_yasl_ui_surface(w)))));
+    assert(!strcmp(wui_tk_cmd_palette_query(tabs->palette), "pi"));
     assert(pastes == 0);
 
     text_drop(w, "out", over_terminal);
     drop_event(w, YASL_DROP_RELEASE, "text/uri-list", "file:///tmp/a\r\n",
                over_terminal);
-    assert(!strcmp(wui_tk_cmd_palette_query(&tabs->palette), "pi"));
-    assert(wui_tk_cmd_palette_is_open(&tabs->palette));
+    assert(!strcmp(wui_tk_cmd_palette_query(tabs->palette), "pi"));
+    assert(wui_tk_cmd_palette_is_open(tabs->palette));
     assert(pastes == 0 && file_drops == 0);
 
-    wui_tk_cmd_palette_close(&tabs->palette);
+    wui_tk_cmd_palette_close(tabs->palette);
     wui_tk_yasl_window_close(w);
     test_app_fini(&a);
 }
