@@ -14,7 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <limits.h>
-#include "runtime/latency_probe.h"
+#include "session/latency_probe.h"
 #include <wui_tk/platform.h>
 
 static void sleep_ns(uint64_t ns)
