@@ -268,8 +268,11 @@ static void height_budget_and_anchor_refresh_test(void)
     assert(!find_image_op(&f.scene));
     assert(wui_tk_rect2i_end(preview->bounds).y <= sliver_h);
 
-    /* Zero max_height keeps title-only card. */
-    int title_only_h = wui_tk_rect2i_end(tab0).y + 42;
+    /* Zero max_height keeps title-only card. A window that ends at the bottom
+     * of the title-only card leaves no height for the thumbnail; the card is
+     * as tall as the title line of the UI font. */
+    int title_only_h = wui_tk_rect2i_end(preview->bounds).y;
+    assert(title_only_h < sliver_h);
     wui_tk_surface_resize(ui, (wui_tk_vec2i){ .x = 800, .y = title_only_h });
     render_and_lint(&f);
     assert(preview_shown(f.w));

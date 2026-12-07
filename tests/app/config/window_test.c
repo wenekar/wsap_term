@@ -135,8 +135,10 @@ static bool painted(wui_tk_yasl_window *window, const char *text)
     for (uint32_t i = 0; i < scene.op_count; i++) {
         const wui_tk_scene_op *op = &scene.ops[i];
         wui_tk_str txt = wui_tk_scene_op_text(&scene, op);
-        if (op->kind == WUI_TK_OP_GRID_TEXT && txt.len == strlen(text) &&
-            !memcmp(txt.data, text, strlen(text)))
+        /* Retained widgets draw proportional text runs when the window
+         * surface has a font session, and cell-grid text without one. */
+        bool is_text = op->kind == WUI_TK_OP_GRID_TEXT || op->kind == WUI_TK_OP_TEXT_RUN;
+        if (is_text && txt.len == strlen(text) && !memcmp(txt.data, text, strlen(text)))
             found = true;
     }
     wui_tk_debug_view view = {
