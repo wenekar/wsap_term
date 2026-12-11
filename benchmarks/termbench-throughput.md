@@ -1,5 +1,7 @@
 # TermMark Throughput: Second Optimization Pass
 
+> **Historical benchmark record:** Measured at an undated snapshot. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 ## Scope and baseline
 
 Ryzen 7 9700X, GCC 16.2.1, `-O3 -march=native -flto`.

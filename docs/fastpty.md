@@ -17,7 +17,7 @@ Applications must opt in to read this environment variable.
 For example, older versions of Python `wcwidth` read it.
 Newer versions include only their latest built-in tables.
 
-`terminal-quick-test` uses `Terminal::Capabilities` environment heuristics.
+`terminal-quick-test`, an external tool that this repository does not contain, uses `Terminal::Capabilities` environment heuristics.
 Its detector assigns unknown UTF-8 terminals to `Uni1`.
 It does not read `UNICODE_VERSION`.
 The `Uni1` label is not a measured Unicode conformance result.
@@ -56,7 +56,7 @@ Use `WSAP_FAST_PIPE=0` if an application requires a single ordered output stream
 
 On Linux, fastpty hooks `execve`, `posix_spawn`, and `posix_spawnp`.
 Some commands require direct PTY access.
-Examples include `sudo`, `doas`, `su`, `pkexec`, `bwrap`, and `agy`.
+Examples include `sudo`, `doas`, `su`, `pkexec`, `bwrap`, `agy`, and `codex`.
 `PTY_TTY_CMDS` in `src/pty/cmdline.h` defines this command list.
 When a hook launches one of these commands, fastpty redirects fast-pipe stdout and stderr to the real PTY.
 

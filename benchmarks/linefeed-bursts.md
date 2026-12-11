@@ -1,5 +1,7 @@
 # Consecutive line feeds
 
+> **Historical benchmark record:** Measured at an undated snapshot. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 The `term-write-bench` cases `lf-burst`, `crlf-burst`, `margin-lf`, and
 `margin-crlf` write 64 KiB buffers in 4096-byte chunks. The margin cases use
 rows 5 through 36 of a 40-row screen. All cases start at the bottom margin.

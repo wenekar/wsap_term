@@ -1,5 +1,7 @@
 # Benchmark tool cost
 
+> **Dead bench:** its C++ reference producer (termbench.cpp/fast_pipe.h) was deleted in f794fff; numbers describe that deleted harness only. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 The reference version is `7ec0f9c`.
 The new tools keep the workload categories and UI frame limits.
 They use less setup and repeat less work.

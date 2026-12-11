@@ -8,7 +8,7 @@ This guide distinguishes local source updates from the requirements for a public
 It reuses a local signing certificate to keep the application identity stable.
 See [Build and install](build.md#macos-updates).
 
-**Release status at commit `1bcf755`:** The application has no network update client.
+**Release status (commit `0dcf8ec`, 2026-12-11):** The application has no network update client.
 The packaging tool can sign packages with `MACOS_SIGN_IDENTITY`.
 It does not notarize packages or publish an update feed.
 The application bundle uses `org.wsap.wsap-term` as its identifier.

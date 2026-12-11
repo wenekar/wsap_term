@@ -1,5 +1,7 @@
 # Resize Latency
 
+> **Historical benchmark record:** Measured at an undated snapshot. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This report covers the time from a configure event to the commit of a frame at
 the new size, during a 1000 Hz resize drag.
 

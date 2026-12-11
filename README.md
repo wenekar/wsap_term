@@ -5,6 +5,7 @@ wsap_term is a terminal emulator for Linux and macOS. It supports tabs and lets 
 | Platform | Window system | Rendering |
 |---|---|---|
 | Linux | Wayland | Vulkan with CPU fallback |
+| Linux | X11 | Vulkan with CPU fallback |
 | macOS 14 or later | Cocoa | Metal |
 
 ## Build and run

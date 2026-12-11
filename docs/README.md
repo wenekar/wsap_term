@@ -18,6 +18,8 @@ This index links to the user and developer guides for `wsap_term` and its librar
 | [Data layout](data-layout.md) | Cell layout and cache line constraints. |
 | [Fast PTY](fastpty.md) | Transport, stream order, and backpressure. |
 | [High-refresh displays](high-refresh.md) | Frame stages, pacing, and presentation feedback. |
+| [Inline graphics](graphics.md) | SIXEL and Kitty graphics in the terminal grid. |
+| [Editor document model](editor-model.md) (historical) | Superseded design record: the editor was removed from `wsap_term`; retained as a record. |
 | [Terminal core](../subprojects/term/README.md) | Standalone builds and embedding. |
 
 The [benchmarks](../benchmarks/README.md) directory contains performance reports.

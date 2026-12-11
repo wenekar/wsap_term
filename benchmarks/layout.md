@@ -1,5 +1,7 @@
 # Library layout checks
 
+> **Historical benchmark record:** Measured at 2026-10-11 (baseline `e214767`). Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 Date: 2026-10-11.
 Baseline: `e214767`.
 Host: Linux on an AMD Ryzen 7 9700X.

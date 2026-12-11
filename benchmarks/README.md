@@ -2,6 +2,8 @@
 
 This index links to benchmark programs, scripts, and investigation reports. Treat the reported measurements as results for the workloads and builds described in each report, not as performance guarantees for the current build.
 
+The dated and historical reports listed below are records of their era, not current baselines, and their code paths, symbols, and numbers are superseded as of 2026-12-11. [tool-cost.md](tool-cost.md) is a dead bench because its C++ reference producer (termbench.cpp/fast_pipe.h) was deleted in f794fff.
+
 ## Running benchmarks
 
 Run the live terminal benchmark:

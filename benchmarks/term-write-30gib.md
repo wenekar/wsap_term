@@ -1,5 +1,7 @@
 # Terminal write throughput
 
+> **Historical benchmark record:** Measured at baseline commit `4f7d81b`. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This pass is complete.
 The initial target was more than 30 GiB/s for both cases.
 The accepted result is about 22 GiB/s for `manyline` with 64 KiB writes.

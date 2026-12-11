@@ -1,5 +1,7 @@
 # CSI Parser Benchmark
 
+> **Historical benchmark record:** Measured at 2026-09-10 (commit `59f0b0c`). Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 Recorded: 2026-09-10 16:35:08 +03:00 (Europe/Istanbul)  
 Commit: `59f0b0c`
 

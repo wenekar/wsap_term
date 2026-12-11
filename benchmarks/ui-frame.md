@@ -1,5 +1,7 @@
 # UI frame budget
 
+> **Historical benchmark record:** Measured at an undated snapshot predating the CSS index (commit `aaddde3`). Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This file holds the baseline for `ui-frame-bench`. The target is 540 Hz,
 which gives 1.85 ms per frame.
 

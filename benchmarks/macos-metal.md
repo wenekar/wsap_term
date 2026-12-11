@@ -1,5 +1,7 @@
 # macOS Metal backend
 
+> **Historical benchmark record:** Measured at 2026-10-02. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This report records the Metal and Cocoa implementation measured on 2026-10-02. Its implementation notes describe that build, not the current backend.
 
 ## Event loop

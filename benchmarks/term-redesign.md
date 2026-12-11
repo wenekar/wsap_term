@@ -1,5 +1,7 @@
 # Terminal core redesign
 
+> **Historical benchmark record:** Measured at baseline commit `c414641`. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This report tracks throughput and resize cost across the `subprojects/term/src/` redesign.
 Each phase must keep every `term-write-bench` case within 3% of the baseline
 median. Resize cost must not depend on the history size.

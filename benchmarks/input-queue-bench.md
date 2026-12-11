@@ -1,5 +1,7 @@
 # Input Queue Benchmark: Event Round-Trip and Paste Drain
 
+> **Historical benchmark record:** Measured at an undated snapshot. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 Run with:
 
 ```sh

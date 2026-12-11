@@ -1,5 +1,7 @@
 # Vulkan peak RSS
 
+> **Historical benchmark record:** Measured at 2026-11-17. Superseded — code paths, symbols, and numbers in this document are not current as of 2026-12-11. Kept as a dated record; see benchmarks/README.md.
+
 This report covers the resident memory of the Vulkan renderer at startup.
 Date: 2026-11-17. GPU: AMD Navi 44 (RADV, Mesa with LLVM 23). Kernel 7.4.
 

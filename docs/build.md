@@ -36,7 +36,7 @@ If Vulkan 1.3 or `glslc` is missing, the build falls back to the CPU renderer.
 macOS builds require macOS 14 or later and Homebrew packages:
 
 ```sh
-brew install llvm meson ninja pkgconf yyjson harfbuzz libpng rust
+brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
 ```
 
 ## AccessKit

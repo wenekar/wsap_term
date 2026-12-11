@@ -1,11 +1,13 @@
 # GitHub Actions CI
 
-This guide describes the GitHub Actions workflow that builds and tests `wsap_term`.
+This guide describes the GitHub Actions workflows that build and test `wsap_term` and the standalone terminal core.
 
 | Item | Value |
 |---|---|
 | Workflow | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
 | Triggers | Pushes to `main`, pull requests, and manual runs |
+| Terminal core workflow | [`.github/workflows/term.yml`](../.github/workflows/term.yml) |
+| Terminal core triggers | Pushes and pull requests that change `subprojects/term/**`, and manual runs |
 | Manual run | “Actions” → “CI” → “Run workflow” |
 | Runners | GitHub-hosted |
 | Checkout credentials | Not retained |
@@ -18,8 +20,14 @@ It uses the default CPU target of the compiler.
 It disables LTO to avoid whole-program links for each test binary.
 The script checks the include graph, builds the app, and runs regular tests.
 The Linux run includes the Kitty parser tests.
-CI does not run benchmarks or display integration tests.
+CI does not run benchmarks, but the Linux job runs `bash tools/ci/matrix.sh` after `tools/ci/build.sh`.
+The script compiles a `benchmarks=true` configuration in `build/ci-bench`.
+The script also compiles the X11 configuration in `build/ci-x11` and the CPU-only configuration in `build/ci-cpu`.
+CI does not run display integration tests.
 Each job uploads Meson logs and keeps them for seven days.
+
+`.github/workflows/term.yml` builds and tests the standalone terminal core in `subprojects/term` on Linux and macOS runners.
+The workflow also runs a ten-minute `libFuzzer` run on Linux.
 
 ## macOS runner
 
