@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "marks.h"
 #include "screen.h"
 #include "unicode/unicode.h"
 #include <stdio.h>
@@ -59,6 +60,7 @@ struct wsap_vtcore_modes wsap_vtcore_modes(const struct wsap_vtcore *t)
         .reverse_video = t->reverse_video,
         .synchronized = t->synchronized_output,
         .alternate_scroll = t->alternate_scroll,
+        .newline = t->lnm,
     };
     wsap_vtcore_write_end((struct wsap_vtcore *)t);
     return m;
@@ -165,53 +167,94 @@ void wsap_vtcore_set_theme(struct wsap_vtcore *t, const struct wsap_vtcore_theme
     wsap_vtcore_write_end(t);
 }
 
+static void trim_selection_point(struct wsap_vtcore_sel_point *p, uint64_t id, uint64_t cells)
+{
+    if (p->line_id < id)
+        *p = (struct wsap_vtcore_sel_point){ .line_id = id };
+    else if (p->line_id == id)
+        p->cell_off = p->cell_off > cells ? (uint32_t)(p->cell_off - cells) : 0;
+}
+
+static void trim_selection(struct wsap_vtcore *t, uint64_t id, uint64_t cells)
+{
+    if (t->alternate)
+        return;
+    if (t->selection) {
+        if (t->sel_end.line_id < id || (t->sel_end.line_id == id && t->sel_end.cell_off < cells))
+            t->selection = false;
+        else {
+            trim_selection_point(&t->sel_start, id, cells);
+            trim_selection_point(&t->sel_end, id, cells);
+        }
+    }
+    trim_selection_point(&t->sel_anchor_first, id, cells);
+    trim_selection_point(&t->sel_anchor_last, id, cells);
+}
+
+/* When a line crosses the history boundary, the first live row becomes
+ * the start of the retained text. Keep its ID and rebase the selection. */
+static bool toggle_history(struct wsap_vtcore *t, struct screen *screen, int lines)
+{
+    struct hist next;
+    if (!wsap_vtcore_hist_init(&next, lines, 0))
+        return false;
+    struct hist *h = &t->hist;
+    uint64_t id = screen->top_id;
+    uint64_t cells = (uint64_t)screen->top_seg * screen->cols;
+    if (!lines) {
+        id = hist_end_id(h);
+        cells = 0;
+        if (hist_is_open(h)) {
+            id--;
+            cells = wsap_vtcore_hist_line_cells(h, id);
+            if (screen->cols == 1)
+                cells -= wsap_vtcore_hist_line_wide(h, id);
+        }
+        wsap_vtcore_marks_history_clear(t);
+        wsap_vtcore_graphics_history_free(t);
+    }
+    trim_selection(t, id, cells);
+    screen->top_id = id;
+    screen->top_seg = 0;
+    next.base_id = next.rows_id = id;
+    next.index_epoch = h->index_epoch + 1;
+    next.wrap_cols = (uint16_t)screen->cols;
+    wsap_vtcore_hist_free(h);
+    *h = next;
+    return true;
+}
+
 bool wsap_vtcore_set_scrollback_limit(struct wsap_vtcore *t, int lines)
 {
     if (!t || lines < 0 || lines > WSAP_VTCORE_SCROLLBACK_MAX)
         return false;
     wsap_vtcore_write_begin(t);
-    if (t->sb_capacity == lines) {
-        wsap_vtcore_write_end(t);
-        return true;
-    }
-    struct hist *h = &t->hist;
-    size_t bytes = (size_t)lines * 800;
-    if (bytes < 8u * 1024 * 1024) bytes = 8u * 1024 * 1024;
-    uint32_t pages = (uint32_t)(bytes / HIST_PAGE_SIZE);
-    if (pages > 65535) pages = 65535;
-    if (lines > 0 && pages > h->max_pages) {
-        uint8_t **data = calloc(pages, sizeof(*data));
-        uint32_t *used = calloc(pages, sizeof(*used));
-        uint32_t *parts = calloc(pages, sizeof(*parts));
-        uint16_t *free_list = malloc(pages * sizeof(*free_list));
-        if (!data || !used || !parts || !free_list) {
-            free(data); free(used); free(parts); free(free_list);
-            wsap_vtcore_write_end(t);
-            return false;
+    bool ok = true;
+    if (t->sb_capacity != lines) {
+        struct screen *screen = t->alternate ? &t->alt_scr : &t->scr;
+        bool shrink = lines < t->sb_capacity;
+        if (!lines || !t->sb_capacity)
+            ok = toggle_history(t, screen, lines);
+        else {
+            uint64_t epoch = t->hist.index_epoch;
+            ok = wsap_vtcore_hist_set_limit(&t->hist, (uint32_t)lines);
+            if (ok && shrink) {
+                /* A page remap invalidates internal caches. Public readers
+                 * see only whole-line eviction and can keep their index. */
+                if (t->history_epoch_index == epoch)
+                    t->history_epoch_index = t->hist.index_epoch;
+                trim_selection(t, hist_first_id(&t->hist), 0);
+            }
         }
-        if (h->npages) {
-            memcpy(data, h->pages, h->npages * sizeof(*data));
-            memcpy(used, h->page_used, h->npages * sizeof(*used));
-            memcpy(parts, h->page_parts, h->npages * sizeof(*parts));
+        if (ok) {
+            t->sb_capacity = lines;
+            if (shrink)
+                wsap_vtcore_hist_view_trim(&t->view, &t->hist, screen->cols);
+            t->full_gen++;
         }
-        if (h->nfree) memcpy(free_list, h->free_pages, h->nfree * sizeof(*free_list));
-        free(h->pages); free(h->page_used); free(h->page_parts); free(h->free_pages);
-        h->pages = data;
-        h->page_used = used;
-        h->page_parts = parts;
-        h->free_pages = free_list;
-        h->max_pages = pages;
     }
-    h->line_limit = (uint32_t)lines;
-    evict_for(h, 0);
-    t->sb_capacity = lines;
-    if (!lines || (t->view.anchor.active && t->view.anchor.line_id < hist_first_id(h)))
-        t->view.anchor = (struct view_anchor){0};
-    t->view.index_cols = 0;
-    wsap_vtcore_select_clear(t);
-    t->full_gen++;
     wsap_vtcore_write_end(t);
-    return true;
+    return ok;
 }
 
 void wsap_vtcore_focus(struct wsap_vtcore *t, bool focused)

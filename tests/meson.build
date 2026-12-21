@@ -94,6 +94,20 @@ test(
     suite: ['unit'],
 )
 
+if dev_terminfo_targets.length() > 0 and system == 'linux'
+    tput = find_program('tput', native: true, required: false)
+    if tput.found()
+        test(
+            'terminfo-test',
+            bash,
+            args: [files('pty/terminfo_test.sh'), tput.full_path()],
+            env: {'TERMINFO': dev_terminfo_dir},
+            depends: dev_terminfo_targets,
+            suite: ['unit'],
+        )
+    endif
+endif
+
 # Tests that call uninstrumented system libraries, such as fontconfig or the
 # system yyjson. The msan setup skips them: MSan reports false positives there.
 extlib_tests = [

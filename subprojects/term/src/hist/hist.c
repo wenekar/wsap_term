@@ -738,18 +738,6 @@ static WSAP_VTCORE_NOINLINE int page_next(struct hist *h)
             }
             if (!chunk)
                 return -1;
-            if (h->nchunks >= h->max_chunks) {
-                uint32_t cap = h->max_chunks ? h->max_chunks * 2 : 16;
-                if (cap < h->max_pages)
-                    cap = h->max_pages;
-                void **chunks = realloc(h->page_chunks, cap * sizeof(*chunks));
-                if (!chunks) {
-                    wsap_vtcore_aligned_free(chunk);
-                    return -1;
-                }
-                h->page_chunks = chunks;
-                h->max_chunks = cap;
-            }
             h->page_chunks[h->nchunks++] = chunk;
             uint32_t pg = h->npages++;
             h->pages[pg] = chunk;
@@ -1385,11 +1373,8 @@ static inline uint64_t cheap_rows(uint64_t cells, uint64_t wide, int cols)
     return rows_narrow(cols == 1 ? cells - wide : cells, cols);
 }
 
-/* Counts the closed line at the end of the history. flags are the flags of
- * the whole line, which the caller has at hand. The cells alone give a lower
- * bound for a line with wide cells, so a count of more than one row comes
- * from the walk. A line that fits in one row needs no walk. A wrong count
- * moves the rows of every line that follows. */
+/* A wide glyph can leave a column unused. Resolve that ambiguity before
+ * adding a closed line to the total, since it shifts every following row. */
 static inline void count_closed(struct hist *h, struct hline *first, uint64_t rows,
                                 uint8_t flags)
 {
@@ -2701,131 +2686,155 @@ uint8_t wsap_vtcore_hist_line_flags(const struct hist *h, uint64_t id)
     return flags;
 }
 
-/* Narrow text is UTF-8, and every glyph that needs a width decision starts
- * with a prefix byte of PREFIX_WIDE or more, which UTF-8 never uses. A narrow
- * run kernel returns the bytes before the first prefix byte and counts the
- * glyphs in them: the bytes that start a UTF-8 sequence. */
-static inline size_t narrow_run_scalar(const uint8_t *s, size_t len, size_t *glyphs)
+/* A UTF-8 lead byte contributes one cell. A wide or emoji prefix supplies
+ * the second cell, and a text prefix supplies none. Stop before a cluster,
+ * since its encoded length and its display width are independent. */
+#if defined(WSAP_VTCORE_KERNEL_AVX512) || defined(WSAP_VTCORE_KERNEL_AVX2) || defined(__aarch64__)
+WSAP_VTCORE_TARGET_AVX2
+static inline void walk_cells(uint64_t lead, uint64_t wide, uint64_t stop, uint32_t cols,
+                              uint32_t *col, uint32_t *rows)
 {
-    size_t i = 0, n = 0;
-    for (; i < len && s[i] < PREFIX_WIDE; i++)
-        n += (int8_t)s[i] >= -64;
-    *glyphs = n;
-    return i;
+    if (stop)
+        lead &= (stop & -stop) - 1;
+    uint32_t cells = (uint32_t)wsap_vtcore_popcount64(lead);
+    if (*col + cells < cols) {
+        *col += cells;
+        return;
+    }
+#if defined(WSAP_VTCORE_KERNEL_AVX2)
+    uint64_t starts = _pext_u64(wide, lead);
+#else
+    uint64_t starts = 0;
+    for (wide &= lead; wide; wide &= wide - 1)
+        starts |= UINT64_C(1) << wsap_vtcore_popcount64(lead & ((wide & -wide) - 1));
+#endif
+    /* Bit i marks a wide glyph starting at cell i. If the last cell of
+     * a row starts one, move that glyph to the next row. This also works
+     * when the prefix and its UTF-8 lead fall in different vectors. */
+    uint32_t edge = cols - *col;
+    while (edge <= cells) {
+        if (edge && (starts & (UINT64_C(1) << (edge - 1))))
+            edge--;
+        if (edge == cells)
+            break;
+        (*rows)++;
+        edge += cols;
+    }
+    *col = cols - (edge - cells);
 }
+#endif
 
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
 WSAP_VTCORE_TARGET_AVX512
-static size_t narrow_run_avx512(const uint8_t *s, size_t len, size_t *glyphs)
+static const uint8_t *walk_avx512(const uint8_t *s, const uint8_t *end, uint32_t cols,
+                                   uint32_t *col, uint32_t *rows)
 {
-    const __m512i stop = _mm512_set1_epi8((char)PREFIX_WIDE);
-    const __m512i cont = _mm512_set1_epi8(-65);
-    size_t i = 0, n = 0;
-    for (; i < len; i += 64) {
-        __mmask64 valid = len - i >= 64 ? ~(__mmask64)0 : ((__mmask64)1 << (len - i)) - 1;
-        __m512i v = _mm512_maskz_loadu_epi8(valid, s + i);
-        __mmask64 lead = _mm512_mask_cmpgt_epi8_mask(valid, v, cont);
-        __mmask64 end = _mm512_mask_cmpge_epu8_mask(valid, v, stop);
-        if (end) {
-            unsigned k = (unsigned)wsap_vtcore_ctz64(end);
-            n += (size_t)wsap_vtcore_popcount64(lead & (((__mmask64)1 << k) - 1));
-            *glyphs = n;
-            return i + k;
-        }
-        n += (size_t)wsap_vtcore_popcount64(lead);
+    for (; s < end; s += 64) {
+        size_t n = (size_t)(end - s);
+        __mmask64 valid = n >= 64 ? ~(__mmask64)0 : ((__mmask64)1 << n) - 1;
+        __m512i v = _mm512_maskz_loadu_epi8(valid, s);
+        __mmask64 stop = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)PREFIX_CLUSTER));
+        __mmask64 lead = _mm512_mask_cmpgt_epi8_mask(valid, v, _mm512_set1_epi8(-65));
+        lead &= ~_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)PREFIX_TEXT));
+        __mmask64 wide = _mm512_cmpge_epu8_mask(v, _mm512_set1_epi8((char)PREFIX_WIDE));
+        walk_cells(lead, wide, stop, cols, col, rows);
+        if (stop)
+            return s + wsap_vtcore_ctz64(stop);
+        if (n <= 64)
+            break;
     }
-    *glyphs = n;
-    return len;
+    return end;
 }
 #endif
 
 #if defined(WSAP_VTCORE_KERNEL_AVX2)
 WSAP_VTCORE_TARGET_AVX2
-static size_t narrow_run_avx2(const uint8_t *s, size_t len, size_t *glyphs)
+static const uint8_t *walk_avx2(const uint8_t *s, const uint8_t *end, uint32_t cols,
+                                 uint32_t *col, uint32_t *rows)
 {
-    /* An unsigned compare is a signed compare of the bytes with bit 7 flipped. */
-    const __m256i flip = _mm256_set1_epi8((char)0x80);
-    const __m256i stop = _mm256_set1_epi8((char)((PREFIX_WIDE ^ 0x80) - 1));
-    const __m256i cont = _mm256_set1_epi8(-65);
-    size_t i = 0, n = 0;
-    for (; i + 32 <= len; i += 32) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(s + i));
-        uint32_t lead = (uint32_t)_mm256_movemask_epi8(_mm256_cmpgt_epi8(v, cont));
-        uint32_t end = (uint32_t)_mm256_movemask_epi8(
-            _mm256_cmpgt_epi8(_mm256_xor_si256(v, flip), stop));
-        if (end) {
-            unsigned k = (unsigned)wsap_vtcore_ctz32(end);
-            n += (size_t)wsap_vtcore_popcount32(lead & ((1u << k) - 1));
-            *glyphs = n;
-            return i + k;
-        }
-        n += (size_t)wsap_vtcore_popcount32(lead);
+    for (; end - s >= 32; s += 32) {
+        __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)s);
+        uint32_t stop = (uint32_t)_mm256_movemask_epi8(
+            _mm256_cmpeq_epi8(v, _mm256_set1_epi8((char)PREFIX_CLUSTER)));
+        uint32_t lead = (uint32_t)_mm256_movemask_epi8(_mm256_andnot_si256(
+            _mm256_cmpeq_epi8(v, _mm256_set1_epi8((char)PREFIX_TEXT)),
+            _mm256_cmpgt_epi8(v, _mm256_set1_epi8(-65))));
+        uint32_t wide = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v,
+            _mm256_max_epu8(v, _mm256_set1_epi8((char)PREFIX_WIDE))));
+        walk_cells(lead, wide, stop, cols, col, rows);
+        if (stop)
+            return s + wsap_vtcore_ctz32(stop);
     }
-    size_t tail;
-    i += narrow_run_scalar(s + i, len - i, &tail);
-    *glyphs = n + tail;
-    return i;
+    return s;
 }
 #endif
 
 #if defined(__aarch64__)
-static size_t narrow_run_neon(const uint8_t *s, size_t len, size_t *glyphs)
+static const uint8_t *walk_neon(const uint8_t *s, const uint8_t *end, uint32_t cols,
+                                 uint32_t *col, uint32_t *rows)
 {
-    const uint8x16_t stop = vdupq_n_u8(PREFIX_WIDE);
-    const int8x16_t cont = vdupq_n_s8(-65);
-    const uint8x16_t one = vdupq_n_u8(1);
-    size_t i = 0, n = 0;
-    for (; i + 16 <= len; i += 16) {
-        uint8x16_t v = vld1q_u8(s + i);
-        if (vmaxvq_u8(vcgeq_u8(v, stop)))
-            break;
-        uint8x16_t lead = vcgtq_s8(vreinterpretq_s8_u8(v), cont);
-        n += vaddvq_u8(vandq_u8(lead, one));
+    for (; end - s >= 16; s += 16) {
+        uint8x16_t v = vld1q_u8(s);
+        uint32_t stop = wsap_vtcore_lane_bits(vceqq_u8(v, vdupq_n_u8(PREFIX_CLUSTER)));
+        uint32_t lead = wsap_vtcore_lane_bits(vbicq_u8(
+            vcgtq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(-65)),
+            vceqq_u8(v, vdupq_n_u8(PREFIX_TEXT))));
+        uint32_t wide = wsap_vtcore_lane_bits(vcgeq_u8(v, vdupq_n_u8(PREFIX_WIDE)));
+        walk_cells(lead, wide, stop, cols, col, rows);
+        if (stop)
+            return s + wsap_vtcore_ctz32(stop);
     }
-    size_t tail;
-    i += narrow_run_scalar(s + i, len - i, &tail);
-    *glyphs = n + tail;
-    return i;
+    return s;
 }
 #endif
 
-static inline size_t narrow_run(const uint8_t *s, size_t len, size_t *glyphs)
+static inline const uint8_t *walk_vectors(const uint8_t *s, const uint8_t *end, uint32_t cols,
+                                          uint32_t *col, uint32_t *rows)
 {
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
-    if (len >= 64 && wsap_vtcore_use_avx512())
-        return narrow_run_avx512(s, len, glyphs);
+    if (end - s >= 64 && wsap_vtcore_use_avx512())
+        return walk_avx512(s, end, cols, col, rows);
 #endif
 #if defined(WSAP_VTCORE_KERNEL_AVX2)
-    if (len >= 32 && wsap_vtcore_use_avx2())
-        return narrow_run_avx2(s, len, glyphs);
+    if (end - s >= 32 && wsap_vtcore_use_avx2())
+        return walk_avx2(s, end, cols, col, rows);
 #endif
 #if defined(__aarch64__)
-    if (len >= 16)
-        return narrow_run_neon(s, len, glyphs);
+    if (end - s >= 16)
+        return walk_neon(s, end, cols, col, rows);
 #endif
-    return narrow_run_scalar(s, len, glyphs);
+    (void)end;
+    (void)cols;
+    (void)col;
+    (void)rows;
+    return s;
 }
 
-/* Advances a row walk at width cols over the text [t, end). col is the column
- * after the last glyph, and it can equal cols: the next glyph then starts a
- * row. A wide glyph that does not fit in the row also starts one. A narrow run
- * of n glyphs from column c starts (c + n - 1) / cols rows, so the walk decodes
- * only the prefixed glyphs. */
+/* The column after a glyph can equal cols. Defer the next wrap until
+ * another glyph arrives, even across an encoded part boundary. */
 static inline void walk_text(const uint8_t *t, const uint8_t *end, uint32_t cols,
                              uint32_t *colp, uint32_t *rowsp)
 {
     uint32_t col = *colp, rows = *rowsp;
     while (t < end) {
-        size_t n;
-        t += narrow_run(t, (size_t)(end - t), &n);
-        if (n) {
-            uint64_t pos = (uint64_t)col + n;
-            uint64_t wraps = (pos - 1) / cols;
-            rows += (uint32_t)wraps;
-            col = (uint32_t)(pos - wraps * cols);
+        if (cols > 1 && *t != PREFIX_CLUSTER) {
+            t = walk_vectors(t, end, cols, &col, &rows);
+            if (t == end)
+                break;
         }
-        if (t >= end)
-            break;
+        if (*t < PREFIX_WIDE) {
+            /* A vector can end inside a UTF-8 sequence. Count only leads. */
+            do {
+                col += (int8_t)*t++ >= -64;
+            } while (t < end && *t < PREFIX_WIDE);
+            if (col > cols) {
+                uint32_t wraps = (col - 1) / cols;
+                rows += wraps;
+                col -= wraps * cols;
+            }
+            if (t == end)
+                break;
+        }
         uint32_t w = text_width(t) == 2 && cols > 1 ? 2 : 1;
         t = text_skip(t, end);
         if (col == cols || (w == 2 && col + 2 > cols)) {
@@ -2838,7 +2847,7 @@ static inline void walk_text(const uint8_t *t, const uint8_t *end, uint32_t cols
     *rowsp = rows;
 }
 
-static int line_rows_walk(struct hist *h, uint64_t first, uint64_t end, int cols)
+static uint32_t line_rows_walk(struct hist *h, uint64_t first, uint64_t end, int cols)
 {
     h->walk_calls++;
     uint32_t rows = 1, col = 0;
@@ -2849,34 +2858,59 @@ static int line_rows_walk(struct hist *h, uint64_t first, uint64_t end, int cols
             walk_text(t, t + p->text_len, (uint32_t)cols, &col, &rows);
         }
     }
-    return (int)rows;
+    if (cols == h->wrap_cols && end == h->head && hist_is_open(h)) {
+        /* Continue from here if the next feed extends the same line. */
+        h->walk_seq = end - 1;
+        h->walk_off = part(h, end - 1)->text_len;
+        h->walk_col = col;
+        h->walk_rows = rows;
+        h->walk_on = true;
+    }
+    return rows;
 }
 
-int wsap_vtcore_hist_line_rows(const struct hist *h, uint64_t id, int cols)
+uint64_t wsap_vtcore_hist_line_estimate(const struct hist *h, uint64_t id, int cols)
 {
     if (cols <= 0 || !line_valid(h, id))
         return 0;
     uint64_t first = line_first(h, id);
     const struct hline *f = part(h, first);
     if (cols == h->wrap_cols) {
-        if (id < h->rows_id &&
-            ((f->flags & HLINE_ROWS_EXACT) || !(wsap_vtcore_hist_line_flags(h, id) & HLINE_HAS_WIDE))) {
+        if (id < h->rows_id) {
             if (f->wrap_rows != ROWS_UNKNOWN)
                 return f->wrap_rows;
             if ((f->flags & HLINE_ROWS_EXACT) && h->exact_rows)
-                return (int)h->exact_rows[first & h->ring_mask];
+                return h->exact_rows[first & h->ring_mask];
         }
         if (h->walk_on && id + 1 == hist_end_id(h) && h->walk_seq + 1 == h->head &&
             h->walk_off == part(h, h->walk_seq)->text_len)
-            return (int)h->walk_rows;
+            return h->walk_rows;
     }
-    uint64_t cells = wsap_vtcore_hist_line_cells(h, id);
-    if (cells <= (uint64_t)cols ||
-        !(wsap_vtcore_hist_line_flags(h, id) & (HLINE_HAS_WIDE | HLINE_HAS_CLUSTER)))
-        return (int)rows_narrow(cells, cols);
-    /* The walk count is a test hook, so this read function updates it. The
-     * history object can change even when the caller has a const pointer. */
-    return line_rows_walk((struct hist *)h, first, line_end(h, first), cols);
+
+    uint64_t end = line_end(h, first);
+    uint64_t cells = f->cells, wide = f->wide;
+    for (uint64_t s = first + 1; s < end; s++) {
+        cells += part(h, s)->cells;
+        wide += part(h, s)->wide;
+    }
+    if (!wide || cols == 1 || cells <= (uint64_t)cols)
+        return cheap_rows(cells, wide, cols);
+    if (cells == 2 * wide)
+        return rows_narrow(wide, cols / 2);
+
+    /* Only a wide glyph can waste a column. If every possible gap before
+     * the last row fits in the spare columns, the lower bound is exact. */
+    uint32_t rows = rows_narrow(cells, cols);
+    uint64_t gaps = wide < rows ? wide : rows - 1;
+    if (cells + gaps <= (uint64_t)rows * cols)
+        return rows;
+    /* The row cache can change through a read-only history reference. */
+    return line_rows_walk((struct hist *)h, first, end, cols);
+}
+
+int wsap_vtcore_hist_line_rows(const struct hist *h, uint64_t id, int cols)
+{
+    return (int)wsap_vtcore_hist_line_estimate(h, id, cols);
 }
 
 static void walk_advance(struct hist *h)
@@ -3096,10 +3130,10 @@ int wsap_vtcore_hist_decode_segment(const struct hist *h, uint64_t id, int seg, 
     return got > 0 ? len : 0;
 }
 
-static int decode_line(const struct hist *h, uint64_t first, uint64_t end,
-                       struct cell *out, int cap, struct gstore *g)
+static uint64_t decode_line(const struct hist *h, uint64_t first, uint64_t end, uint32_t skip,
+                            struct cell *out, uint64_t cap, struct gstore *g)
 {
-    int n = 0;
+    uint64_t n = 0;
     if (g)
         wsap_vtcore_gstore_pin(g);
     for (uint64_t s = first; s < end; s++) {
@@ -3109,6 +3143,11 @@ static int decode_line(const struct hist *h, uint64_t first, uint64_t end,
         struct runs_iter it;
         runs_iter_init(&it, h, p);
         const uint8_t *t = part_text(h, p), *tend = t + p->text_len;
+        while (skip) {
+            t = text_skip(t, tend);
+            runs_take(&it, 1);
+            skip--;
+        }
         while (t < tend) {
             uint32_t cp;
             uint16_t shape;
@@ -3162,42 +3201,39 @@ int wsap_vtcore_hist_text_decode(const struct text_row *row, struct cell *out, i
     return n < cap ? n : cap;
 }
 
-void wsap_vtcore_hist_text_mark_links(const struct text_row *row, void (*mark)(void *ud, uint16_t link), void *ud)
+static void mark_run_styles(struct runs_iter *it, uint64_t *used)
+{
+    struct pen_attr pen = it->pen;
+    if (pen.link)
+        cell_mark_style(used, pen.link);
+    while (it->p < it->end) {
+        uint32_t count;
+        it->p = read_run(it->p, &pen, &count);
+        if (pen.link)
+            cell_mark_style(used, pen.link);
+    }
+    if (it->pending_count && it->pending_pen.link)
+        cell_mark_style(used, it->pending_pen.link);
+}
+
+void wsap_vtcore_hist_text_mark_styles(const struct text_row *row, uint64_t *used)
 {
     if (!(row->flags & HLINE_HAS_LINK) && !row->start.link)
         return;
     struct runs_iter it;
     runs_iter_runs(&it, &row->runs, &row->start);
-    struct pen_attr pen = row->start;
-    uint32_t count;
-    if (pen.link)
-        mark(ud, pen.link);
-    while (it.p < it.end) {
-        it.p = read_run(it.p, &pen, &count);
-        if (pen.link)
-            mark(ud, pen.link);
-    }
-    if (it.pending_count && it.pending_pen.link)
-        mark(ud, it.pending_pen.link);
+    mark_run_styles(&it, used);
 }
 
-void wsap_vtcore_hist_mark_links(const struct hist *h, void (*mark)(void *ud, uint16_t link), void *ud)
+void wsap_vtcore_hist_mark_styles(const struct hist *h, uint64_t first, uint64_t end, uint64_t *used)
 {
-    for (uint64_t s = h->tail; s < h->head; s++) {
+    for (uint64_t s = first; s < end; s++) {
         const struct hline *p = part(h, s);
         if (!(p->flags & HLINE_HAS_LINK))
             continue;
         struct runs_iter it;
         runs_iter_init(&it, h, p);
-        struct pen_attr pen = pen_attr_default();
-        uint32_t count;
-        while (it.p < it.end) {
-            it.p = read_run(it.p, &pen, &count);
-            if (pen.link)
-                mark(ud, pen.link);
-        }
-        if (it.pending_count && it.pending_pen.link)
-            mark(ud, it.pending_pen.link);
+        mark_run_styles(&it, used);
     }
 }
 
@@ -3215,21 +3251,14 @@ static void drop_head_part(struct hist *h)
     cont_trim(h);
 }
 
-int wsap_vtcore_hist_peek_last_line(const struct hist *h, struct cell *out, int cap, struct gstore *g)
-{
-    if (h->lines == 0)
-        return 0;
-    uint64_t id = hist_end_id(h) - 1;
-    return decode_line(h, line_first(h, id), h->head, out, cap, g);
-}
-
 int wsap_vtcore_hist_pop_line(struct hist *h, struct cell *out, int cap, struct gstore *g)
 {
     if (h->lines == 0)
         return 0;
     uint64_t id = hist_end_id(h) - 1;
     uint64_t first = line_first(h, id);
-    int n = out ? decode_line(h, first, h->head, out, cap, g) : (int)wsap_vtcore_hist_line_cells(h, id);
+    int n = out ? (int)decode_line(h, first, h->head, 0, out, cap > 0 ? (uint64_t)cap : 0, g)
+                : (int)wsap_vtcore_hist_line_cells(h, id);
     if (id < h->rows_id) {
         rows_uncount(h, id);
         h->rows_id = id;
@@ -3254,38 +3283,134 @@ int wsap_vtcore_hist_pop_line(struct hist *h, struct cell *out, int cap, struct 
     return n;
 }
 
-int wsap_vtcore_hist_pop_tail_cells(struct hist *h, int n, struct cell *out, struct gstore *g)
+static bool reserve_reopen(struct hist *h, uint32_t len)
 {
-    if (h->lines == 0 || n <= 0)
+    if (len + RUN_MAX <= h->runs.cap)
+        return true;
+    /* A decoder can hold pointers into the open line's run buffer. */
+    h->dec.valid = false;
+    return runs_reserve(&h->runs, len + RUN_MAX - h->runs.len);
+}
+
+bool wsap_vtcore_hist_prepare_reflow(struct hist *h, uint64_t id, int cols, int rows)
+{
+    if (!h->line_limit || (!rows && id == hist_end_id(h)))
+        return true;
+    uint32_t len = h->runs.len;
+    if (id < hist_end_id(h)) {
+        uint64_t first = line_first(h, id), end = line_end(h, first);
+        for (uint64_t seq = first; seq < end; seq++) {
+            const struct hline *p = part(h, seq);
+            if (p->attr_len > len)
+                len = p->attr_len;
+        }
+    }
+    if (rows) {
+        /* Each cell can start a run. A new part resets the run buffer,
+         * so even a tall reflow needs at most one page of runs. */
+        uint64_t need = len + (uint64_t)rows * (cols + 3) * RUN_MAX;
+        len = need > HIST_PAGE_USABLE ? HIST_PAGE_USABLE : (uint32_t)need;
+        if (!h->npages && page_next(h) < 0)
+            return false;
+    }
+    return reserve_reopen(h, len);
+}
+
+/* Keep the complete runs in their encoded form. The run at the cut becomes
+ * the pending run, so appending in the same style extends it in place. */
+static void reopen_runs(struct hist *h, const struct hline *p, uint32_t glyphs)
+{
+    struct runs_iter it;
+    runs_iter_init(&it, h, p);
+    struct hist_runs *r = &h->runs;
+    const uint8_t *start = it.p;
+    for (;;) {
+        r->base = it.pen;
+        r->len = start ? (uint32_t)(it.p - start) : 0;
+        uint32_t take = runs_take(&it, glyphs);
+        if (take == glyphs) {
+            r->pen = it.pen;
+            r->count = take;
+            break;
+        }
+        glyphs -= take;
+    }
+    if (r->len && start != r->data)
+        memcpy(r->data, start, r->len);
+}
+
+uint64_t wsap_vtcore_hist_pop_tail_cells(struct hist *h, uint64_t n, struct cell *out, struct gstore *g)
+{
+    if (!h->lines || !n)
         return 0;
-    uint64_t total = wsap_vtcore_hist_line_cells(h, hist_end_id(h) - 1);
-    if (total == 0) {
+    uint64_t id = hist_end_id(h) - 1;
+    uint64_t total = wsap_vtcore_hist_line_cells(h, id);
+    if (n >= total) {
+        if (out)
+            decode_line(h, line_first(h, id), h->head, 0, out, total, g);
         wsap_vtcore_hist_pop_line(h, NULL, 0, g);
+        return total;
+    }
+
+    uint64_t seq = h->head - 1, left = n;
+    uint64_t wide = wsap_vtcore_hist_line_wide(h, id);
+    struct hline *p = part(h, seq);
+    while (left >= p->cells) {
+        left -= p->cells;
+        wide -= p->wide;
+        p = part(h, --seq);
+    }
+    uint32_t keep = p->cells - (uint32_t)left;
+    uint32_t bytes = keep, kept_wide = 0;
+    if (!(p->flags & HLINE_NARROW)) {
+        const uint8_t *start = part_text(h, p), *text = start;
+        uint32_t cells = 0;
+        while (cells < keep) {
+            int width = text_width(text);
+            cells += width;
+            kept_wide += width == 2;
+            text = text_skip(text, start + p->text_len);
+        }
+        /* The cut may fall on a trailing cell. Keep the entire glyph. */
+        n -= cells - keep;
+        keep = cells;
+        bytes = (uint32_t)(text - start);
+    }
+    if (!n || !reserve_reopen(h, p->attr_len))
         return 0;
+    if (out)
+        decode_line(h, seq, h->head, keep - kept_wide, out, n, g);
+
+    if (id < h->rows_id) {
+        rows_uncount(h, id);
+        h->rows_id = id;
     }
-    struct cell *all = malloc((size_t)total * sizeof(*all));
-    if (!all)
-        return 0;
-    if (g)
-        wsap_vtcore_gstore_pin(g);
-    int got = wsap_vtcore_hist_pop_line(h, all, (int)total, g);
-    int take = n < got ? n : got;
-    int keep = got - take;
-    if (keep > 0 && (all[keep].flags & CELL_TRAIL)) {
-        keep++;
-        take--;
-    }
-    if (out && take > 0)
-        memcpy(out, all + keep, (size_t)take * sizeof(*out));
-    if (keep > 0) {
-        uint16_t cols = h->wrap_cols ? h->wrap_cols : 1;
-        for (int i = 0; i < keep; i += cols)
-            wsap_vtcore_hist_push_row(h, all + i, keep - i < cols ? keep - i : cols, true, g);
-    }
-    if (g)
-        wsap_vtcore_gstore_unpin(g);
-    free(all);
-    return take;
+    while (h->head > seq + 1)
+        drop_head_part(h);
+    reopen_runs(h, p, keep - kept_wide);
+    uint32_t pg = p->off >> 16;
+    if (pg != h->cur_page && h->cur_page < h->npages && !h->page_parts[h->cur_page])
+        h->free_pages[h->nfree++] = (uint16_t)h->cur_page;
+    h->cur_page = pg;
+    h->page_used[pg] = (p->off & 0xffff) + bytes;
+    h->last_id = id;
+    h->last_cells = total - n;
+    h->last_wide = wide - p->wide + kept_wide;
+    p->text_len = bytes;
+    p->cells = (uint16_t)keep;
+    p->wide = (uint16_t)kept_wide;
+    p->attr_len = 0;
+    p->flags |= HLINE_OPEN;
+    if (!kept_wide)
+        p->flags &= (uint8_t)~HLINE_HAS_WIDE;
+
+    struct hline *first = part(h, line_first(h, id));
+    first->wrap_rows = ROWS_UNKNOWN;
+    first->flags &= (uint8_t)~HLINE_ROWS_EXACT;
+    h->walk_on = false;
+    h->dec.valid = false;
+    h->index_epoch++;
+    return n;
 }
 
 uint64_t wsap_vtcore_hist_total_cells(const struct hist *h)
@@ -3310,34 +3435,8 @@ void wsap_vtcore_hist_set_width(struct hist *h, int cols)
     h->walk_on = false;
 }
 
-uint64_t wsap_vtcore_hist_line_estimate(const struct hist *h, uint64_t id, int cols)
-{
-    if (!line_valid(h, id))
-        return 0;
-    if (cols == h->wrap_cols && id < h->rows_id) {
-        const struct hline *first = part(h, line_first(h, id));
-        if (first->flags & HLINE_ROWS_EXACT)
-            return first->wrap_rows != ROWS_UNKNOWN ? first->wrap_rows :
-                   h->exact_rows[line_first(h, id) & h->ring_mask];
-    }
-    /* A row of a line with wide cells wastes its last column when the next
-     * glyph does not fit, so rows_narrow() is a lower bound there. A reader
-     * maps a row number back to a segment of the line, so the count is the
-     * walk result. */
-    if (cols > 1 &&
-        (wsap_vtcore_hist_line_flags(h, id) & (HLINE_HAS_WIDE | HLINE_HAS_CLUSTER)))
-        return (uint64_t)wsap_vtcore_hist_line_rows(h, id, cols);
-    uint64_t cells = wsap_vtcore_hist_line_cells(h, id);
-    if (cols == 1)
-        cells -= wsap_vtcore_hist_line_wide(h, id);
-    return rows_narrow(cells, cols);
-}
-
-/* Stores the row count of a line as exact. A count of ROWS_UNKNOWN or more
- * does not fit in wrap_rows, so it goes in the wide table. Returns false
- * when the table cannot be allocated; the count then stays a computed
- * value. */
-static bool rows_store_exact(struct hist *h, uint64_t id, uint64_t rows)
+/* Counts that do not fit in wrap_rows use the optional 32-bit table. */
+static void rows_store_exact(struct hist *h, uint64_t id, uint64_t rows)
 {
     uint64_t seq = line_first(h, id);
     struct hline *first = part(h, seq);
@@ -3349,24 +3448,13 @@ static bool rows_store_exact(struct hist *h, uint64_t id, uint64_t rows)
                  * value, so no reader returns a count from the old width. */
                 first->flags &= (uint8_t)~HLINE_ROWS_EXACT;
                 first->wrap_rows = ROWS_UNKNOWN;
-                return false;
+                return;
             }
         }
         h->exact_rows[seq & h->ring_mask] = (uint32_t)rows;
     }
     first->wrap_rows = row_count_byte(rows);
     first->flags |= HLINE_ROWS_EXACT;
-    return true;
-}
-
-void wsap_vtcore_hist_refine_rows(struct hist *h, uint64_t id, int cols, int rows)
-{
-    if (cols != h->wrap_cols || id >= h->rows_id || id < h->base_id)
-        return;
-    uint64_t old = wsap_vtcore_hist_line_estimate(h, id, cols);
-    if (!rows_store_exact(h, id, (uint64_t)rows))
-        return;
-    h->counted_rows = h->counted_rows - old + (uint64_t)rows;
 }
 
 void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols)
@@ -3376,8 +3464,6 @@ void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols)
     uint64_t stop = hist_end_id(h) - (hist_is_open(h) ? 1 : 0);
     for (; h->rows_id < stop; h->rows_id++) {
         uint64_t rows = wsap_vtcore_hist_line_estimate(h, h->rows_id, cols);
-        struct hline *first = part(h, line_first(h, h->rows_id));
-        first->flags &= (uint8_t)~HLINE_ROWS_EXACT;
         rows_store_exact(h, h->rows_id, rows);
         h->counted_rows += rows;
     }
@@ -3427,13 +3513,14 @@ uint64_t wsap_vtcore_hist_segment_cell(const struct hist *h, uint64_t id, int se
             continue;
         const uint8_t *t = part_text(h, p), *stop = t + p->text_len;
         while (t < stop) {
-            int width = text_width(t) == 2 && cols > 1 ? 2 : 1;
+            int natural = text_width(t);
+            int width = cols == 1 ? 1 : natural;
             if (col == cols || col + width > cols) {
                 if (++row == seg)
                     return base + cells;
                 col = 0;
             }
-            cells += width;
+            cells += natural;
             col += width;
             t = text_skip(t, stop);
         }
@@ -3461,14 +3548,15 @@ int wsap_vtcore_hist_cell_segment(const struct hist *h, uint64_t id, uint64_t ce
             continue;
         const uint8_t *t = part_text(h, p), *stop = t + p->text_len;
         while (t < stop) {
-            int width = text_width(t) == 2 && cols > 1 ? 2 : 1;
+            int natural = text_width(t);
+            int width = cols == 1 ? 1 : natural;
             if (col == cols || col + width > cols) {
                 row++;
                 col = 0;
             }
-            if (cells + (uint64_t)width > cell)
+            if (cells + (uint64_t)natural > cell)
                 return row;
-            cells += width;
+            cells += natural;
             col += width;
             t = text_skip(t, stop);
         }
@@ -3476,30 +3564,64 @@ int wsap_vtcore_hist_cell_segment(const struct hist *h, uint64_t id, uint64_t ce
     return row;
 }
 
+static uint32_t history_page_limit(uint32_t lines, size_t bytes)
+{
+    if (!bytes) {
+        bytes = (size_t)lines * 800;
+        if (bytes < 8u * 1024 * 1024)
+            bytes = 8u * 1024 * 1024;
+    }
+    size_t pages = bytes / HIST_PAGE_SIZE;
+    return !pages ? 1 : pages > UINT16_MAX ? UINT16_MAX : (uint32_t)pages;
+}
+
+static bool reserve_page_tables(struct hist *h, uint32_t pages)
+{
+    if (pages <= h->max_pages)
+        return true;
+    uint8_t **data = calloc(pages, sizeof(*data));
+    uint32_t *used = calloc(pages, sizeof(*used));
+    uint32_t *parts = calloc(pages, sizeof(*parts));
+    uint16_t *free_list = malloc(pages * sizeof(*free_list));
+    void **chunks = malloc(pages * sizeof(*chunks));
+    if (!data || !used || !parts || !free_list || !chunks) {
+        free(data);
+        free(used);
+        free(parts);
+        free(free_list);
+        free(chunks);
+        return false;
+    }
+    if (h->npages) {
+        memcpy(data, h->pages, h->npages * sizeof(*data));
+        memcpy(used, h->page_used, h->npages * sizeof(*used));
+        memcpy(parts, h->page_parts, h->npages * sizeof(*parts));
+        memcpy(chunks, h->page_chunks, h->nchunks * sizeof(*chunks));
+    }
+    if (h->nfree)
+        memcpy(free_list, h->free_pages, h->nfree * sizeof(*free_list));
+    free(h->pages);
+    free(h->page_used);
+    free(h->page_parts);
+    free(h->free_pages);
+    free(h->page_chunks);
+    h->pages = data;
+    h->page_used = used;
+    h->page_parts = parts;
+    h->free_pages = free_list;
+    h->page_chunks = chunks;
+    h->max_pages = pages;
+    return true;
+}
+
 bool wsap_vtcore_hist_init(struct hist *h, int line_limit, size_t byte_cap)
 {
-    memset(h, 0, sizeof(*h));
-    h->all_blank = true;
+    *h = (struct hist){ .all_blank = true };
     runs_reset(&h->runs);
     if (line_limit <= 0)
         return true;
-    if (byte_cap == 0) {
-        size_t scaled = (size_t)line_limit * 800;
-        byte_cap = scaled > 8u * 1024 * 1024 ? scaled : 8u * 1024 * 1024;
-    }
     h->line_limit = (uint32_t)line_limit;
-    h->max_pages = (uint32_t)(byte_cap / HIST_PAGE_SIZE);
-    if (h->max_pages == 0)
-        h->max_pages = 1;
-    if (h->max_pages > 65535)
-        h->max_pages = 65535;
-    h->pages = calloc(h->max_pages, sizeof(*h->pages));
-    h->page_used = calloc(h->max_pages, sizeof(*h->page_used));
-    h->page_parts = calloc(h->max_pages, sizeof(*h->page_parts));
-    h->free_pages = malloc(h->max_pages * sizeof(*h->free_pages));
-    h->max_chunks = h->max_pages;
-    h->page_chunks = malloc(h->max_chunks * sizeof(*h->page_chunks));
-    if (!h->pages || !h->page_used || !h->page_parts || !h->free_pages || !h->page_chunks || !ring_fit(h, 1)) {
+    if (!reserve_page_tables(h, history_page_limit(h->line_limit, byte_cap)) || !ring_fit(h, 1)) {
         wsap_vtcore_hist_free(h);
         return false;
     }
@@ -3508,14 +3630,9 @@ bool wsap_vtcore_hist_init(struct hist *h, int line_limit, size_t byte_cap)
 
 void wsap_vtcore_hist_free(struct hist *h)
 {
-    if (h->page_chunks) {
-        for (uint32_t i = 0; i < h->nchunks; i++)
-            wsap_vtcore_aligned_free(h->page_chunks[i]);
-        free(h->page_chunks);
-    } else if (h->pages) {
-        for (uint32_t i = 0; i < h->npages; i++)
-            wsap_vtcore_aligned_free(h->pages[i]);
-    }
+    for (uint32_t i = 0; i < h->nchunks; i++)
+        wsap_vtcore_aligned_free(h->page_chunks[i]);
+    free(h->page_chunks);
     free(h->pages);
     free(h->page_used);
     free(h->page_parts);
@@ -3526,6 +3643,126 @@ void wsap_vtcore_hist_free(struct hist *h)
     free(h->cont);
     free(h->runs.data);
     memset(h, 0, sizeof(*h));
+}
+
+/* A chunk owns consecutive pages. Keep a chunk if any retained part uses
+ * one of its pages. This avoids copying or decoding the text and styles. */
+static uint32_t map_retained_pages(const struct hist *h, uint64_t first, uint16_t *map)
+{
+    if (!h->npages)
+        return 0;
+    memset(map, 0xff, h->npages * sizeof(*map));
+    for (uint64_t seq = first; seq < h->head; seq++) {
+        const struct hline *p = part(h, seq);
+        if (p->off != NO_TEXT)
+            map[p->off >> 16] = 0;
+    }
+    uint32_t n = 0, pg = 0;
+    for (uint32_t i = 0; i < h->nchunks; i++) {
+        uint32_t begin = pg;
+        bool keep = false;
+        do {
+            keep |= map[pg++] != UINT16_MAX;
+        } while (pg < h->npages && (i + 1 == h->nchunks || h->pages[pg] != h->page_chunks[i + 1]));
+        if (keep) {
+            for (uint32_t j = begin; j < pg; j++)
+                map[j] = (uint16_t)n++;
+        }
+    }
+    return n;
+}
+
+static bool compact_history(struct hist *h, uint32_t limit, uint32_t pages)
+{
+    uint32_t lines = h->lines < limit ? h->lines : limit;
+    uint64_t id = hist_end_id(h) - lines;
+    uint64_t first = lines ? line_first(h, id) : h->head;
+    uint16_t *map = h->npages ? malloc(h->npages * sizeof(*map)) : NULL;
+    if (h->npages && !map)
+        return false;
+    uint32_t retained = map_retained_pages(h, first, map);
+    struct hist next = {
+        .base_id = id, .rows_id = id, .lines = lines, .line_limit = limit,
+        .wrap_cols = h->wrap_cols, .all_blank = !retained, .walk_calls = h->walk_calls,
+        .index_epoch = h->index_epoch + 1,
+    };
+    if (id == h->base_cell_id) {
+        next.base_cell_id = id;
+        next.base_cell = h->base_cell;
+    }
+    /* A single retained line can span more than the new page budget. */
+    if (!reserve_page_tables(&next, retained > pages ? retained : pages) ||
+        !ring_fit(&next, lines ? h->head - first : 1))
+        goto failed;
+
+    for (uint64_t seq = first; seq < h->head; seq++) {
+        struct hline *dst = part(&next, next.head);
+        *dst = *part(h, seq);
+        dst->wrap_rows = ROWS_UNKNOWN;
+        dst->flags &= (uint8_t)~HLINE_ROWS_EXACT;
+        if (dst->off != NO_TEXT) {
+            uint32_t pg = map[dst->off >> 16];
+            dst->off = (pg << 16) | (dst->off & 0xffff);
+            next.page_parts[pg]++;
+            next.cur_page = pg;
+        }
+        if (next.head && (dst->flags & HLINE_CONT) && !cont_push(&next, next.head))
+            goto failed;
+        next.head++;
+    }
+    /* All allocations succeeded. Move ownership only now, so failure above
+     * leaves the old descriptors, view and page owners intact. */
+    uint32_t chunk = 0;
+    for (uint32_t i = 0; i < h->npages; i++) {
+        uint32_t pg = map[i];
+        if (chunk < h->nchunks && h->pages[i] == h->page_chunks[chunk]) {
+            if (pg != UINT16_MAX) {
+                next.page_chunks[next.nchunks++] = h->page_chunks[chunk];
+                h->page_chunks[chunk] = NULL;
+            }
+            chunk++;
+        }
+        if (pg == UINT16_MAX)
+            continue;
+        next.pages[pg] = h->pages[i];
+        if (next.page_parts[pg])
+            next.page_used[pg] = h->page_used[i];
+        else
+            next.free_pages[next.nfree++] = (uint16_t)pg;
+    }
+    next.npages = retained;
+    if (hist_is_open(h)) {
+        next.runs = h->runs;
+        h->runs.data = NULL;
+        next.last_id = h->last_id;
+        next.last_cells = h->last_cells;
+        next.last_wide = h->last_wide;
+    } else {
+        runs_reset(&next.runs);
+    }
+    wsap_vtcore_hist_free(h);
+    *h = next;
+    free(map);
+    return true;
+
+failed:
+    wsap_vtcore_hist_free(&next);
+    free(map);
+    return false;
+}
+
+bool wsap_vtcore_hist_set_limit(struct hist *h, uint32_t limit)
+{
+    uint32_t pages = history_page_limit(limit, 0);
+    if (limit < h->line_limit &&
+        ((h->ring_mask + 1 > HIST_RING_MIN_CAP && limit <= (h->ring_mask + 1) / 4) ||
+         pages <= h->max_pages / 4 || (h->nchunks > 1 && limit <= h->line_limit / 4)))
+        return compact_history(h, limit, pages);
+    if (!reserve_page_tables(h, pages))
+        return false;
+    h->line_limit = limit;
+    evict_for(h, 0);
+    return true;
 }
 
 void wsap_vtcore_hist_clear(struct hist *h)

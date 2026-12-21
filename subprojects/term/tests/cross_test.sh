@@ -26,6 +26,7 @@ sources=(
     src/style.c
     src/term/state.c
     src/text/charset.c
+    src/text/grapheme.c
     src/text/run.c
     src/text/text.c
     src/osc/clipboard.c

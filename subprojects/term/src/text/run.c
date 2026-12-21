@@ -7,7 +7,6 @@
 #include "unicode/utf8.h"
 
 static uint8_t unicode_fast_class[65536];
-static int8_t unicode_width_bmp[65536];
 
 #define WSAP_VTCORE_WIDTH_RUNS_MAX 1024
 static uint16_t width_run_lo[WSAP_VTCORE_WIDTH_RUNS_MAX];
@@ -17,12 +16,7 @@ static int width_run_count;
 
 void wsap_vtcore_text_tables_init(void)
 {
-    for (uint32_t cp = 0; cp < 65536; cp++) {
-        int w = wsap_vtcore_unicode_width(cp);
-        unicode_fast_class[cp] = (w == 1 || w == 2) && !cluster_contextual(cp)
-            ? (uint8_t)w : 0;
-        unicode_width_bmp[cp] = (int8_t)w;
-    }
+    wsap_vtcore_text_init_classes(unicode_fast_class);
     for (uint32_t cp = 0; cp < 65536; ) {
         uint8_t k = unicode_fast_class[cp];
         uint32_t lo = cp;
@@ -86,12 +80,6 @@ static WSAP_VTCORE_MAYBE_UNUSED bool width_cache_extend(struct width_cache *wc, 
         if (r < 0 || width_run_class[r] != k) return false;
     }
     return false;
-}
-
-int wsap_vtcore_text_class(uint32_t cp)
-{
-    assert(wsap_vtcore_tables_ready());
-    return WSAP_VTCORE_EXPECT(cp < 65536, 1) ? (int)unicode_width_bmp[cp] : wsap_vtcore_unicode_width(cp);
 }
 
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
@@ -285,7 +273,7 @@ text_3byte_blocks(uint8_t * restrict dst, const char * restrict buf, int len, in
 struct text_run_bytes wsap_vtcore_text_run_bytes(uint8_t *restrict dst, const char *restrict buf, int len,
                                           int max_cols, uint32_t last, struct width_cache *restrict wc)
 {
-    if (WSAP_VTCORE_EXPECT(last == 0x200D || wsap_vtcore_grapheme_is_handle(last), 0))
+    if (WSAP_VTCORE_EXPECT(needs_cluster_context(last), 0))
         return (struct text_run_bytes){ .last = last, .narrow = true };
     int i = 0, cx = 0, o = 0, chars = 0;
     bool wide = false, narrow = true;
@@ -332,7 +320,7 @@ struct text_run_bytes wsap_vtcore_text_run_bytes(uint8_t *restrict dst, const ch
         if (!bytes)
             break;
         int w = bytes < 4 ? unicode_fast_class[cp] : wsap_vtcore_text_class(cp);
-        if (w <= 0 || (bytes == 4 && can_extend_cluster(last, cp, w)) || cx + w > max_cols)
+        if (w <= 0 || (bytes == 4 && wsap_vtcore_text_contextual(cp)) || cx + w > max_cols)
             break;
         if (w == 2) {
             dst[o++] = 0xF5;
@@ -514,7 +502,7 @@ text_run_body(struct cell *restrict row, const char *restrict buf, int len, int 
 {
     int i = 0;
     int cx = 0;
-    if (WSAP_VTCORE_EXPECT(last == 0x200D || wsap_vtcore_grapheme_is_handle(last), 0))
+    if (WSAP_VTCORE_EXPECT(needs_cluster_context(last), 0))
         return (struct text_run_result){0, 0, last};
 
     const struct cell_bases bases = cell_bases_make(fg, bg, flags);
@@ -580,7 +568,7 @@ text_run_body(struct cell *restrict row, const char *restrict buf, int len, int 
         int bytes = wsap_vtcore_utf8_decode_one(buf + i, (size_t)(len - i), &cp);
         if (!bytes) break;
         int w = bytes < 4 ? unicode_fast_class[cp] : wsap_vtcore_text_class(cp);
-        if (w <= 0 || (bytes == 4 && can_extend_cluster(last, cp, w))) break;
+        if (w <= 0 || (bytes == 4 && wsap_vtcore_text_contextual(cp))) break;
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
         if (isa == WSAP_VTCORE_ISA_AVX512 && bytes == 3 && w == 2 && i + 6 <= len && cx + 4 <= max_cols) {
             uint32_t next_cp;

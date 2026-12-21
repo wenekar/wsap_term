@@ -67,6 +67,110 @@ static void feed_lines(struct wsap_vtcore *t, const char *tag, int count)
     }
 }
 
+static void rewrapped_history_counts(void)
+{
+    static const struct {
+        const char *line;
+        int cols, rows;
+    } cases[] = {
+        { "界界界", 3, 3 },
+        { "界界界", 1, 3 },
+        { "👍🏽👍🏽👍🏽", 3, 3 },
+        { "e\u0301e\u0301e\u0301e\u0301e\u0301", 2, 3 },
+        { "界界界ab", 4, 2 },
+        { "a界界界b", 4, 3 },
+        { "a界界界b", 1, 5 },
+        { "A\t界", 5, 2 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct wsap_vtcore *t = tt_new(24, 2);
+        assert(t);
+        tt_puts(t, cases[i].line);
+        tt_puts(t, "\r\nx\r\n");
+        assert(tt_history(t) == 1);
+        assert(tt_resize(t, cases[i].cols, 2));
+        int rows = cases[i].rows;
+        assert(wsap_vtcore_history_rows(t) == rows);
+        assert(tt_history(t) == rows);
+        struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
+        assert(s && wsap_vtcore_snapshot_update(s, t));
+        assert(tt_history(t) == rows);
+        wsap_vtcore_scroll_to(t, rows);
+        assert(wsap_vtcore_snapshot_update(s, t));
+        assert(wsap_vtcore_snapshot_view(s)->scroll_offset == rows);
+        assert(wsap_vtcore_snapshot_row_wrapped(s, 0));
+        wsap_vtcore_scroll_to(t, 1);
+        assert(wsap_vtcore_snapshot_update(s, t));
+        assert(!wsap_vtcore_snapshot_row_wrapped(s, 0));
+        assert(wsap_vtcore_snapshot_row(s, 1)[0].text == 'x');
+        wsap_vtcore_snapshot_free(s);
+        wsap_vtcore_free(t);
+    }
+}
+
+/* The wide prefix and its UTF-8 lead straddle a vector boundary. A
+ * combining cluster follows the glyph on the next row. */
+static void wide_glyph_at_row_end(void)
+{
+    for (int cols = 16; cols <= 64; cols *= 2) {
+        struct wsap_vtcore *t = tt_new(2 * cols, 2);
+        assert(t);
+        char run[64];
+        memset(run, 'a', sizeof(run));
+        tt_write(t, run, (size_t)cols - 1);
+        tt_puts(t, "界e\u0301");
+        tt_write(t, run, (size_t)cols - 2);
+        tt_puts(t, "\r\nx\r\n");
+        assert(tt_resize(t, cols, 2));
+        assert(tt_history(t) == 3);
+        wsap_vtcore_scroll_to(t, 3);
+        struct wsap_vtcore_snapshot *s = tt_snapshot_for(t);
+        assert(s && wsap_vtcore_snapshot_row_wrapped(s, 0));
+        assert(wsap_vtcore_snapshot_row(s, 0)[cols - 1].attrs & WSAP_VTCORE_ATTR_WRAP_PAD);
+        const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(s, 1);
+        assert(row && row[0].text == 0x754c && row[0].width == 2);
+        assert(row[2].text & WSAP_VTCORE_TEXT_CLUSTER);
+        wsap_vtcore_scroll_to(t, 1);
+        assert(view_row_is(t, 0, "a"));
+        wsap_vtcore_free(t);
+    }
+}
+
+/* A wrapped line crosses from history to the live screen. Earlier lines
+ * have already filled the ring and moved its first row. */
+static void open_line_crosses_view_boundary(void)
+{
+    struct wsap_vtcore *t = small_history_term(4, 4, 20);
+    feed_lines(t, "L", 31);
+    tt_puts(t, "ABCDE12345\r\nFGHIJKLMNOPQRSTUV");
+    wsap_vtcore_scroll_to(t, 2);
+    struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
+    assert(s);
+    const char *want[] = { "45", "FGHI", "JKLM", "NOPQ" };
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass)
+            tt_puts(t, "WXYZ");
+        assert(tt_view_offset(t) == 2 + pass);
+        assert(wsap_vtcore_snapshot_update(s, t));
+        assert(wsap_vtcore_snapshot_view(s)->scroll_offset == 2 + pass);
+        for (int y = 0; y < 4; y++) {
+            assert(wsap_vtcore_snapshot_row_wrapped(s, y) == (y > 0));
+            assert(view_row_is(t, y, want[y]));
+        }
+    }
+    wsap_vtcore_scroll_to(t, 1);
+    assert(wsap_vtcore_snapshot_update(s, t));
+    assert(view_row_is(t, 0, "JKLM"));
+    assert(view_row_is(t, 3, "VWXY"));
+    assert(wsap_vtcore_snapshot_row_wrapped(s, 3));
+    wsap_vtcore_scroll_to(t, 0);
+    assert(wsap_vtcore_snapshot_update(s, t));
+    assert(view_row_is(t, 3, "Z"));
+    assert(!wsap_vtcore_snapshot_row_wrapped(s, 3));
+    wsap_vtcore_snapshot_free(s);
+    wsap_vtcore_free(t);
+}
+
 static void snapshots_keep_history_totals(void)
 {
     static const struct {
@@ -642,6 +746,9 @@ int main(void)
     live_snapshot_ignores_the_view_offset();
     view_dynamic_sizing();
     snapshots_keep_history_totals();
+    rewrapped_history_counts();
+    wide_glyph_at_row_end();
+    open_line_crosses_view_boundary();
     row_keys_differ_between_terminals();
     row_keys_follow_scrolled_content();
     snapshots_agree_after_prefix_eviction();

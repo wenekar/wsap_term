@@ -43,6 +43,12 @@ _Static_assert((CELL_EXT_BLINK >> CELL_EXT_ATTR_SHIFT) == WSAP_VTCORE_ATTR_BLINK
                (CELL_EXT_CONCEAL >> CELL_EXT_ATTR_SHIFT) == WSAP_VTCORE_ATTR_CONCEAL,
                "blink and conceal must shift to their public attribute bits");
 
+static inline void cell_mark_style(uint64_t *used, uint16_t pad)
+{
+    uint16_t id = pad & CELL_EXT_ID;
+    used[id >> 6] |= UINT64_C(1) << (id & 63);
+}
+
 struct cell {
     uint32_t c;
     uint32_t fg;

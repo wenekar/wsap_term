@@ -49,6 +49,25 @@ static bool current(const struct hist_view *v, const struct hist *h, int cols)
     return v->cap && v->fenwick && v->counts;
 }
 
+static uint32_t index_capacity(uint32_t lines)
+{
+    return wsap_vtcore_next_pow2_32(lines < 16 ? 16 : lines);
+}
+
+void wsap_vtcore_hist_view_trim(struct hist_view *v, const struct hist *h, int cols)
+{
+    if (!h->lines) {
+        wsap_vtcore_hist_view_free(v);
+        return;
+    }
+    if (index_capacity(h->lines) <= v->cap / 4) {
+        struct view_anchor anchor = v->anchor;
+        wsap_vtcore_hist_view_free(v);
+        v->anchor = anchor;
+    }
+    wsap_vtcore_hist_view_rewrap(v, h, cols);
+}
+
 bool wsap_vtcore_hist_view_sync(struct hist_view *v, const struct hist *h, int cols)
 {
     if (current(v, h, cols))
@@ -78,10 +97,10 @@ bool wsap_vtcore_hist_view_sync(struct hist_view *v, const struct hist *h, int c
         uint64_t changed = first - v->first_id + end - v->end_id;
         rebuild = changed > v->cap / 4;
     }
-    uint32_t target_cap = wsap_vtcore_next_pow2_32(h->lines < 16 ? 16 : h->lines);
+    uint32_t target_cap = index_capacity(h->lines);
     if (target_cap == UINT32_MAX)
         return false;
-    bool need_resize = !v->cap || h->lines > v->cap || (v->cap > 16 && target_cap * 4 <= v->cap);
+    bool need_resize = !v->cap || h->lines > v->cap || target_cap <= v->cap / 4;
     if (need_resize) {
         if (h->lines > (UINT32_C(1) << 31))
             return false;
@@ -130,21 +149,9 @@ bool wsap_vtcore_hist_view_sync(struct hist_view *v, const struct hist *h, int c
     return true;
 }
 
-static uint64_t anchor_extra(const struct hist_view *v, const struct hist *h, int cols)
-{
-    uint64_t id = v->anchor.line_id;
-    if (!v->anchor.active || id < hist_first_id(h) || id >= hist_end_id(h))
-        return 0;
-    uint64_t estimated = current(v, h, cols) ? v->counts[(uint32_t)id & (v->cap - 1)] :
-                         wsap_vtcore_hist_line_estimate(h, id, cols);
-    uint64_t exact = (uint64_t)wsap_vtcore_hist_line_rows(h, id, cols);
-    return exact > estimated ? exact - estimated : 0;
-}
-
 uint64_t wsap_vtcore_hist_view_rows(const struct hist_view *v, const struct hist *h, int cols)
 {
-    uint64_t rows = view_matches(v, h, cols) ? v->total_rows : wsap_vtcore_hist_estimated_rows(h, cols);
-    return rows + anchor_extra(v, h, cols);
+    return view_matches(v, h, cols) ? v->total_rows : wsap_vtcore_hist_estimated_rows(h, cols);
 }
 
 static uint64_t before(const struct hist_view *v, uint64_t id)
@@ -173,6 +180,15 @@ static uint32_t select_slot(const struct hist_view *v, uint64_t row, int *seg)
     return slot;
 }
 
+static void indexed_row(const struct hist_view *v, uint64_t row, uint64_t *id, int *seg)
+{
+    uint32_t start = (uint32_t)v->first_id & (v->cap - 1);
+    uint64_t low = prefix(v, start), high = v->total_rows - low;
+    uint64_t physical = row < high ? low + row : row - high;
+    uint32_t slot = select_slot(v, physical, seg);
+    *id = v->first_id + ((slot - start) & (v->cap - 1));
+}
+
 bool wsap_vtcore_hist_view_find_row(const struct hist_view *v, const struct hist *h, int row,
                         int cols, uint64_t *id, int *seg)
 {
@@ -194,11 +210,7 @@ bool wsap_vtcore_hist_view_find_row(const struct hist_view *v, const struct hist
     uint64_t total = v->total_rows;
     if (row < 0 || (uint64_t)row >= total)
         return false;
-    uint32_t start = (uint32_t)v->first_id & (v->cap - 1);
-    uint64_t low = prefix(v, start), high = total - low;
-    uint64_t physical = (uint64_t)row < high ? low + row : (uint64_t)row - high;
-    uint32_t slot = select_slot(v, physical, seg);
-    *id = v->first_id + ((slot - start) & (v->cap - 1));
+    indexed_row(v, (uint64_t)row, id, seg);
     return true;
 }
 
@@ -224,7 +236,6 @@ int wsap_vtcore_hist_view_scroll_offset(const struct hist_view *v, const struct 
     else
         for (; id < hist_end_id(h); id++)
             rows += wsap_vtcore_hist_line_estimate(h, id, cols);
-    rows += anchor_extra(v, h, cols);
     return rows > (uint64_t)seg ? rows_as_int(rows - seg) : 0;
 }
 
@@ -256,10 +267,8 @@ void wsap_vtcore_hist_view_rewrap(struct hist_view *v, const struct hist *h, int
     v->index_cols = 0;
 }
 
-void wsap_vtcore_hist_view_scroll_to(struct hist_view *v, const struct hist *h, int cols,
-                         struct line_pos screen_top, int offset)
+void wsap_vtcore_hist_view_scroll_to(struct hist_view *v, const struct hist *h, int cols, int offset)
 {
-    (void)screen_top;
     if (offset <= 0 || cols <= 0 || !h->lines) {
         v->anchor = (struct view_anchor){0};
         return;
@@ -278,10 +287,8 @@ void wsap_vtcore_hist_view_scroll_to(struct hist_view *v, const struct hist *h, 
     v->cols = cols;
 }
 
-void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int cols,
-                      struct line_pos screen_top, int lines)
+void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int cols, int lines)
 {
-    (void)screen_top;
     if (!lines || cols <= 0 || !h->lines)
         return;
     uint64_t id;
@@ -324,20 +331,36 @@ void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int
 }
 
 bool wsap_vtcore_hist_view_row_pos(const struct hist_view *v, const struct hist *h, int cols,
-                       int screen_rows, struct line_pos screen_top, int y,
-                       struct hist_view_pos *pos)
+                                  int screen_rows, int y, struct hist_view_pos *pos)
 {
-    (void)screen_top;
-    if (v->anchor.active && h->lines) {
-        uint64_t id = v->anchor.line_id;
-        int seg = v->cols == cols ? (int)v->anchor.seg :
-                  wsap_vtcore_hist_cell_segment(h, id, v->anchor.cell, cols);
-        if (id < hist_first_id(h)) {
-            id = hist_first_id(h);
-            seg = 0;
+    if (!v->anchor.active || !h->lines) {
+        pos->screen_y = y;
+        return false;
+    }
+    uint64_t id = v->anchor.line_id;
+    int seg = v->cols == cols ? (int)v->anchor.seg :
+              wsap_vtcore_hist_cell_segment(h, id, v->anchor.cell, cols);
+    if (id < hist_first_id(h)) {
+        id = hist_first_id(h);
+        seg = 0;
+    }
+    int64_t target = (int64_t)seg + y;
+    if (id < hist_end_id(h) && target >= 0 && current(v, h, cols)) {
+        if ((uint64_t)target < hist_view_line_rows(v, id)) {
+            pos->id = id;
+            pos->seg = (int)target;
+            return true;
         }
-        int64_t target = (int64_t)seg + y;
-        while (id < hist_end_id(h)) {
+        uint64_t row = before(v, id) + (uint64_t)target;
+        if (row < v->total_rows) {
+            indexed_row(v, row, &pos->id, &pos->seg);
+            return true;
+        }
+        target = (int64_t)(row - v->total_rows);
+    } else {
+        /* A lookup between a feed and the next snapshot can precede the
+         * index update. Walk forward from the anchor in that case. */
+        for (; id < hist_end_id(h); id++) {
             int count = wsap_vtcore_hist_line_rows(h, id, cols);
             if (target < count) {
                 pos->id = id;
@@ -345,31 +368,8 @@ bool wsap_vtcore_hist_view_row_pos(const struct hist_view *v, const struct hist 
                 return true;
             }
             target -= count;
-            id++;
         }
-        pos->screen_y = target < screen_rows ? (int)target : screen_rows - 1;
-        return false;
     }
-    pos->screen_y = y;
+    pos->screen_y = target < screen_rows ? (int)target : screen_rows - 1;
     return false;
-}
-
-void wsap_vtcore_hist_view_refine(struct hist_view *v, struct hist *h, int cols, int rows)
-{
-    if (!v->anchor.active || !current(v, h, cols))
-        return;
-    uint64_t id = v->anchor.line_id;
-    int remaining = rows;
-    int seg = (int)v->anchor.seg;
-    if (id < hist_first_id(h)) {
-        id = hist_first_id(h);
-        seg = 0;
-    }
-    for (; id < hist_end_id(h) && remaining > 0; id++) {
-        int count = wsap_vtcore_hist_line_rows(h, id, cols);
-        set_count(v, id, (uint32_t)count);
-        wsap_vtcore_hist_refine_rows(h, id, cols, count);
-        remaining -= count - seg;
-        seg = 0;
-    }
 }

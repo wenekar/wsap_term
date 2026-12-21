@@ -22,8 +22,7 @@ static void feed(struct wsap_vtcore *term, const char *text)
     assert(wsap_vtcore_feed(term, text, strlen(text), 0));
 }
 
-/* The lines that need the exact walk: a wide cell or a cluster can leave a
- * column unused at a row end. */
+/* The input alternates between plain ASCII lines and lines with wide cells. */
 static int affected_lines(struct wsap_vtcore *term)
 {
     int n = 0;
@@ -40,20 +39,23 @@ static uint64_t walks(struct wsap_vtcore *term)
     return wsap_vtcore_hist_walk_calls(&term->hist);
 }
 
-/* The wide lines are 30 cells of text at 40 columns, so each one needs a walk
- * to give its row count. The lines are closed, so the count of the history is
- * stable across frames. */
-static void walk_once_per_wide_line(void)
+/* At 40 columns the uniform lines take two rows. A leading ASCII cell
+ * forces the mixed lines to leave a gap and wrap the final B to row three. */
+static void walk_once_per_ambiguous_line(bool mixed, bool query_first)
 {
     struct wsap_vtcore *term = new_term(80, 24);
     char line[512];
     for (int i = 0; i < 60; i++) {
         if (i & 1) {
             int n = 0;
-            for (int k = 0; k < 30; k++) {
+            if (mixed)
+                line[n++] = 'A';
+            for (int k = 0; k < (mixed ? 39 : 30); k++) {
                 memcpy(line + n, "\u4e2d", 3);
                 n += 3;
             }
+            if (mixed)
+                line[n++] = 'B';
             line[n++] = '\r';
             line[n++] = '\n';
             line[n] = '\0';
@@ -79,17 +81,25 @@ static void walk_once_per_wide_line(void)
     int affected = affected_lines(term);
     assert(affected > 0);
 
-    /* The first draw at the new width walks each affected line once. */
+    int total = 30 * (mixed ? 4 : 3) + 1 - 24;
+    uint64_t expected = mixed ? (uint64_t)affected : 0;
+    if (query_first) {
+        assert(wsap_vtcore_scrollback(term).total == total);
+        assert(walks(term) - fixed == expected);
+        assert(wsap_vtcore_history_rows(term) == total);
+        assert(walks(term) - fixed == expected);
+    }
     assert(wsap_vtcore_snapshot_update(snapshot, term));
     uint64_t after = walks(term);
-    assert(after - fixed == (uint64_t)affected);
+    assert(after - fixed == expected);
+    assert(wsap_vtcore_history_rows(term) == total);
 
     /* The counts stay exact, so the next frames walk no line. */
     for (int frame = 0; frame < FRAMES; frame++)
         assert(wsap_vtcore_snapshot_update(snapshot, term));
     assert(walks(term) == after);
-    printf("row walk: %d wide lines walked once, then %d frames walked none\n",
-           affected, FRAMES + 1);
+    printf("row walk: %llu walks for %d wide lines, then %d frames walked none\n",
+           (unsigned long long)expected, affected, FRAMES);
 
     wsap_vtcore_snapshot_free(snapshot);
     wsap_vtcore_free(term);
@@ -160,10 +170,44 @@ static void closed_line_reuses_its_walk(void)
     wsap_vtcore_free(term);
 }
 
+/* The leading ASCII cell leaves a gap at the first wide wrap. Each
+ * subsequent group adds two rows and extends the same history line. */
+static void growing_line_reuses_its_walk(void)
+{
+    struct wsap_vtcore *term = new_term(4, 2);
+    for (int i = 0; i < 4; i++)
+        feed(term, "a界界界b");
+    assert(hist_is_open(&term->hist));
+    /* Drop the cached width without changing the screen contents. */
+    wsap_vtcore_hist_set_width(&term->hist, 3);
+    wsap_vtcore_hist_set_width(&term->hist, 4);
+    uint64_t before = walks(term);
+    wsap_vtcore_scroll_to(term, 0);
+    assert(walks(term) == before);
+    assert(wsap_vtcore_history_rows(term) == 7);
+    assert(walks(term) == before + 1);
+
+    struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
+    assert(s);
+    wsap_vtcore_scroll_to(term, 1);
+    for (int i = 1; i <= FRAMES; i++) {
+        feed(term, "a界界界b");
+        assert(wsap_vtcore_snapshot_update(s, term));
+        assert(wsap_vtcore_snapshot_view(s)->scroll_offset == 1 + i * 2);
+        assert(wsap_vtcore_history_rows(term) == 7 + i * 2);
+        assert(walks(term) == before + 1);
+    }
+    wsap_vtcore_snapshot_free(s);
+    wsap_vtcore_free(term);
+}
+
 int main(void)
 {
     closed_line_reuses_its_walk();
-    walk_once_per_wide_line();
+    growing_line_reuses_its_walk();
+    walk_once_per_ambiguous_line(false, false);
+    walk_once_per_ambiguous_line(true, false);
+    walk_once_per_ambiguous_line(true, true);
     no_walk_when_wider();
     return 0;
 }

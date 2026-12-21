@@ -143,10 +143,13 @@ static void screen_free(struct screen *s)
     *s = (struct screen){ 0 };
 }
 
-int wsap_vtcore_screen_history_rows(const struct wsap_vtcore *t)
+int wsap_vtcore_screen_history_rows(struct wsap_vtcore *t)
 {
     if (!t || !screen_has_history(t))
         return 0;
+    /* A query after a resize can precede the first snapshot. Cache its
+     * closed-line counts for later queries and the snapshot. */
+    wsap_vtcore_hist_prepare_rows(&t->hist, t->cols);
     uint64_t rows = wsap_vtcore_hist_view_rows(&t->view, &t->hist, t->cols);
     return rows > INT_MAX ? INT_MAX : (int)rows;
 }
@@ -155,9 +158,10 @@ int wsap_vtcore_history_rows(const struct wsap_vtcore *t)
 {
     if (!t)
         return 0;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
-    int rows = wsap_vtcore_screen_history_rows(t);
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    struct wsap_vtcore *locked = (struct wsap_vtcore *)t;
+    wsap_vtcore_write_begin(locked);
+    int rows = wsap_vtcore_screen_history_rows(locked);
+    wsap_vtcore_write_end(locked);
     return rows;
 }
 
@@ -166,7 +170,7 @@ const struct cell *wsap_vtcore_screen_view_row(const struct wsap_vtcore *t, int 
     if (!t || y < 0 || y >= t->rows)
         return NULL;
     struct hist_view_pos pos;
-    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows, screen_top_line(t), y, &pos)) {
+    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows, y, &pos)) {
         struct cell *out = t->view_row_scratch;
         int got = wsap_vtcore_hist_decode_segment(&t->hist, pos.id, pos.seg, t->cols, out, t->gstore);
         if (got < t->cols) {
@@ -210,25 +214,6 @@ static inline uint64_t mix64(uint64_t x)
     return x ^ (x >> 33);
 }
 
-uint64_t wsap_vtcore_screen_view_row_key(const struct wsap_vtcore *t, int y)
-{
-    if (!t || y < 0 || y >= t->rows)
-        return 0;
-    struct hist_view_pos pos;
-    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows, screen_top_line(t), y, &pos)) {
-        uint64_t line_ver = (pos.id + 1 == hist_end_id(&t->hist) && hist_is_open(&t->hist))
-            ? (wsap_vtcore_hist_line_cells(&t->hist, pos.id) << 32) : 0;
-        if (pos.id == t->hist.base_cell_id)
-            line_ver ^= mix64(t->hist.base_cell);
-        return mix64(((uint64_t)pos.id << 16) ^ (uint64_t)pos.seg ^ line_ver ^ 0x517cc1b727220a95ull
-                     ^ mix64(t->serial));
-    }
-    const struct srow *row = screen_row_at(&t->scr, pos.screen_y);
-    if (!row)
-        return 0;
-    return mix64(row_uid(row) ^ ((uint64_t)row->version << 32) ^ mix64(t->serial));
-}
-
 void wsap_vtcore_graphics_rows(const struct wsap_vtcore *t, bool live,
                              int first, int count, uint64_t *out)
 {
@@ -248,7 +233,7 @@ void wsap_vtcore_graphics_rows(const struct wsap_vtcore *t, bool live,
         if (!live && t->view.anchor.active) {
             struct hist_view_pos pos;
             if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows,
-                                             screen_top_line(t), (int)y, &pos)) {
+                                             (int)y, &pos)) {
                 out[i] = wsap_vtcore_graphics_history_row(t, pos.id, pos.seg, t->cols);
                 continue;
             }
@@ -260,20 +245,33 @@ void wsap_vtcore_graphics_rows(const struct wsap_vtcore *t, bool live,
     wsap_vtcore_unlock(locked);
 }
 
-static uint8_t view_row_flags(const struct wsap_vtcore *t, int y)
+/* The snapshot synchronizes the row index before it requests keys. Start
+ * at the anchor once and emit each visible segment of a line together. */
+static int history_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes,
+                            uint64_t serial_mix)
 {
     struct hist_view_pos pos;
-    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows, screen_top_line(t), y, &pos)) {
-        int rows = wsap_vtcore_hist_line_rows(&t->hist, pos.id, t->cols);
-        bool open = pos.id + 1 == hist_end_id(&t->hist) && hist_is_open(&t->hist);
-        bool wrapped = pos.seg + 1 < rows || (open && pos.seg + 1 == rows);
-        return wrapped ? ROW_FLAG_WRAPPED : 0;
-    }
-    if (pos.screen_y < 0 || pos.screen_y >= t->rows)
+    if (!wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, t->cols, t->rows, 0, &pos))
         return 0;
-    const struct srow *row = &t->scr.slot[phys_row(t, pos.screen_y)];
-    return (uint8_t)((row->flags & RF_LINE_SIZE) |
-                     ((row->flags & RF_WRAPPED) ? ROW_FLAG_WRAPPED : 0));
+    int y = 0;
+    uint64_t end = hist_end_id(&t->hist);
+    uint32_t seg = (uint32_t)pos.seg;
+    for (uint64_t id = pos.id; id < end && y < t->rows; id++) {
+        uint32_t rows = hist_view_line_rows(&t->view, id);
+        bool open = id + 1 == end && hist_is_open(&t->hist);
+        uint64_t version = open ? wsap_vtcore_hist_line_cells(&t->hist, id) << 32 : 0;
+        if (id == t->hist.base_cell_id)
+            version ^= mix64(t->hist.base_cell);
+        uint64_t key = (id << 16) ^ version ^ 0x517cc1b727220a95ull ^ serial_mix;
+        while (seg < rows && y < t->rows) {
+            keys[y] = mix64(key ^ seg);
+            sizes[y] = seg + 1 < rows || open ? ROW_FLAG_WRAPPED : 0;
+            seg++;
+            y++;
+        }
+        seg = 0;
+    }
+    return y;
 }
 
 /* Keep this out of line. Inlined into the snapshot update, it moved the row
@@ -281,21 +279,18 @@ static uint8_t view_row_flags(const struct wsap_vtcore *t, int y)
 WSAP_VTCORE_NOINLINE
 void wsap_vtcore_screen_view_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes)
 {
-    if (t->view.anchor.active) {
-        for (int y = 0; y < t->rows; y++) {
-            keys[y] = wsap_vtcore_screen_view_row_key(t, y);
-            sizes[y] = view_row_flags(t, y);
-        }
-        return;
-    }
-    // The live view shows only screen rows. Read the row ring directly.
-    // A change of the line size changes the row version, so the key covers it.
     uint64_t serial_mix = mix64(t->serial);
-    for (int y = 0; y < t->rows; y++) {
-        const struct srow *row = &t->scr.slot[phys_row(t, y)];
+    int history = t->view.anchor.active ? history_row_keys(t, keys, sizes, serial_mix) : 0;
+    /* The live rows always start at the top of the screen ring. Their
+     * versions include changes to the line size. */
+    const struct srow *row = t->scr.slot + t->scr.top;
+    const struct srow *end = t->scr.slot + t->scr.rows;
+    for (int y = history; y < t->rows; y++) {
         keys[y] = mix64(row_uid(row) ^ ((uint64_t)row->version << 32) ^ serial_mix);
         sizes[y] = (uint8_t)((row->flags & RF_LINE_SIZE) |
                              ((row->flags & RF_WRAPPED) ? ROW_FLAG_WRAPPED : 0));
+        if (++row == end)
+            row = t->scr.slot;
     }
 }
 
@@ -324,8 +319,10 @@ void wsap_vtcore_scroll_to(struct wsap_vtcore *t, int offset)
     wsap_vtcore_write_begin(t);
     if (t->alternate || offset < 0)
         offset = 0;
+    if (offset > 0)
+        wsap_vtcore_hist_prepare_rows(&t->hist, t->cols);
     struct view_anchor old = t->view.anchor;
-    wsap_vtcore_hist_view_scroll_to(&t->view, &t->hist, t->cols, screen_top_line(t), offset);
+    wsap_vtcore_hist_view_scroll_to(&t->view, &t->hist, t->cols, offset);
     if (old.active != t->view.anchor.active || old.line_id != t->view.anchor.line_id ||
         old.seg != t->view.anchor.seg)
         t->full_gen++;
@@ -342,7 +339,7 @@ void wsap_vtcore_scroll(struct wsap_vtcore *t, int lines)
         return;
     }
     struct view_anchor old = t->view.anchor;
-    wsap_vtcore_hist_view_scroll(&t->view, &t->hist, t->cols, screen_top_line(t), lines);
+    wsap_vtcore_hist_view_scroll(&t->view, &t->hist, t->cols, lines);
     if (old.active != t->view.anchor.active || old.line_id != t->view.anchor.line_id ||
         old.seg != t->view.anchor.seg)
         t->full_gen++;
@@ -353,19 +350,20 @@ struct wsap_vtcore_scrollback wsap_vtcore_scrollback(const struct wsap_vtcore *t
 {
     if (!t)
         return (struct wsap_vtcore_scrollback){ 0 };
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    struct wsap_vtcore *locked = (struct wsap_vtcore *)t;
+    wsap_vtcore_write_begin(locked);
     struct wsap_vtcore_scrollback sb = { 0 };
     if (!t->alternate) {
+        sb.total = wsap_vtcore_screen_history_rows(locked);
         sb.offset = wsap_vtcore_view_offset(t);
-        sb.total = wsap_vtcore_screen_history_rows(t);
     }
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_write_end(locked);
     return sb;
 }
 
 void wsap_vtcore_screen_erase_line(struct wsap_vtcore *t, int mode)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     int p = phys_row(t, t->cursor_y);
     if (mode == 0) {
         erase_span(t, p, t->cursor_x, erase_width(t, p));
@@ -387,7 +385,7 @@ static int edit_right(const struct wsap_vtcore *t)
 
 void wsap_vtcore_screen_delete_chars(struct wsap_vtcore *t, int n)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     int right = edit_right(t);
     if (t->cursor_x >= right || !lr_col_in_margins(t, t->cursor_x))
         return;
@@ -439,7 +437,7 @@ void wsap_vtcore_screen_delete_chars(struct wsap_vtcore *t, int n)
 
 void wsap_vtcore_screen_insert_chars(struct wsap_vtcore *t, int n)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     int right = edit_right(t);
     if (t->cursor_x >= right || !lr_col_in_margins(t, t->cursor_x))
         return;
@@ -490,7 +488,7 @@ void wsap_vtcore_screen_insert_chars(struct wsap_vtcore *t, int n)
 
 void wsap_vtcore_screen_erase_all(struct wsap_vtcore *t)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     struct screen *s = &t->scr;
     bool pristine = using_default_colors(t);
     for (int y = 0; y < s->rows; y++) {
@@ -626,7 +624,7 @@ static inline bool srow_has_text(const struct srow *r, int cols)
 
 void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (mode == 3) {
         wsap_vtcore_hist_clear(&t->hist);
         wsap_vtcore_graphics_history_free(t);
@@ -735,7 +733,7 @@ static void erase_span_selective(struct wsap_vtcore *t, int p, int from, int to)
 
 void wsap_vtcore_screen_selective_erase(struct wsap_vtcore *t, int mode)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (mode == 3) {
         wsap_vtcore_screen_erase(t, 3);
         return;
@@ -764,7 +762,7 @@ void wsap_vtcore_screen_selective_erase(struct wsap_vtcore *t, int mode)
 
 void wsap_vtcore_screen_selective_erase_line(struct wsap_vtcore *t, int mode)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     int p = phys_row(t, t->cursor_y);
     if (mode == 0)
         erase_span_selective(t, p, t->cursor_x, erase_width(t, p));
@@ -868,7 +866,7 @@ static void rotate_and_clear_srows(struct wsap_vtcore *t, struct srow *base, int
 static void scroll_region(struct wsap_vtcore *t, int top, int bottom, int count,
                           bool down, bool history)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (count <= 0 || top > bottom || top < 0 || bottom >= t->rows)
         return;
     int height = bottom - top + 1;
@@ -1044,7 +1042,7 @@ static void rect_blank_row(struct wsap_vtcore *t, struct srow *row, int left, in
 void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, int left, int right,
                                     int count, bool down)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (count <= 0 || top > bottom || top < 0 || bottom >= t->rows ||
         left > right || left < 0 || right >= t->cols)
         return;
@@ -1083,59 +1081,63 @@ void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, 
 }
 
 static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int rows);
+static bool resize_inactive_screen(struct wsap_vtcore *t);
 
-void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled)
+void wsap_vtcore_screen_clear_alternate(struct wsap_vtcore *t)
+{
+    struct screen *s = &t->alt_scr;
+    for (int y = 0; y < s->rows; y++) {
+        struct srow *r = &s->slot[y];
+        r->kind = ROW_CELLS;
+        r->len = 0;
+        r->flags = 0;
+        r->uid = ++t->next_row_uid;
+        r->version++;
+    }
+    s->top = 0;
+    s->top_id = 0;
+    s->top_seg = 0;
+}
+
+void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear)
 {
     if (t->alternate == enabled)
         return;
     if (enabled) {
-        if (!t->alt_allocated || t->alt_scr.cols != t->cols || t->alt_scr.rows != t->rows) {
+        bool resize = t->alt_scr.cols != t->cols || t->alt_scr.rows != t->rows;
+        if (!t->alt_allocated || (resize && clear)) {
             if (!screen_setup(&t->alt_scr, t->cols, t->rows, &t->next_row_uid))
                 return;
             t->alt_allocated = true;
-        } else {
-            for (int y = 0; y < t->alt_scr.rows; y++) {
-                struct srow *r = &t->alt_scr.slot[y];
-                r->kind = ROW_CELLS;
-                r->len = 0;
-                r->flags = 0;
-                r->uid = ++t->next_row_uid;
-                r->version++;
-            }
-            t->alt_scr.top = 0;
+        } else if (clear) {
+            wsap_vtcore_screen_clear_alternate(t);
+        } else if (resize && !resize_inactive_screen(t)) {
+            return;
         }
-        struct screen tmp_scr = t->scr;
-        t->scr = t->alt_scr;
-        t->alt_scr = tmp_scr;
         t->normal_saved_cursor = wsap_vtcore_cursor_save(t);
         t->normal_saved_decsc = t->saved;
         t->normal_cursor_visible = t->cursor_visible;
         t->normal_cursor_style = (uint8_t)t->cursor_style;
         t->normal_cursor_blink = t->cursor_blink;
-        t->normal_cols = t->cols;
-        t->normal_rows = t->rows;
-        t->alternate = true;
+    } else if (t->graphics_receive) {
+        wsap_vtcore_graphics_discard_screen(t);
+    }
+
+    struct screen tmp = t->scr;
+    t->scr = t->alt_scr;
+    t->alt_scr = tmp;
+    t->alternate = enabled;
+    if (enabled) {
         t->cursor_x = 0;
         t->cursor_y = 0;
-        t->pending_wrap = false;
-        t->scroll_top = 0;
-        t->scroll_bottom = t->rows - 1;
-        t->left_margin = 0;
-        t->right_margin = t->cols - 1;
-        t->view.anchor = (struct view_anchor){0};
-        wsap_vtcore_select_clear(t);
-        t->full_gen++;
+        t->edge = EDGE_NONE;
     } else {
-        if (t->graphics_receive)
-            wsap_vtcore_graphics_discard_screen(t);
+        if (clear)
+            wsap_vtcore_screen_clear_alternate(t);
         int cols = t->cols;
         int rows = t->rows;
-        struct screen tmp_scr = t->scr;
-        t->scr = t->alt_scr;
-        t->alt_scr = tmp_scr;
         t->cols = t->scr.cols;
         t->rows = t->scr.rows;
-        t->alternate = false;
         t->saved = t->normal_saved_decsc;
         t->cursor_visible = t->normal_cursor_visible;
         t->cursor_style = (enum wsap_vtcore_cursor_style)t->normal_cursor_style;
@@ -1143,23 +1145,15 @@ void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled)
         wsap_vtcore_cursor_apply(t, &t->normal_saved_cursor);
         t->cursor_x = t->normal_saved_cursor.x;
         t->cursor_y = t->normal_saved_cursor.y;
-        t->pending_wrap = t->normal_saved_cursor.pending_wrap;
+        t->edge = t->normal_saved_cursor.edge;
         if (cols != t->cols || rows != t->rows)
             wsap_vtcore_resize_internal(t, cols, rows);
-        t->scroll_top = 0;
-        t->scroll_bottom = t->rows - 1;
-        t->left_margin = 0;
-        t->right_margin = t->cols - 1;
-        t->view.anchor = (struct view_anchor){0};
-        wsap_vtcore_select_clear(t);
         line_clamp_cursor(t);
-        t->full_gen++;
     }
-}
-
-static int scrollback_lines(int requested)
-{
-    return requested;
+    reset_margins(t);
+    t->view.anchor = (struct view_anchor){0};
+    wsap_vtcore_select_clear(t);
+    t->full_gen++;
 }
 
 static atomic_int tables_state;
@@ -1231,7 +1225,7 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     t->scroll_bottom = rows - 1;
     t->right_margin = cols - 1;
     t->prompt_y = -1;
-    t->sb_capacity = scrollback_lines(opt->scrollback);
+    t->sb_capacity = opt->scrollback;
     t->cb = opt->callbacks;
     wsap_vtcore_palette_init(&t->palette, &opt->theme);
 
@@ -1289,9 +1283,6 @@ void wsap_vtcore_free(struct wsap_vtcore *t)
     free(t->resize.rows.data);
     free(t->resize.cells.data);
     free(t->resize.line.data);
-    free(t->resize.pull.data);
-    free(t->resize.rest.data);
-    free(t->resize.lens.data);
     free(t->ascii_ends.data);
     free(t->ascii_tail.data);
     wsap_vtcore_hist_free(&t->hist);
@@ -1328,6 +1319,13 @@ static inline struct mark_info reflow_out_mark(const struct reflow_out *o)
     };
 }
 
+static inline void reflow_out_put_mark(struct reflow_out *o, struct mark_info mark)
+{
+    o->mark_status = mark.status;
+    o->mark_flags = mark.flags;
+    o->mark_state = mark.state;
+}
+
 struct reflow_target {
     struct cell *cells;
     struct reflow_out *out;
@@ -1349,6 +1347,26 @@ struct reflow_target {
      * reflow_target_end_row finishes. */
     uint8_t size;
 };
+
+static void trim_reflow_buffer(struct grow_buf *b, size_t need)
+{
+    /* Keep one extra doubling for nearby drag sizes. A large resize should
+     * not pin the staging buffers after the window shrinks. */
+    if (b->cap > 256 && b->cap / 4 > need) {
+        free(b->data);
+        *b = (struct grow_buf){0};
+    }
+}
+
+static void trim_reflow_buffers(struct wsap_vtcore *t)
+{
+    size_t rows = t->rows < 16 ? 32 : (size_t)t->rows + 16;
+    size_t row_bytes = (size_t)t->cols * sizeof(struct cell);
+    trim_reflow_buffer(&t->resize.row, row_bytes);
+    trim_reflow_buffer(&t->resize.rows, rows * sizeof(struct reflow_out));
+    trim_reflow_buffer(&t->resize.cells, rows * row_bytes);
+    trim_reflow_buffer(&t->resize.line, 2 * row_bytes);
+}
 
 static inline struct cell *reflow_out_row_cells(const struct reflow_target *r, int i)
 {
@@ -1383,9 +1401,7 @@ static bool reflow_target_end_row(struct reflow_target *r, bool wrapped)
     dst->version = r->version;
     r->size = 0;
     r->uid = 0;
-    dst->mark_status = r->mark.status;
-    dst->mark_flags = r->mark.flags;
-    dst->mark_state = r->mark.state;
+    reflow_out_put_mark(dst, r->mark);
     r->mark = (struct mark_info){0};
     r->x = 0;
     return true;
@@ -1527,63 +1543,87 @@ static bool reflow_append(struct reflow_target *r, const struct cell *cells, int
     return true;
 }
 
-/* Append the open history line to a reflow. Each mark of the line goes to
- * the row of its first cell. */
-static bool reflow_append_open_line(struct wsap_vtcore *t, struct reflow_target *r)
+/* History stores a wide glyph as two cells even on a one-column screen.
+ * A pad before a wide glyph belongs to the display only. */
+static uint32_t history_row_cells(const struct cell *cells, int len, int cols)
+{
+    while (len && (cells[len - 1].flags & CELL_WRAP_PAD))
+        len--;
+    if (cols == 1 && len && (cells[0].flags & CELL_WIDE))
+        return 2;
+    return (uint32_t)len;
+}
+
+static uint8_t resized_row_flags(const struct cell *cells, int len)
+{
+    uint16_t flags = 0;
+    uint32_t text = 0;
+    for (int x = 0; x < len; x++) {
+        flags |= cells[x].flags;
+        text |= cells[x].c;
+    }
+    return RF_TAIL_PADDED | ((flags & CELL_WIDE) ? RF_WIDE : 0) |
+           (wsap_vtcore_grapheme_is_handle(text) ? RF_CLUSTER : 0);
+}
+
+struct reflow_join {
+    int rows;
+    uint64_t first_cell;
+};
+
+static uint64_t history_end_cell(const struct hist *h, uint64_t id)
+{
+    return wsap_vtcore_hist_line_cells(h, id) + (id == h->base_cell_id ? h->base_cell : 0);
+}
+
+/* Only the last segment at the new width can join a live row. Leave the
+ * prefix compressed, including its marks, until the new grid is ready. */
+static struct reflow_join reflow_append_open_line(struct wsap_vtcore *t, struct reflow_target *r)
 {
     const struct hist *h = &t->hist;
     uint64_t id = hist_end_id(h) - 1;
-    uint64_t n = wsap_vtcore_hist_line_cells(h, id);
-    struct cell *pulled = n ? grow(&t->resize.pull, n * sizeof(*pulled)) : NULL;
-    if (n && !pulled)
-        return false;
-    int got = wsap_vtcore_hist_peek_last_line(h, pulled, pulled ? (int)n : 0, t->gstore);
-    if (!pulled || got <= 0)
-        return true;
-    uint64_t base = id == h->base_cell_id ? h->base_cell : 0;
-    uint32_t count, i = wsap_vtcore_marks_hist_line(t, id, &count);
-    int done = 0;
-    for (; count; count--, i++) {
-        const struct mark_line *e = wsap_vtcore_marks_hist_entry(t, i);
-        uint64_t cell = e->cell > base ? e->cell - base : 0;
-        int at = cell < (uint64_t)got ? (int)cell : got;
-        if (at > done) {
-            if (!reflow_append(r, pulled + done, at - done, -1, -1))
-                return false;
-            done = at;
-        }
-        mark_merge(&r->mark_next, e->info);
-    }
-    return done >= got || reflow_append(r, pulled + done, got - done, -1, -1);
+    int rows = wsap_vtcore_hist_line_rows(h, id, r->cols);
+    r->x = wsap_vtcore_hist_decode_segment(h, id, rows - 1, r->cols, r->cells, t->gstore);
+    uint32_t cells = history_row_cells(r->cells, r->x, r->cols);
+    return (struct reflow_join){ .rows = rows, .first_cell = history_end_cell(h, id) - cells };
 }
 
-static int pull_history_rows(struct wsap_vtcore *t, struct screen *dst_scr, int cols, int max_pull)
+/* At most one line will be shortened. Reserve its style runs before
+ * removing any rows or marks, so failure leaves both screens intact. */
+static int prepare_history_pull(struct hist *h, int cols, int want, int joined_rows, int push)
+{
+    int pull = 0;
+    uint64_t cut = hist_end_id(h);
+    for (uint64_t id = cut; (joined_rows || pull < want) && id > hist_first_id(h);) {
+        id--;
+        int rows = joined_rows ? joined_rows - 1 : wsap_vtcore_hist_line_rows(h, id, cols);
+        joined_rows = 0;
+        if (rows > want - pull) {
+            cut = id;
+            pull = want;
+            break;
+        }
+        pull += rows;
+    }
+    return wsap_vtcore_hist_prepare_reflow(h, cut, cols, push) ? pull : -1;
+}
+
+static void pull_history_rows(struct wsap_vtcore *t, struct screen *dst_scr, int slot,
+                              struct reflow_join join)
 {
     struct hist *h = &t->hist;
-    int pull = 0;
-    for (uint64_t id = hist_end_id(h); pull < max_pull && id > hist_first_id(h); id--)
-        pull += wsap_vtcore_hist_line_rows(h, id - 1, cols);
-    if (pull > max_pull)
-        pull = max_pull;
-
-    int slot = pull;
-    while (slot > 0) {
+    int cols = dst_scr->cols;
+    while (join.rows || slot > 0) {
         uint64_t id = hist_end_id(h) - 1;
-        int line_rows = wsap_vtcore_hist_line_rows(h, id, cols);
+        int end = join.rows ? join.rows - 1 : wsap_vtcore_hist_line_rows(h, id, cols);
+        int take = slot < end ? slot : end;
+        int first = end - take;
         bool open = hist_is_open(h);
-        int take = slot < line_rows ? slot : line_rows;
-        int first = line_rows - take;
-        struct cell *pull_buf = grow(&t->resize.pull, (size_t)take * (size_t)cols * sizeof(*pull_buf));
-        int *pull_lens = grow(&t->resize.lens, (size_t)take * sizeof(*pull_lens));
-        if (pull_buf && pull_lens)
-            wsap_vtcore_hist_decode_segments(h, id, first, take, cols, pull_buf, pull_lens, t->gstore);
-        for (int seg = line_rows - 1; seg >= first; seg--) {
-            struct srow *dst = &dst_scr->slot[--slot];
-            int idx = seg - first;
-            int got = (pull_buf && pull_lens) ? pull_lens[idx] : 0;
-            if (pull_buf)
-                memcpy(dst->cells, pull_buf + (size_t)idx * cols, (size_t)cols * sizeof(struct cell));
-            bool wrapped = seg + 1 < line_rows || open;
+        slot -= take;
+        for (int seg = first; seg < end; seg++) {
+            struct srow *dst = &dst_scr->slot[slot + seg - first];
+            int got = wsap_vtcore_hist_decode_segment(h, id, seg, cols, dst->cells, t->gstore);
+            bool wrapped = seg + 1 < end || open;
             if (got < cols) {
                 fill_cells(dst->cells + got, cols - got, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
                 if (wrapped) {
@@ -1593,34 +1633,77 @@ static int pull_history_rows(struct wsap_vtcore *t, struct screen *dst_scr, int 
             }
             dst->kind = ROW_CELLS;
             dst->len = (uint16_t)got;
-            dst->flags = (wrapped ? RF_WRAPPED : 0) | RF_TAIL_PADDED;
+            dst->flags = (wrapped ? RF_WRAPPED : 0) | resized_row_flags(dst->cells, got);
             dst->version = 1;
             uint64_t image_uid = wsap_vtcore_graphics_history_row(t, id, seg, cols);
             dst->uid = image_uid ? image_uid | GRAPHICS_ROW_BIT : ++t->next_row_uid;
         }
-        if (t->graphics_history)
-            wsap_vtcore_graphics_history_cut(t, id,
-                wsap_vtcore_hist_segment_cell(h, id, first, cols));
-        wsap_vtcore_marks_pull(t, id, first, &dst_scr->slot[slot], cols);
-        if (first == 0) {
+        /* Decode forward to reuse the iterator, then move marks backward
+         * by cell offset without scanning the history prefix per mark. */
+        uint64_t last = history_end_cell(h, id);
+        uint64_t cell = join.rows ? join.first_cell : last;
+        for (int i = slot + take; i > slot;) {
+            struct srow *dst = &dst_scr->slot[--i];
+            cell -= history_row_cells(dst->cells, dst->len, cols);
+            if (t->marks)
+                wsap_vtcore_marks_row_put(t, dst, wsap_vtcore_marks_hist_take(t, id, cell));
+        }
+        wsap_vtcore_graphics_history_cut(t, id, cell);
+        if (!first)
             wsap_vtcore_hist_pop_line(h, NULL, 0, t->gstore);
-            continue;
-        }
-        struct cell *rest = grow(&t->resize.rest, (size_t)first * (size_t)cols * sizeof(*rest));
-        int *lens = grow(&t->resize.lens, (size_t)first * sizeof(*lens));
-        if (rest && lens)
-            wsap_vtcore_hist_decode_segments(h, id, 0, first, cols, rest, lens, t->gstore);
-        wsap_vtcore_hist_pop_line(h, NULL, 0, t->gstore);
-        if (rest && lens) {
-            for (int seg = 0; seg < first; seg++) {
-                struct cell *row = rest + (size_t)seg * cols;
-                if (lens[seg] < cols)
-                    fill_cells(row + lens[seg], cols - lens[seg], WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
-                wsap_vtcore_hist_push_row(h, row, cols, true, t->gstore);
-            }
-        }
+        else
+            wsap_vtcore_hist_pop_tail_cells(h, last - cell, NULL, t->gstore);
+        join = (struct reflow_join){0};
     }
-    return pull;
+}
+
+/* Selection offsets count display cells. On a one-column screen a wide
+ * glyph takes one display cell and two natural cells. Use that screen for
+ * both conversions, before leaving it and after entering it. */
+static uint32_t one_column_offset(const struct wsap_vtcore *t, struct wsap_vtcore_sel_point pt,
+                                  bool grow, bool inclusive_end)
+{
+    const struct hist *h = &t->hist;
+    uint64_t id = pt.line_id;
+    uint64_t cells = wsap_vtcore_hist_line_cells(h, id);
+    uint64_t glyphs = cells - wsap_vtcore_hist_line_wide(h, id);
+    uint64_t from = grow ? glyphs : cells;
+    uint64_t to = grow ? cells : glyphs;
+    if (pt.cell_off < from) {
+        if (cells == glyphs)
+            return pt.cell_off;
+        uint64_t base = id == h->base_cell_id ? h->base_cell : 0;
+        if (!grow)
+            return (uint32_t)wsap_vtcore_hist_cell_segment(h, id, base + pt.cell_off, 1);
+        int seg = (int)pt.cell_off + inclusive_end;
+        return (uint32_t)(wsap_vtcore_hist_segment_cell(h, id, seg, 1) - base - inclusive_end);
+    }
+    struct line_pos pos = screen_top_line(t);
+    for (int y = 0; y < t->rows && pos.id <= id; y++) {
+        const struct srow *row = screen_row_at(&t->scr, y);
+        if (pos.id == id) {
+            int width = row->len && (row->cells[0].flags & CELL_WIDE) ? 2 : 1;
+            from += grow ? 1 : width;
+            int span = grow ? width : 1;
+            if (pt.cell_off < from)
+                return (uint32_t)to + (inclusive_end ? span - 1 : 0);
+            to += span;
+        }
+        pos = line_pos_next(pos, row);
+    }
+    return (uint32_t)(to + pt.cell_off - from);
+}
+
+static void reflow_selection(struct wsap_vtcore *t, bool grow)
+{
+    if (t->selection) {
+        t->sel_start.cell_off = one_column_offset(t, t->sel_start, grow, false);
+        t->sel_end.cell_off = one_column_offset(t, t->sel_end, grow, true);
+    }
+    if (t->sel_anchor_first.cell_off)
+        t->sel_anchor_first.cell_off = one_column_offset(t, t->sel_anchor_first, grow, false);
+    if (t->sel_anchor_last.cell_off)
+        t->sel_anchor_last.cell_off = one_column_offset(t, t->sel_anchor_last, grow, false);
 }
 
 static bool resize_target(struct wsap_vtcore *t, struct screen *out, int cols, int rows,
@@ -1663,6 +1746,13 @@ static void copy_srow_resized(struct srow *dst, struct srow *src, int old_cols, 
         srow_settle(src, old_cols);
         if (new_len > 0)
             memcpy(dst->cells, src->cells, (size_t)new_len * sizeof(struct cell));
+        if (cols < old_cols && new_len == cols) {
+            repair_wide_row(dst->cells, cols - 1, cols, cols, new_len);
+        } else if (old_cols == 1 && cols > 1 && new_len && (dst->cells[0].flags & CELL_WIDE)) {
+            /* A one-column grid keeps the lead cell without its continuation. */
+            write_cell_span(dst->cells, 0, dst->cells[0], 2);
+            new_len = 2;
+        }
         dst->kind = ROW_CELLS;
         dst->flags = (uint8_t)((src->flags & (RF_WRAPPED | RF_WIDE | RF_CLUSTER | RF_LINE_SIZE | RF_MARKS)) |
                               RF_TAIL_PADDED);
@@ -1672,16 +1762,30 @@ static void copy_srow_resized(struct srow *dst, struct srow *src, int old_cols, 
     dst->version = src->version + 1;
 }
 
+/* The inactive alternate screen has no scrollback. Resize it on demand
+ * so a normal-screen resize still touches only the normal screen. */
+static bool resize_inactive_screen(struct wsap_vtcore *t)
+{
+    struct screen *old = &t->alt_scr, resized;
+    if (!resize_target(t, &resized, t->cols, t->rows, old))
+        return false;
+    for (int y = 0; y < old->rows && y < t->rows; y++)
+        copy_srow_resized(&resized.slot[y], screen_get_row(old, y), old->cols, t->cols);
+    t->spare = *old;
+    *old = resized;
+    return true;
+}
+
 static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int rows)
 {
     wsap_vtcore_gstore_pin(t->gstore);
+    struct screen new_scr;
 
     if (t->alternate || cols == t->scr.cols) {
         struct screen *active_scr = &t->scr;
         int old_cols = active_scr->cols;
         int old_rows = active_scr->rows;
 
-        struct screen new_scr;
         if (!resize_target(t, &new_scr, cols, rows, active_scr)) {
             wsap_vtcore_gstore_unpin(t->gstore);
             return false;
@@ -1689,6 +1793,15 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
 
         if (rows < old_rows && t->cursor_y >= rows) {
             int shift = t->cursor_y - rows + 1;
+            if (screen_has_history(t)) {
+                int push = 0;
+                for (int i = 0; i < shift; i++) {
+                    const struct srow *row = screen_row_at(active_scr, i);
+                    push += row->len || (row->flags & RF_WRAPPED);
+                }
+                if (!wsap_vtcore_hist_prepare_reflow(&t->hist, hist_end_id(&t->hist), cols, push))
+                    goto reflow_failed;
+            }
             for (int i = 0; i < shift; i++)
                 wsap_vtcore_screen_scroll_up(t);
             t->cursor_y -= shift;
@@ -1698,8 +1811,12 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         new_scr.top_seg = active_scr->top_seg;
 
         int pull = 0;
-        if (rows > old_rows && !t->alternate)
-            pull = pull_history_rows(t, &new_scr, cols, rows - old_rows);
+        if (rows > old_rows && !t->alternate) {
+            pull = prepare_history_pull(&t->hist, cols, rows - old_rows, 0, 0);
+            if (pull < 0)
+                goto reflow_failed;
+            pull_history_rows(t, &new_scr, pull, (struct reflow_join){0});
+        }
 
         int y = pull;
         int p_curr = active_scr->top;
@@ -1726,7 +1843,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         }
 
         if (cols != old_cols)
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
         if (t->cursor_x >= cols) t->cursor_x = cols - 1;
         if (t->cursor_y >= rows) t->cursor_y = rows - 1;
         if (t->saved.x >= cols) t->saved.x = cols - 1;
@@ -1734,13 +1851,11 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         if (!t->alternate && t->prompt_y >= rows)
             t->prompt_y = -1;
 
-        t->scroll_top = 0;
-        t->scroll_bottom = rows - 1;
-        t->left_margin = 0;
-        t->right_margin = cols - 1;
+        reset_margins(t);
         if (!t->alternate)
             wsap_vtcore_hist_view_rewrap(&t->view, &t->hist, cols);
         line_clamp_cursor(t);
+        trim_reflow_buffers(t);
         t->full_gen++;
         wsap_vtcore_gstore_unpin(t->gstore);
         return true;
@@ -1749,7 +1864,6 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     int old_cols = t->scr.cols;
     int old_rows = t->scr.rows;
 
-    struct screen new_scr;
     if (!resize_target(t, &new_scr, cols, rows, &t->scr)) {
         wsap_vtcore_gstore_unpin(t->gstore);
         return false;
@@ -1773,16 +1887,11 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         .out_buf = &t->resize.rows,
         .cells_buf = &t->resize.cells,
     };
-    if (!r.cells) {
-        t->spare = new_scr;
-        wsap_vtcore_gstore_unpin(t->gstore);
-        return false;
-    }
-    if (hist_is_open(&t->hist) && t->prompt_y != 0 && !reflow_append_open_line(t, &r))
+    if (!r.cells)
         goto reflow_failed;
-
-    size_t line_cap = (size_t)old_cols + (size_t)t->saved.x + 2;
-    struct cell *line_buf = grow(&t->resize.line, line_cap * sizeof(struct cell));
+    struct reflow_join join = {0};
+    if (hist_is_open(&t->hist) && t->prompt_y != 0)
+        join = reflow_append_open_line(t, &r);
 
     int p_src = t->scr.top;
     for (int y = 0; y < active; y++) {
@@ -1838,7 +1947,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         if (wrapped && len < old_cols)
             len = old_cols;
         if (y == t->cursor_y) {
-            int pos = t->cursor_x + (t->pending_wrap ? 1 : 0);
+            int pos = t->cursor_x + (t->edge == EDGE_WRAP ? 1 : 0);
             if (len < pos)
                 len = pos;
         }
@@ -1852,15 +1961,16 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         }
 
         const struct cell *in_cells = cells;
-        if (len > old_cols && line_buf && (size_t)len <= line_cap) {
+        if (len > old_cols) {
+            struct cell *line_buf = grow(&t->resize.line, (size_t)len * sizeof(struct cell));
+            if (!line_buf)
+                goto reflow_failed;
             memcpy(line_buf, cells, (size_t)old_cols * sizeof(struct cell));
             fill_cells(line_buf + old_cols, len - old_cols, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
             in_cells = line_buf;
-        } else if (len > old_cols) {
-            len = old_cols;
         }
 
-        int cur_x = (y == t->cursor_y) ? t->cursor_x + (t->pending_wrap ? 1 : 0) : -1;
+        int cur_x = (y == t->cursor_y) ? t->cursor_x + (t->edge == EDGE_WRAP ? 1 : 0) : -1;
         int sav_x = (y == t->saved.y) ? t->saved.x : -1;
         /* A row that maps to one row keeps its graphics anchor. Bump its
          * version because reflow can add padding or clip the row. */
@@ -1879,52 +1989,51 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     if (r.x && !reflow_target_end_row(&r, false))
         goto reflow_failed;
 
-    if (hist_is_open(&t->hist)) {
-        if (t->prompt_y == 0) {
-            wsap_vtcore_hist_close_open_line(&t->hist);
-        } else {
-            uint64_t open_id = hist_end_id(&t->hist) - 1;
-            wsap_vtcore_graphics_history_cut(t, open_id, 0);
-            wsap_vtcore_hist_pop_line(&t->hist, NULL, 0, t->gstore);
-            wsap_vtcore_marks_hist_drop(t, open_id);
-        }
-    }
-    /* The marks of the new rows come from the output of the reflow. */
-    wsap_vtcore_marks_rows_clear(t);
-    wsap_vtcore_hist_set_width(&t->hist, cols);
-
     int visible = rows - (cols > old_cols ? old_rows - active : 0);
     if (visible < 1)
         visible = 1;
+    int want = r.count < visible ? visible - r.count : 0;
+    int screen_start = r.count > visible ? r.count - visible : 0;
+    if (screen_start > r.cursor_y)
+        screen_start = r.cursor_y;
+    /* Blank lines need neither a text page nor a run buffer. */
+    int push = 0;
+    for (int i = 0; i < screen_start; i++)
+        push += r.out[i].len || r.out[i].wrapped;
+    int pull = prepare_history_pull(&t->hist, cols, want, join.rows, push);
+    if (pull < 0)
+        goto reflow_failed;
 
-    int screen_start = 0;
-    int pull = 0;
-    if (r.count > visible) {
-        screen_start = r.count - visible;
-        if (screen_start > r.cursor_y)
-            screen_start = r.cursor_y;
-        for (int i = 0; i < screen_start; i++) {
-            struct cell *out = reflow_out_row_cells(&r, i);
-            int len = r.out[i].len;
-            if (WSAP_VTCORE_EXPECT(r.out[i].size, 0)) {
-                /* As on a scroll, the history gets only the visible cells. */
-                len = line_visible_len(out, len, cols);
-            }
-            /* A double-size row keeps its visible length. Other wrapped rows
-             * pad to the full width, as a scroll does. */
-            int push_len = (r.out[i].wrapped && len < cols && !r.out[i].size) ? cols : len;
-            struct mark_at at = wsap_vtcore_marks_hist_at(&t->hist);
-            wsap_vtcore_hist_push_row(&t->hist, out, push_len, r.out[i].wrapped, t->gstore);
-            if (r.out[i].uid & GRAPHICS_ROW_BIT)
-                wsap_vtcore_graphics_history_add(t, at.open ? at.end - 1 : at.end, at.cell,
-                                                  r.out[i].uid & ~GRAPHICS_ROW_BIT);
-            wsap_vtcore_marks_hist_add(t, at, reflow_out_mark(&r.out[i]));
+    if (old_cols == 1)
+        reflow_selection(t, true);
+    if (t->prompt_y == 0)
+        wsap_vtcore_hist_close_open_line(&t->hist);
+    wsap_vtcore_marks_rows_clear(t);
+    if (join.rows && t->marks) {
+        uint64_t id = hist_end_id(&t->hist) - 1;
+        struct mark_info mark = wsap_vtcore_marks_hist_take(t, id, join.first_cell);
+        mark_merge(&mark, reflow_out_mark(r.out));
+        reflow_out_put_mark(r.out, mark);
+    }
+    pull_history_rows(t, &new_scr, pull, join);
+    wsap_vtcore_hist_set_width(&t->hist, cols);
+
+    for (int i = 0; i < screen_start; i++) {
+        struct cell *out = reflow_out_row_cells(&r, i);
+        int len = r.out[i].len;
+        if (WSAP_VTCORE_EXPECT(r.out[i].size, 0)) {
+            /* As on a scroll, the history gets only the visible cells. */
+            len = line_visible_len(out, len, cols);
         }
-    } else if (r.count < visible && t->hist.lines > 0) {
-        int want = visible - r.count;
-        if (want > rows - r.count)
-            want = rows - r.count;
-        pull = pull_history_rows(t, &new_scr, cols, want);
+        /* A double-size row keeps its visible length. Other wrapped rows
+         * pad to the full width, as a scroll does. */
+        int push_len = (r.out[i].wrapped && len < cols && !r.out[i].size) ? cols : len;
+        struct mark_at at = wsap_vtcore_marks_hist_at(&t->hist);
+        wsap_vtcore_hist_push_row(&t->hist, out, push_len, r.out[i].wrapped, t->gstore);
+        if (r.out[i].uid & GRAPHICS_ROW_BIT)
+            wsap_vtcore_graphics_history_add(t, at.open ? at.end - 1 : at.end, at.cell,
+                                              r.out[i].uid & ~GRAPHICS_ROW_BIT);
+        wsap_vtcore_marks_hist_add(t, at, reflow_out_mark(&r.out[i]));
     }
 
     int out_idx = 0;
@@ -1936,7 +2045,8 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
             fill_cells(dst->cells + len, cols - len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         dst->kind = ROW_CELLS;
         dst->len = (uint16_t)len;
-        dst->flags = (uint8_t)((r.out[i].wrapped ? RF_WRAPPED : 0) | RF_TAIL_PADDED | r.out[i].size);
+        dst->flags = (uint8_t)((r.out[i].wrapped ? RF_WRAPPED : 0) | r.out[i].size |
+                               resized_row_flags(dst->cells, len));
         dst->version = r.out[i].uid ? r.out[i].version : 1;
         dst->uid = r.out[i].uid ? r.out[i].uid : ++t->next_row_uid;
         wsap_vtcore_marks_row_put(t, dst, reflow_out_mark(&r.out[i]));
@@ -1961,7 +2071,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     t->cursor_y = (r.cursor_y - screen_start) + pull;
     if (t->cursor_y < 0) t->cursor_y = 0;
     if (t->cursor_y >= rows) t->cursor_y = rows - 1;
-    t->pending_wrap = r.pending_wrap && t->autowrap;
+    t->edge = r.pending_wrap && t->autowrap ? EDGE_WRAP : EDGE_NONE;
 
     if (t->prompt_y >= 0) {
         int new_prompt = (r.prompt_y - screen_start) + pull;
@@ -1980,19 +2090,29 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     }
     if (t->saved.x >= cols) t->saved.x = cols - 1;
     if (t->saved.y >= rows) t->saved.y = rows - 1;
+    /* A saved wrap follows the last printed cell as the line grows wider. */
+    if (t->saved.edge != EDGE_NONE) {
+        int right = row_is_double(t, t->saved.y) ? line_last_col(cols) : cols - 1;
+        if (t->saved.x < right) {
+            if (t->saved.edge == EDGE_WRAP)
+                t->saved.x++;
+            t->saved.edge = EDGE_NONE;
+        }
+    }
 
-    t->scroll_top = 0;
-    t->scroll_bottom = rows - 1;
-    t->left_margin = 0;
-    t->right_margin = cols - 1;
+    reset_margins(t);
     wsap_vtcore_hist_view_rewrap(&t->view, &t->hist, cols);
     line_clamp_cursor(t);
+    if (cols == 1)
+        reflow_selection(t, false);
+    trim_reflow_buffers(t);
     t->full_gen++;
     wsap_vtcore_gstore_unpin(t->gstore);
     return true;
 
 reflow_failed:
     t->spare = new_scr;
+    trim_reflow_buffers(t);
     wsap_vtcore_gstore_unpin(t->gstore);
     return false;
 }

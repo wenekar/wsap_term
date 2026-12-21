@@ -1,7 +1,5 @@
 #define _GNU_SOURCE
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "terminal/internal.h"
 
@@ -12,26 +10,39 @@ struct wsap_vtcore_modes terminal_input_modes(const struct terminal *t)
     return wsap_vtcore_modes(t->session.term);
 }
 
-void terminal_send_input(struct terminal *t, const char *data, size_t len)
+/* The caller holds the terminal lock. Keep redraws and writes outside it. */
+static bool prepare_input(struct wsap_vtcore *term)
+{
+    bool redraw = wsap_vtcore_cursor(term).blink;
+    if (wsap_vtcore_has_selection(term)) {
+        wsap_vtcore_select_clear(term);
+        redraw = true;
+    }
+    /* Resetting an already live view is cheap. Only ask for the history
+     * height if a scroll would be the sole reason to redraw. */
+    if (!redraw && !wsap_vtcore_scrollback(term).offset)
+        return false;
+    wsap_vtcore_scroll_to(term, 0);
+    return true;
+}
+
+static void write_input(struct terminal *t, const char *data, size_t len, bool redraw)
+{
+    session_on_keystroke(&t->session, yasl_time_ns() / 1000000);
+    if (redraw && t->window)
+        wui_tk_yasl_window_redraw(t->window);
+    session_write_bytes(&t->session, data, len);
+}
+
+static void send_input(struct terminal *t, const char *data, size_t len)
 {
     if (!t || !len || !t->session.term)
         return;
     struct wsap_vtcore *term = t->session.term;
-    session_on_keystroke(&t->session, yasl_time_ns() / 1000000);
-    if (wsap_vtcore_cursor(term).blink && t->window)
-        wui_tk_yasl_window_redraw(t->window);
-    bool changed = false;
-    if (wsap_vtcore_has_selection(term)) {
-        wsap_vtcore_select_clear(term);
-        changed = true;
-    }
-    if (wsap_vtcore_scrollback(term).offset > 0) {
-        wsap_vtcore_scroll_to(term, 0);
-        changed = true;
-    }
-    if (changed && t->window)
-        wui_tk_yasl_window_redraw(t->window);
-    session_write_bytes(&t->session, data, len);
+    wsap_vtcore_lock(term);
+    bool redraw = prepare_input(term);
+    wsap_vtcore_unlock(term);
+    write_input(t, data, len, redraw);
 }
 
 void terminal_copy(struct terminal *t)
@@ -77,7 +88,7 @@ void terminal_handle_shortcut(struct terminal *t, wui_tk_command_id sc)
             wui_tk_yasl_window_paste(w, WUI_TK_YASL_CLIPBOARD);
         break;
     case WUI_TK_COMMAND_SELECT_ALL:   terminal_select_all(t); break;
-    case WUI_TK_COMMAND_KILL_LINE:    terminal_send_input(t, "\x15", 1); break;
+    case WUI_TK_COMMAND_KILL_LINE:    send_input(t, "\x15", 1); break;
     case WUI_TK_COMMAND_SCROLL_UP:    scroll_view_lines(t, 15); break;
     case WUI_TK_COMMAND_SCROLL_DOWN:  scroll_view_lines(t, -15); break;
     case WUI_TK_COMMAND_SETTINGS:
@@ -100,11 +111,10 @@ _Static_assert(WUI_TK_INPUT_KEY_COUNT == (int)WSAP_VTCORE_KEY_COUNT &&
 bool terminal_key(struct terminal *t, const wui_tk_input_key_event *key)
 {
     wui_tk_yasl_window *w = t ? t->window : NULL;
-    if (!w)
+    if (!w || !t->session.term)
         return false;
     if (key->action != WUI_TK_INPUT_RELEASE)
         wui_tk_yasl_ui_hide_pointer(w);
-    struct wsap_vtcore_modes m = terminal_input_modes(t);
     char local[128];
     size_t capacity = sizeof(local);
     char *buf = local;
@@ -129,12 +139,26 @@ bool terminal_key(struct terminal *t, const wui_tk_input_key_event *key)
         .text_utf8 = key->text_utf8,
         .text_len = key->text_len,
     };
+    const struct wsap_vtcore_keyboard_state *keyboard =
+        (const struct wsap_vtcore_keyboard_state *)wui_tk_yasl_window_keyboard(w);
+    struct wsap_vtcore *term = t->session.term;
+    /* Batch ordinary keys, but let the worker run while encoding long commits. */
+    if (buf == local)
+        wsap_vtcore_lock(term);
+    struct wsap_vtcore_modes modes = wsap_vtcore_modes(term);
     struct wsap_vtcore_input_result r =
-        wsap_vtcore_input_encode_key((const struct wsap_vtcore_keyboard_state *)wui_tk_yasl_window_keyboard(w), &tkey, &m, buf, capacity);
+        wsap_vtcore_input_encode_key(keyboard, &tkey, &modes, buf, capacity);
     bool sent = r.status == WSAP_VTCORE_INPUT_BYTES;
-    if (sent)
-        terminal_send_input(t, buf, r.len);
-    if (buf != local) free(buf);
+    if (buf == local) {
+        bool redraw = sent && prepare_input(term);
+        wsap_vtcore_unlock(term);
+        if (sent)
+            write_input(t, buf, r.len, redraw);
+    } else {
+        if (sent)
+            send_input(t, buf, r.len);
+        free(buf);
+    }
     return sent;
 }
 
@@ -148,5 +172,5 @@ void terminal_text(struct terminal *t, const char *text, size_t len)
         };
         if (terminal_key(t, &key)) return;
     }
-    terminal_send_input(t, text, len);
+    send_input(t, text, len);
 }

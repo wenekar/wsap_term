@@ -215,22 +215,22 @@ void terminal_view_set_preedit(struct terminal *terminal, const char *text,
                                int cursor_begin, int cursor_end,
                                wui_tk_rect2i caret, uint32_t fg, uint32_t bg);
 
+/* Return whether the captured cursor is visible at this blink phase. */
 bool terminal_cursor_visible(const struct terminal *terminal, uint64_t now_ms);
-void terminal_update_ime(struct terminal *terminal,
-                         const struct wsap_vtcore *term);
+/* Position the IME caret and preedit text from the captured frame. */
+void terminal_update_ime(struct terminal *terminal);
 void terminal_scan_blink(struct terminal_view *view,
                          const struct wsap_vtcore_snapshot *snap);
 
 struct wsap_vtcore_modes terminal_input_modes(const struct terminal *terminal);
-void terminal_send_input(struct terminal *terminal, const char *data,
-                         size_t len);
 bool terminal_key(struct terminal *terminal,
                   const wui_tk_input_key_event *key);
 void terminal_text(struct terminal *terminal, const char *text, size_t len);
 void terminal_copy(struct terminal *terminal);
 void terminal_select_all(struct terminal *terminal);
 
-wui_tk_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term);
+/* Read the history and viewport sizes together under the core lock. */
+wui_tk_scroll_metrics terminal_scroll_metrics(struct wsap_vtcore *term);
 
 void terminal_open_ctx_menu(struct terminal *terminal, wui_tk_vec2i at);
 void terminal_ctx_menu_perform(struct terminal *terminal, int action);

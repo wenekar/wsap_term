@@ -21,6 +21,7 @@ This index links to the user and developer guides for `wsap_term` and its librar
 | [Inline graphics](graphics.md) | SIXEL and Kitty graphics in the terminal grid. |
 | [Editor document model](editor-model.md) (historical) | Superseded design record: the editor was removed from `wsap_term`; retained as a record. |
 | [Terminal core](../subprojects/term/README.md) | Standalone builds and embedding. |
+| [VT core audit](vtcore-audit.md) | December 21, 2026 measurements, conformance findings, and regression checks |
 
 The [benchmarks](../benchmarks/README.md) directory contains performance reports.
 

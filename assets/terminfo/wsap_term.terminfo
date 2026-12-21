@@ -1,7 +1,7 @@
 
 wsap_term|wsap_term-256color|wsap_term terminal emulator,
-	am, bce, hs, km, mc5i, mir, msgr, npc, xenl, AX, RGB, Tc, Su, XT,
-	colors#0x1000000, cols#80, it#8, lines#24, pairs#0x10000,
+	am, bce, hs, km, mc5i, mir, msgr, npc, xenl, AX, Tc, Su, XT,
+	colors#256, cols#80, it#8, lines#24, pairs#0x10000,
 	acsc=``aaffggiijjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,
 	bel=^G, blink=\E[5m, bold=\E[1m, cbt=\E[Z, civis=\E[?25l,
 	clear=\E[H\E[2J, cnorm=\E[0 q\E[?25h, cr=\r,
@@ -74,6 +74,7 @@ wsap_term|wsap_term-256color|wsap_term terminal emulator,
 
 wsap_term-direct|wsap_term with direct color,
 	use=wsap_term,
+	RGB, colors#0x1000000,
 	setab=\E[%?%p1%{8}%<%t4%p1%d%e48:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m,
 	setaf=\E[%?%p1%{8}%<%t3%p1%d%e38:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m,
 

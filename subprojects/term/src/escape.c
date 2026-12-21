@@ -105,8 +105,7 @@ static int tcap_cmp(const void *k, const void *e)
 static const char *wsap_vtcore_tcap(const struct wsap_vtcore *t, const char *name)
 {
     static const struct tcap_entry caps[] = {
-        { "Co",    "16777216" }, { "RGB",   "8/8/8" },
-        { "colors", "16777216" }, { "kDC",   "\x1b[3;2~" },
+        { "RGB",   "8/8/8" },    { "kDC",   "\x1b[3;2~" },
         { "kDC3",  "\x1b[3;3~" }, { "kDC4",  "\x1b[3;4~" },
         { "kDC5",  "\x1b[3;5~" }, { "kDC6",  "\x1b[3;6~" },
         { "kDC7",  "\x1b[3;7~" }, { "kDN",   "\x1b[1;2B" },
@@ -173,6 +172,12 @@ static const char *wsap_vtcore_tcap(const struct wsap_vtcore *t, const char *nam
     };
     if (!strcmp(name, "TN") || !strcmp(name, "name"))
         return t->tcap_name;
+    if (!strcmp(name, "Co") || !strcmp(name, "colors")) {
+        static const char direct[] = "-direct";
+        const size_t suffix = sizeof(direct) - 1;
+        size_t len = strlen(t->tcap_name);
+        return len >= suffix && !strcmp(t->tcap_name + len - suffix, direct) ? "16777216" : "256";
+    }
     const struct tcap_entry *found = bsearch(name, caps,
                                              sizeof(caps) / sizeof(caps[0]),
                                              sizeof(caps[0]), tcap_cmp);
@@ -271,7 +276,7 @@ static void restore_deccir(struct wsap_vtcore *t, const char *p, const char *end
     int col = dcs_param_int(&p, end);
     if (col <= 0 || col > t->cols) return;
     if (dcs_param_int(&p, end) != 1) return;
-    sc_move(t, col - 1, row - 1);
+    sc_restore_position(t, col - 1, row - 1);
     int rend = dcs_param_chr(&p, end);
     if ((rend & 0xf0) != 0x40) return;
     t->bold = rend & 1;
@@ -285,7 +290,11 @@ static void restore_deccir(struct wsap_vtcore *t, const char *p, const char *end
     int flag = dcs_param_chr(&p, end);
     if ((flag & 0xf0) != 0x40) return;
     t->autowrap = (flag & 8) != 0;
-    t->origin_mode = (flag & 1) != 0;
+    bool origin = (flag & 1) != 0;
+    if (t->origin_mode != origin) {
+        t->origin_mode = origin;
+        sc_restore_position(t, col - 1, row - 1);
+    }
     /* Like xterm, apply each field before the next one is read, so a malformed
      * tail keeps the fields before it. */
     struct charset_state *cs = &t->charsets;
@@ -446,14 +455,12 @@ static void soft_reset(struct wsap_vtcore *t)
     t->autowrap = t->cursor_visible = true;
     t->cursor_blink = t->default_cursor_blink;
     t->cursor_style = t->default_cursor_style;
-    t->scroll_top = 0; t->scroll_bottom = t->rows - 1;
-    t->left_margin = 0; t->right_margin = t->cols - 1;
+    reset_margins(t);
+    t->saved = wsap_vtcore_saved_cursor_initial();
     t->decsace = 0;
     memset(t->keyboard, 0, sizeof(t->keyboard));
     reset_sgr(t);
-    t->cur_link = 0;
-    pen_set_protected(t, false);
-    wsap_vtcore_style_update(t);
+    t->base_pad = t->cur_pad = 0;
     t->charsets = charset_state_initial();
     wsap_vtcore_charset_sync(t);
 }
@@ -609,11 +616,6 @@ static int mode_get(const struct wsap_vtcore *t, int mode, bool priv)
     return -1;
 }
 
-static int cursor_top(const struct wsap_vtcore *t) { return t->origin_mode ? t->scroll_top : 0; }
-static int cursor_bottom(const struct wsap_vtcore *t) { return t->origin_mode ? t->scroll_bottom : t->rows - 1; }
-static int cursor_left(const struct wsap_vtcore *t) { return t->origin_mode && t->lr_margin_mode ? t->left_margin : 0; }
-static int cursor_right(const struct wsap_vtcore *t) { return t->origin_mode && t->lr_margin_mode ? t->right_margin : t->cols - 1; }
-
 static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
 {
     if (!priv) {
@@ -637,15 +639,16 @@ static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
         }
     } else if (mode == 6) {
         t->origin_mode = enabled;
-        sc_move(t, 0, enabled ? t->scroll_top : 0);
+        sc_home(t);
     } else if (mode == 7) {
         t->autowrap = enabled;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     } else if (mode == 1048) {
         if (enabled) t->saved = wsap_vtcore_cursor_save(t);
         else sc_restore_cursor(t, &t->saved);
     } else if (mode == 47 || mode == 1047 || mode == 1049) {
-        wsap_vtcore_screen_set_alternate(t, enabled);
+        bool clear = enabled ? mode == 1049 : mode == 1047;
+        wsap_vtcore_screen_set_alternate(t, enabled, clear);
     } else if (mode_is_mouse(mode)) {
         t->mouse_mode = enabled ? mode : 0;
     } else if (mode == 69) {
@@ -654,7 +657,7 @@ static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
             wsap_vtcore_screen_reset_line_sizes(t);
         t->lr_margin_mode = enabled;
         t->left_margin = 0; t->right_margin = t->cols - 1;
-        sc_move(t, 0, cursor_top(t));
+        sc_home(t);
     } else if (mode_is_mouse_enc(mode)) {
         t->mouse_encoding = enabled ? mode : 0;
     } else if (mode == 80 && t->graphics_receive) {
@@ -881,7 +884,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
         if (top < bottom && bottom < t->rows) {
             t->scroll_top = top;
             t->scroll_bottom = bottom;
-            sc_move(t, cursor_left(t), cursor_top(t));
+            sc_home(t);
         }
         break;
     }
@@ -944,7 +947,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
             int right = csi->nparams > 1 && csi->params[1] > 0 ? csi->params[1] - 1 : t->cols - 1;
             if (left < right && right < t->cols) {
                 t->left_margin = left; t->right_margin = right;
-                sc_move(t, t->origin_mode ? left : 0, cursor_top(t));
+                sc_home(t);
             }
         } else if (!csi->prefix) {
             t->saved = wsap_vtcore_cursor_save(t);
@@ -1076,7 +1079,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
     case 'p':
         if (csi->intermediate == '!') {
             soft_reset(t);
-            sc_move(t, 0, 0);
+            sc_home(t);
         } else if (csi->intermediate == '$' && csi->nparams >= 1) {
             char reply[32];
             int set = mode_get(t, csi->params[0], csi->prefix == '?');
@@ -1119,7 +1122,8 @@ static void dispatch_esc(struct wsap_vtcore *t, unsigned char ch)
         break;
     case 'c':
         wsap_vtcore_graphics_reset(t);
-        if (t->alternate) wsap_vtcore_screen_set_alternate(t, false);
+        if (t->alternate) wsap_vtcore_screen_set_alternate(t, false, false);
+        wsap_vtcore_screen_clear_alternate(t);
         soft_reset(t);
         t->saved_modes_len = 0;
         wsap_vtcore_sc_reset(t);
@@ -1186,7 +1190,7 @@ static void dispatch_esc(struct wsap_vtcore *t, unsigned char ch)
     case 'M':
         /* Outside the left and right margins, RI stops at the top margin. */
         if (t->cursor_y == t->scroll_top && !lr_col_in_margins(t, t->cursor_x))
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
         else if (t->cursor_y == t->scroll_top && lr_margins_partial(t))
             wsap_vtcore_screen_scroll_rect(t, t->scroll_top, t->scroll_bottom,
                                            t->left_margin, t->right_margin, 1, true);
@@ -1454,7 +1458,7 @@ size_t wsap_vtcore_escape_csi(struct wsap_vtcore *t, const char *buf, size_t len
     } else if (result == CSI_DISPATCH || result == CSI_DISCARD) {
         if (t->cb.trace) {
             const struct csi *c = &t->csi_parser.csi;
-            char params[256] = "-1";
+            char params[MAX_PARAMS * 11] = "-1";
             if (c->nparams) {
                 size_t n = 0;
                 for (int j = 0; j < c->nparams && n < sizeof params; j++)

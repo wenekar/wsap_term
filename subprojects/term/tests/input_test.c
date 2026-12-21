@@ -52,8 +52,28 @@ static void expect_at(const char *s, int line)
 }
 #define expect(s) expect_at(s, __LINE__)
 
+static void test_newline_mode(void)
+{
+    struct wsap_vtcore *t = wsap_vtcore_new(NULL);
+    assert(t);
+    assert(wsap_vtcore_feed(t, "\033[20h", 5, 0));
+    m = wsap_vtcore_modes(t);
+    K(.key = WSAP_VTCORE_KEY_RETURN); expect("\r\n");
+    K(.key = WSAP_VTCORE_KEY_KP_ENTER, .keypad = WSAP_VTCORE_KEY_KP_ENTER); expect("\r\n");
+    assert(wsap_vtcore_feed(t, "\033=", 2, 0));
+    m = wsap_vtcore_modes(t);
+    K(.key = WSAP_VTCORE_KEY_KP_ENTER, .keypad = WSAP_VTCORE_KEY_KP_ENTER); expect("\033OM");
+    K(.key = WSAP_VTCORE_KEY_RETURN); expect("\r\n");
+    assert(wsap_vtcore_feed(t, "\033>\033[20l\n", 8, WSAP_VTCORE_FEED_ONLCR));
+    m = wsap_vtcore_modes(t);
+    K(.key = WSAP_VTCORE_KEY_RETURN); expect("\r");
+    K(.key = WSAP_VTCORE_KEY_KP_ENTER, .keypad = WSAP_VTCORE_KEY_KP_ENTER); expect("\r");
+    wsap_vtcore_free(t);
+}
+
 int main(void)
 {
+    test_newline_mode();
     mode(0);
     K(.key = WSAP_VTCORE_KEY_UP); expect("\033[A");
     K(.key = WSAP_VTCORE_KEY_HOME); expect("\033[H");
@@ -246,6 +266,7 @@ int main(void)
 
     m.mouse = WSAP_VTCORE_MOUSE_NORMAL;
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_PRESS); expect("\033[M\040\043\042");
+    MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_PRESS, .mods = WSAP_VTCORE_MOD_CTRL); expect("\033[M\060\043\042");
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_RELEASE); expect("\033[M\043\043\042");
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_MOTION); expect("");
 
@@ -281,6 +302,8 @@ int main(void)
 
     m.mouse = WSAP_VTCORE_MOUSE_X10;
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_PRESS); expect("\033[M\040\043\042");
+    MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_PRESS, .mods = WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT);
+    expect("\033[M\040\043\042");
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_RELEASE); expect("");
 
     /* Alternate scroll (mode 1007): on the alternate screen without mouse

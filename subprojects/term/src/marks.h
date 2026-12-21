@@ -34,15 +34,6 @@ struct mark_at {
     bool open;
 };
 
-/* An entry for a history row with marks. cell is the first cell of the row.
- * Like the view anchor cell, it counts from the line start and includes the
- * cells that eviction removed. */
-struct mark_line {
-    uint64_t id;
-    uint64_t cell;
-    struct mark_info info;
-};
-
 static inline void mark_merge(struct mark_info *dst, struct mark_info src)
 {
     dst->flags |= src.flags;
@@ -53,6 +44,8 @@ static inline void mark_merge(struct mark_info *dst, struct mark_info src)
 }
 
 void wsap_vtcore_marks_free(struct wsap_vtcore *t);
+/* Releases scrollback marks and keeps prompt states on the live screen. */
+void wsap_vtcore_marks_history_clear(struct wsap_vtcore *t);
 
 /* Sets flag on the cursor row. RF_PROMPT drops the command state that the
  * row carried, because a new prompt starts a new command. */
@@ -74,16 +67,8 @@ void wsap_vtcore_marks_rows_clear(struct wsap_vtcore *t);
 struct mark_at wsap_vtcore_marks_hist_at(const struct hist *h);
 /* Records the marks of a row that a history push after `at` stored. */
 void wsap_vtcore_marks_hist_add(struct wsap_vtcore *t, struct mark_at at, struct mark_info info);
-/* Forgets the marks of history line id and of all later lines. */
-void wsap_vtcore_marks_hist_drop(struct wsap_vtcore *t, uint64_t id);
-/* Returns the index of the first entry of history line id and stores the
- * number of its entries in *count. Read the entries in order with
- * wsap_vtcore_marks_hist_entry. */
-uint32_t wsap_vtcore_marks_hist_line(const struct wsap_vtcore *t, uint64_t id, uint32_t *count);
-const struct mark_line *wsap_vtcore_marks_hist_entry(const struct wsap_vtcore *t, uint32_t i);
-/* Moves the marks of history line id from segment first onward to rows,
- * which holds those segments at width cols. Marks of later lines are
- * dropped; marks of earlier segments stay. */
-void wsap_vtcore_marks_pull(struct wsap_vtcore *t, uint64_t id, int first, struct srow *rows, int cols);
+/* Removes and merges all marks at or after cell on the last history line.
+ * The cell counts natural glyph widths, including any evicted prefix. */
+struct mark_info wsap_vtcore_marks_hist_take(struct wsap_vtcore *t, uint64_t id, uint64_t cell);
 
 #endif

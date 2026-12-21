@@ -18,17 +18,6 @@ static uint16_t cluster_presentation(const uint32_t *cps, int len)
 {
     if (len <= 1)
         return 0;
-    bool pictographic = wsap_vtcore_unicode_extended_pictographic(cps[0]);
-    if (len == 2) {
-        uint32_t c1 = cps[1];
-        if (c1 == 0xFE0F) return CELL_EMOJI;
-        if (c1 == 0xFE0E) return CELL_TEXT;
-        if (c1 == 0x20E3 || wsap_vtcore_grapheme_regional_indicator(c1) ||
-            (pictographic && (c1 == 0x200D || wsap_vtcore_grapheme_emoji_modifier(c1) ||
-                             (c1 >= 0xE0020 && c1 <= 0xE007F))))
-            return CELL_EMOJI;
-        return 0;
-    }
     bool emoji = false;
     for (int i = 1; i < len; i++) {
         if (cps[i] == 0xFE0F)
@@ -36,67 +25,44 @@ static uint16_t cluster_presentation(const uint32_t *cps, int len)
         if (cps[i] == 0xFE0E)
             return CELL_TEXT;
         if (cps[i] == 0x20E3 || wsap_vtcore_grapheme_regional_indicator(cps[i]) ||
-            (pictographic && (cps[i] == 0x200D || wsap_vtcore_grapheme_emoji_modifier(cps[i]) ||
-                             (cps[i] >= 0xE0020 && cps[i] <= 0xE007F))))
+            ((cps[i] == 0x200D || wsap_vtcore_grapheme_emoji_modifier(cps[i]) ||
+              (cps[i] >= 0xE0020 && cps[i] <= 0xE007F)) &&
+             wsap_vtcore_unicode_extended_pictographic(cps[0])))
             emoji = true;
     }
     return emoji ? CELL_EMOJI : 0;
 }
 
+static inline int glyph_width(int width, uint16_t flags)
+{
+    return !(flags & CELL_TEXT) && (width == 2 || (flags & CELL_EMOJI)) ? 2 : 1;
+}
+
+static int cluster_width(const uint32_t *cps, int len, uint16_t *flags)
+{
+    while (len > 1 && *cps >= 0x600 && wsap_vtcore_text_prepend(*cps)) {
+        cps++;
+        len--;
+    }
+    *flags = (uint16_t)((*flags & ~(CELL_EMOJI | CELL_TEXT)) | cluster_presentation(cps, len));
+    return glyph_width(wsap_vtcore_text_class(*cps), *flags);
+}
+
 void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, uint16_t flags)
 {
-    uint32_t base = cp;
     if (WSAP_VTCORE_EXPECT(wsap_vtcore_grapheme_is_handle(cp), 0)) {
         uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
         int len = wsap_vtcore_gstore_expand(t->gstore, cp, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
-        base = cps[0];
-        flags = (flags & ~(CELL_EMOJI | CELL_TEXT)) | cluster_presentation(cps, len);
-    }
-    if (WSAP_VTCORE_EXPECT(width <= 0, 0))
-        width = wsap_vtcore_text_class(base);
-    if (width == 2 || (flags & CELL_EMOJI))
-        width = 2;
-    else
-        width = 1;
-    if (WSAP_VTCORE_EXPECT(flags & CELL_TEXT, 0))
-        width = 1;
-
-    if (WSAP_VTCORE_EXPECT(width == 1 && !t->pending_wrap && !t->insert_mode &&
-                         !t->lr_margin_mode && t->cursor_x < t->cols, 1)) {
-        struct srow *srow = wsap_vtcore_row(t, t->cursor_y);
-        int cx = t->cursor_x;
-        int len = srow->len;
-        if (WSAP_VTCORE_EXPECT(srow->kind == ROW_CELLS && !(srow->flags & RF_LINE_SIZE) &&
-                               cx <= len, 1)) {
-            struct cell *row = srow->cells;
-            if (WSAP_VTCORE_EXPECT(!((cx < len && (row[cx].flags & CELL_TRAIL)) ||
-                                   (cx + 1 < len && (row[cx + 1].flags & CELL_TRAIL))), 1)) {
-                sc_graphics_overwrite(t, srow, cx, t->cursor_y, 1);
-                row[cx] = (struct cell){cp,
-                    t->inverse ? t->cur_bg : t->cur_fg,
-                    t->inverse ? t->cur_fg : t->cur_bg,
-                    flags, t->cur_pad};
-                t->last_char = cp;
-                cx++;
-                if (cx > len) srow->len = (uint16_t)cx;
-                srow->version++;
-                if (cx < t->cols) {
-                    t->cursor_x = cx;
-                    t->pending_wrap = false;
-                } else {
-                    t->cursor_x = t->cols - 1;
-                    t->pending_wrap = t->autowrap;
-                }
-                return;
-            }
-        }
+        width = cluster_width(cps, len, &flags);
+    } else {
+        width = glyph_width(width > 0 ? width : wsap_vtcore_text_class(cp), flags);
     }
 
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap, 0)) {
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
         t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     }
 
     int p = phys_row(t, t->cursor_y);
@@ -127,7 +93,7 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
         row_set_wrapped(srow, true);
         t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
         p = phys_row(t, t->cursor_y);
         row = row_cells(t, p);
         srow = &t->scr.slot[p];
@@ -138,6 +104,8 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
     }
 
     int span = width > right + 1 - cx ? 1 : width;
+    if (wsap_vtcore_grapheme_is_handle(cp))
+        srow->flags |= RF_CLUSTER;
     if (span == 2) {
         flags |= CELL_WIDE;
         srow->flags |= RF_WIDE;
@@ -174,20 +142,16 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
 
     if (cx + span <= right) {
         t->cursor_x = cx + span;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     } else {
         t->cursor_x = right;
-        t->pending_wrap = t->autowrap;
+        sc_reach_margin(t);
     }
 }
 
 static inline struct cell *last_written_cell(struct wsap_vtcore *t)
 {
-    int right = (t->lr_margin_mode && t->cursor_x <= t->right_margin)
-                    ? t->right_margin : t->cols - 1;
-    if (WSAP_VTCORE_EXPECT(row_is_double(t, t->cursor_y), 0))
-        right = line_last_col(t->cols);
-    int x = t->pending_wrap ? right : t->cursor_x - 1;
+    int x = t->cursor_x - (t->edge == EDGE_NONE);
     if (t->lr_margin_mode && x < t->left_margin)
         return NULL;
 
@@ -196,6 +160,8 @@ static inline struct cell *last_written_cell(struct wsap_vtcore *t)
         return NULL;
     int p = phys_row(t, t->cursor_y);
     struct cell *row = row_cells(t, p);
+    if ((srow->flags & RF_LINE_SIZE) && x >= line_visible_len(row, srow->len, t->cols))
+        return NULL;
     if (x > 0 && (row[x].flags & CELL_TRAIL))
         x--;
     return &row[x];
@@ -208,21 +174,34 @@ bool wsap_vtcore_sc_extend_cluster(struct wsap_vtcore *t, uint32_t cp, int klass
 
     struct cell *prev = last_written_cell(t);
     uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-    int len = prev && prev->c > ' ' ? wsap_vtcore_gstore_expand(t->gstore, prev->c, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN) : 0;
-    if (!len)
-        return joins_cluster(cp, klass);
-    if (!cluster_joins(cps, len, cp, klass))
+    if (!prev || prev->c < ' ' || (prev->flags & CELL_WRAP_PAD))
+        return false;
+    int len = wsap_vtcore_gstore_expand(t->gstore, prev->c, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+    if (!t->after_prepend && cps[len - 1] >= 0x600 && wsap_vtcore_text_prepend(cps[len - 1]))
+        return false;
+    if (!wsap_vtcore_cluster_joins(cps, len, cp))
         return false;
     if (len >= WSAP_VTCORE_GRAPHEME_MAX_LEN)
         return true;
     cps[len++] = cp;
 
-    struct cell cell = *prev;
-    int p = phys_row(t, t->cursor_y);
-    struct cell *row = row_cells(t, p);
+    uint32_t handle = wsap_vtcore_gstore_intern(t->gstore, cps, len);
+    if (!wsap_vtcore_grapheme_is_handle(handle))
+        return true;
+    struct srow *srow = wsap_vtcore_row(t, t->cursor_y);
+    struct cell *row = srow->cells;
     int x = (int)(prev - row);
-    int span = (cell.flags & CELL_WIDE) && x + 1 < t->cols ? 2 : 1;
-    struct srow *srow = &t->scr.slot[p];
+    int span = (prev->flags & CELL_WIDE) && x + 1 < t->cols ? 2 : 1;
+    struct cell cell = *prev;
+    int width = cluster_width(cps, len, &cell.flags);
+    t->last_char = handle;
+    if (width == span && (t->edge != EDGE_NONE || t->cursor_x == x + span)) {
+        cell.c = handle;
+        write_cell_span(row, x, cell, span);
+        srow->flags |= RF_CLUSTER;
+        srow->version++;
+        return true;
+    }
     if (srow->len == x + span) {
         fill_cells(prev, span, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         srow->len = (uint16_t)x;
@@ -230,8 +209,7 @@ bool wsap_vtcore_sc_extend_cluster(struct wsap_vtcore *t, uint32_t cp, int klass
         fill_cells(prev, span, cell.fg, cell.bg);
     }
     t->cursor_x = x;
-    t->pending_wrap = false;
-    t->last_char = wsap_vtcore_gstore_intern(t->gstore, cps, len);
+    t->edge = EDGE_NONE;
     bool insert_mode = t->insert_mode;
     t->insert_mode = false;
     wsap_vtcore_sc_print_glyph(t, t->last_char, -1,
@@ -305,7 +283,7 @@ static void linefeed_slow(struct wsap_vtcore *t, size_t n)
 {
     if (n == 0)
         return;
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     wsap_vtcore_row(t, t->cursor_y)->version++;
 
     if (t->cursor_y > t->scroll_bottom) {
@@ -427,7 +405,7 @@ void wsap_vtcore_sc_cursor_back(struct wsap_vtcore *t, int n)
     int right = t->lr_margin_mode ? t->right_margin : t->cols - 1;
     int top = t->scroll_top, bottom = t->scroll_bottom;
     int x = t->cursor_x, y = t->cursor_y;
-    int64_t count = (int64_t)n - (t->pending_wrap ? 1 : 0);
+    int64_t count = (int64_t)n - (t->edge == EDGE_WRAP ? 1 : 0);
     /* In mode 1045, one turn through the scroll region comes back to the same
      * cell. */
     int64_t turn = (int64_t)(bottom - top + 1) * (right - left + 1);
@@ -464,7 +442,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
             t->cursor_x = prev > 0 ? prev : 0;
         }
         tab_clamp_margins(t, before);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
         struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
         if (cur) cur->version++;
         return;
@@ -531,7 +509,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
     }
     t->cursor_x = cur_col;
     tab_clamp_margins(t, before);
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
     if (cur) cur->version++;
 }
@@ -785,7 +763,8 @@ void wsap_vtcore_sc_decaln(struct wsap_vtcore *t)
         srow->kind = ROW_CELLS;
         srow->version++;
     }
-    sc_move(t, 0, 0);
+    reset_margins(t);
+    sc_home(t);
 }
 
 void wsap_vtcore_sc_line_size(struct wsap_vtcore *t, uint8_t size)
@@ -808,10 +787,9 @@ void wsap_vtcore_sc_line_size(struct wsap_vtcore *t, uint8_t size)
 void wsap_vtcore_sc_reset(struct wsap_vtcore *t)
 {
     t->cursor_x = t->cursor_y = 0;
-    t->saved = wsap_vtcore_saved_cursor_initial();
     t->prompt_y = -1;
     wsap_vtcore_marks_rows_clear(t);
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     t->last_char = 0;
     t->charsets = charset_state_initial();
     t->nrcs = false;
@@ -985,9 +963,9 @@ static inline void emit_stream_bulk_wrapped(struct stream_emit_ctx *ctx,
     struct wsap_vtcore *t = ctx->term;
     struct screen *s = ctx->screen;
     int cols = ctx->cols;
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap, 0)) {
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(screen_get_row(s, s->rows - 1), true);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
         t->cursor_x = 0;
         wsap_vtcore_screen_scroll_up(t);
     }
@@ -1048,9 +1026,9 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void emit_stream_row(struct stream_emit_
                                                       const char *row_ptr,
                                                       int row_len, bool row_wrapped)
 {
-    if (WSAP_VTCORE_EXPECT(ctx->term->pending_wrap, 0)) {
+    if (WSAP_VTCORE_EXPECT(ctx->term->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(screen_get_row(ctx->screen, ctx->screen->rows - 1), true);
-        ctx->term->pending_wrap = false;
+        ctx->term->edge = EDGE_NONE;
         ctx->term->cursor_x = 0;
         wsap_vtcore_screen_scroll_up(ctx->term);
     }
@@ -1069,7 +1047,7 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_wrapped(struct wsap_vtcore *t, c
     if (bot_p >= rows) bot_p -= rows;
     struct srow *bot = &s->slot[bot_p];
     size_t head_consumed = 0;
-    bool wrapped_bot = t->pending_wrap;
+    bool wrapped_bot = t->edge == EDGE_WRAP;
     if (!wrapped_bot && t->cursor_x > 0) {
         if (bot->kind != ROW_ASCII || bot->len != t->cursor_x || bot->text.text != bot->ascii)
             return 0;
@@ -1089,7 +1067,7 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_wrapped(struct wsap_vtcore *t, c
     int old_rows = keep + wrapped_bot;
     if (wrapped_bot) {
         row_set_wrapped(bot, true);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
         t->cursor_x = 0;
     }
     int old_count = scrolls < old_rows ? scrolls : old_rows;
@@ -1141,10 +1119,10 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_wrapped(struct wsap_vtcore *t, c
         t->last_char = (unsigned char)buf[run - 1];
         if (rem < cols) {
             t->cursor_x = rem;
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
         } else {
             t->cursor_x = cols - 1;
-            t->pending_wrap = true;
+            t->edge = EDGE_WRAP;
         }
         total_consumed = len;
     } else {
@@ -1152,7 +1130,7 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_wrapped(struct wsap_vtcore *t, c
         screen_new_row(t, screen_get_row(s, rows - 1));
         t->last_char = (unsigned char)buf[count * cols - 1];
         t->cursor_x = 0;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     }
     if (t->prompt_y > 0)
         t->prompt_y = t->prompt_y > scrolls ? t->prompt_y - scrolls : 0;
@@ -1216,10 +1194,10 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_lines(struct wsap_vtcore *t, con
         bot_p -= s->rows;
     struct srow *bot = &s->slot[bot_p];
     int head_len = 0;
-    if (t->pending_wrap || t->cursor_x != 0) {
-        if ((t->pending_wrap && !t->autowrap) || bot->kind != ROW_ASCII || (bot->flags & RF_MARKS))
+    if (t->edge == EDGE_WRAP || t->cursor_x != 0) {
+        if ((t->edge == EDGE_WRAP && !t->autowrap) || bot->kind != ROW_ASCII || (bot->flags & RF_MARKS))
             return 0;
-        head_len = t->pending_wrap ? t->cols : t->cursor_x;
+        head_len = t->edge == EDGE_WRAP ? t->cols : t->cursor_x;
         if (bot->len != head_len || head_len <= 0)
             return 0;
     }
@@ -1366,16 +1344,16 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_lines(struct wsap_vtcore *t, con
         last = (unsigned char)buf[ends[count] + rem - 1];
         if (rem < cols) {
             t->cursor_x = rem;
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
         } else {
             t->cursor_x = cols - 1;
-            t->pending_wrap = true;
+            t->edge = EDGE_WRAP;
         }
     } else {
         t->next_row_uid = uid;
         screen_new_row(t, &s->slot[rows - 1]);
         t->cursor_x = 0;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     }
     if (t->prompt_y > 0) t->prompt_y = 0;
     clamp_selection_after_scroll(t);
@@ -1593,7 +1571,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE size_t bulk_ascii_lines_body(struct wsap
         .flags = (uint16_t)flags,
         .link = (uint16_t)(flags >> 16),
     };
-    if (t->pending_wrap &&
+    if (t->edge == EDGE_WRAP &&
         (len == 0 || (unsigned char)buf[0] < 0x20 || (unsigned char)buf[0] >= 0x7f))
         return 0;
 
@@ -1613,7 +1591,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE size_t bulk_ascii_lines_body(struct wsap
     };
 
     while (i < len) {
-        if (lnm && !t->pending_wrap) {
+        if (lnm && t->edge != EDGE_WRAP) {
             size_t scan = i;
             while (scan + 64 <= len) {
                 uint64_t nl, controls;
@@ -1646,7 +1624,7 @@ narrow_done:
         if (i >= len)
             break;
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
-        if (isa == WSAP_VTCORE_ISA_AVX512 && WSAP_VTCORE_EXPECT(!t->pending_wrap, 1)) {
+        if (isa == WSAP_VTCORE_ISA_AVX512 && WSAP_VTCORE_EXPECT(t->edge != EDGE_WRAP, 1)) {
             while (i + 64 <= len) {
                 uint64_t nl;
                 uint64_t mask = line_masks_avx512(buf + i, &nl);
@@ -1767,7 +1745,7 @@ done:
     t->last_char = (uint32_t)last_char;
     t->cursor_x = 0;
     t->cursor_y = rows - 1;
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     t->full_gen++;
     return i;
 }
@@ -1791,7 +1769,7 @@ size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, s
     /* The bulk paths write new rows over the empty cursor row. A shell mark
      * on that row must stay, so such a write goes to the general path; a later
      * line takes the bulk path. */
-    if (WSAP_VTCORE_EXPECT(!t->pending_wrap && (t->scr.slot[phys_row(t, t->cursor_y)].flags & RF_MARKS), 0))
+    if (WSAP_VTCORE_EXPECT(t->edge != EDGE_WRAP && (t->scr.slot[phys_row(t, t->cursor_y)].flags & RF_MARKS), 0))
         return 0;
     if (len >= 1024 && using_default_colors(t) && !wsap_vtcore_flags_pad(t)) {
         size_t done = 0;
@@ -1801,7 +1779,7 @@ size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, s
         if (!done)
             done = stream_ascii_lines(t, buf, len, lnm ? 1 : 2);
         if (done) return done;
-        if (t->pending_wrap) {
+        if (t->edge == EDGE_WRAP) {
             /* A wrapped line can continue from the previous write. Finish only that
              * line here, so that the stream takes the lines after it. */
             const char *lf = memchr(buf, '\n', len);
@@ -1809,7 +1787,7 @@ size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, s
                 len = (size_t)(lf - buf) + 1;
         }
     }
-    if (!t->pending_wrap && t->cursor_x != 0)
+    if (t->edge != EDGE_WRAP && t->cursor_x != 0)
         return 0;
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
     if (wsap_vtcore_use_avx512())

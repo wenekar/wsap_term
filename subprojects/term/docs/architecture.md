@@ -23,6 +23,7 @@ Each source directory lists its own build inputs.
 | `snapshot.c` | Copied views, row keys, and scroll movement |
 | `selection.c` | Selection, coordinate mapping, and UTF-8 export |
 | `gstore.c`, `gstore.h` | Per-terminal grapheme storage |
+| `text/grapheme.c` | Grapheme boundaries and packed width and break properties. Regenerate `src/text/grapheme_data.inc` with `python3 tools/generate_graphemes.py path/to/GraphemeBreakProperty.txt path/to/DerivedCoreProperties.txt src/text/grapheme_data.inc` using the same Unicode release as the width data. |
 | `text/text.c` | Byte decoding and control dispatch |
 | `text/run.c`, `text/run.h` | SIMD UTF-8 text runs |
 | `text/charset.c`, `text/charset.h` | ISO 2022 character sets: designations, shifts, and maps |
@@ -73,7 +74,7 @@ The style table maps the style identifier to an OSC 8 hyperlink and an underline
 Identifier zero represents plain text without links or custom underline colors, avoiding table lookups.
 History runs, text rows, and reflow operations copy the pad field without modification.
 When the style table fills, a sweep pass reclaims unused identifiers.
-The link table releases unused hyperlinks during the same sweep.
+Styles with different underline colors can share one URI. The last style to release the URI frees it. The sweep caches the identifiers used by immutable history parts and scans the changing ends and both screen buffers.
 
 A viewport anchor records a logical line index and an unwrapped cell offset.
 Terminal output keeps the anchor fixed to the same logical text.
@@ -87,7 +88,7 @@ Absolute scrolling indexes rows with a circular Fenwick tree of wrapped row coun
 Snapshot capture constructs this index on the first history query.
 The write path does not update the Fenwick index.
 Width changes assign the exact row count to every line with a wide cell or a cluster.
-The count comes from one walk of each such line.
+If the stored cell and glyph counts determine the row count, the core uses them directly. Otherwise it scans the encoded line to find the wrap boundaries.
 A frame at a fixed size reuses the stored count and walks no line.
 The history API, scrollback total, and accessibility node length use the same row counts. A wide glyph that cannot fit in the remaining columns starts a new row.
 

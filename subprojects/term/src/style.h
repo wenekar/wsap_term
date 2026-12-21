@@ -2,38 +2,33 @@
 #define WSAP_VTCORE_STYLE_H
 
 #include "cell.h"
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/* The style table holds the parts of a cell style that do not fit in a
- * cell: the link and the underline color. A cell keeps a style id in the
- * low bits of its pad field (CELL_EXT_ID). The table interns each pair of
- * link and underline color once. Id zero means no link and no underline
- * color, so a plain cell needs no table lookup.
- *
- * Cells, text rows, and history runs copy the pad field unchanged, so history
- * and reflow keep the style. A sweep reclaims the ids that no cell, text row,
- * history line, or pen uses. It also marks the links of the kept styles, so
- * that the link table can release the rest. */
-
 struct wsap_vtcore;
 
+/* A link and its underline variants share the URI. References count
+ * interned styles, so copying cells or reflowing text needs no updates. */
+struct style_uri {
+    uint32_t hash;
+    uint16_t refs;
+    char text[];
+};
+
 struct style_entry {
+    struct style_uri *uri;
     uint32_t ul;
-    uint16_t link;
-    uint16_t live;
+    uint16_t next;
 };
 
 struct wsap_vtcore_styles {
     struct style_entry *entry;
     uint16_t *slot;
-    uint16_t *free_ids;
-    uint32_t slot_cap;
-    uint16_t cap, next, free_count;
+    struct style_history *history;
+    uint16_t cap, next, free;
 };
 
-/* Return the entry of the style id in pad, or NULL when the table has none. */
+/* Returns the style referenced by a cell, or NULL for plain text. */
 static inline const struct style_entry *wsap_vtcore_style_entry(const struct wsap_vtcore_styles *s,
                                                                 uint16_t pad)
 {
@@ -43,16 +38,15 @@ static inline const struct style_entry *wsap_vtcore_style_entry(const struct wsa
     return &s->entry[id];
 }
 
-/* Set cur_pad and base_pad from cur_link, cur_ul, and the flags in cur_pad.
- * When the table cannot intern the pair, the pen keeps the link and drops the
- * underline color; when it cannot intern the link, the pen drops the link. */
+/* Sets the pen's hyperlink from a NUL-terminated URI. An empty URI or
+ * allocation failure clears the link. */
+void wsap_vtcore_style_link(struct wsap_vtcore *t, const char *uri);
+
+/* Applies the pen's underline color and flags to its base hyperlink.
+ * Falls back to the base style if the pair cannot be interned. */
 void wsap_vtcore_style_update(struct wsap_vtcore *t);
 
-/* Release the styles that no cell, text row, history line, or pen uses.
- * When link_mark is not NULL, also set the bit of each link that a kept
- * style uses. Bit (id - 1) stands for link id, and link_cap limits the ids. */
-void wsap_vtcore_style_gc(struct wsap_vtcore *t, uint64_t *link_mark, uint16_t link_cap);
-
+/* Releases all terminal styles and the URIs they own. */
 void wsap_vtcore_style_free(struct wsap_vtcore *t);
 
 #endif

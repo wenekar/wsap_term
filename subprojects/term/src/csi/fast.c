@@ -338,7 +338,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
             // A color run, such as "38;2;R;G;BmX\033[38;2;R;G;BmY", prints into the
             // row here. If no character prints, the input and the colors go back
             // to the start of the run for the general path below.
-            if (WSAP_VTCORE_LIKELY(!t->pending_wrap && !t->insert_mode &&
+            if (WSAP_VTCORE_LIKELY(t->edge != EDGE_WRAP && !t->insert_mode &&
                                    !t->lr_margin_mode && !t->inverse)) {
                 const char *run_start = p;
                 uint32_t run_fg = fg, run_bg = bg;
@@ -346,7 +346,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                 struct srow *row = wsap_vtcore_row(t, t->cursor_y);
                 if (row->kind == ROW_TEXT && cx == row->text.cells && cx > 0 && cx + 1 < cols) {
                     // Stop before the last column, where the general path prints and
-                    // sets pending_wrap.
+                    // records the right margin.
                     struct text_row *tr = &row->text;
                     // A row from the line streams can point into text that the
                     // next rows share. Copy it to the row's own storage first.
@@ -452,7 +452,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                             t->cursor_x = cx;
                         } else {
                             t->cursor_x = cols - 1;
-                            t->pending_wrap = t->autowrap;
+                            sc_reach_margin(t);
                         }
                         if (p + 2 <= end && p[0] == '\033' && p[1] == '[') {
                             esc = p;
@@ -601,7 +601,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                     t->synchronized_output = enabled;
                 } else if (mode == 7) {
                     t->autowrap = enabled;
-                    t->pending_wrap = false;
+                    t->edge = EDGE_NONE;
                 } else {
                     p = esc;
                     break;
@@ -831,7 +831,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
             break;
         }
 tail:
-        if (p < end && (unsigned char)(*p - 0x20) < 0x5f && !t->pending_wrap) {
+        if (p < end && (unsigned char)(*p - 0x20) < 0x5f && t->edge != EDGE_WRAP) {
             t->cur_fg = fg;
             t->cur_bg = bg;
             int avail = cols - t->cursor_x;

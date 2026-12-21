@@ -20,6 +20,7 @@ wsap_vtcore_sources = files(
   'style.c',
   'term/state.c',
   'text/charset.c',
+  'text/grapheme.c',
   'text/run.c',
   'text/text.c',
 ) + wsap_vtcore_osc_src + wsap_vtcore_graphics_src

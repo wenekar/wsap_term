@@ -1,12 +1,15 @@
 #include "terminal/internal.h"
 #include "terminal/render/term_render.h"
 
-wui_tk_scroll_metrics terminal_scroll_metrics(const struct wsap_vtcore *term)
+wui_tk_scroll_metrics terminal_scroll_metrics(struct wsap_vtcore *term)
 {
+    wsap_vtcore_lock(term);
     struct wsap_vtcore_scrollback sb = wsap_vtcore_scrollback(term);
+    int rows = wsap_vtcore_size(term).y;
+    wsap_vtcore_unlock(term);
     return (wui_tk_scroll_metrics){
         .history_lines = sb.total,
-        .visible_lines = wsap_vtcore_size(term).y,
+        .visible_lines = rows,
         .view_offset = sb.offset,
     };
 }
@@ -15,10 +18,10 @@ bool terminal_cursor_visible(const struct terminal *t, uint64_t now_ms)
 {
     if (!t || !t->session.term)
         return false;
-    struct wsap_vtcore_cursor cursor = wsap_vtcore_cursor(t->session.term);
-    if (!cursor.visible)
+    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
+    if (!view || !view->cursor.visible)
         return false;
-    if (!t->focused || !cursor.blink)
+    if (!t->focused || !view->cursor.blink)
         return true;
     uint64_t last_key = session_last_keystroke_ms(&t->session);
     uint64_t elapsed = last_key > 0 && now_ms >= last_key ? now_ms - last_key : now_ms;
@@ -31,23 +34,24 @@ void terminal_show_scrollbar(struct terminal *t)
         wui_tk_scrollview_flash(t->scrollview);
 }
 
-void terminal_update_ime(struct terminal *t, const struct wsap_vtcore *term)
+void terminal_update_ime(struct terminal *t)
 {
     wui_tk_yasl_window *w = t->window;
-    if (!w || !term)
+    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
+    if (!w || !view)
         return;
     int ch = terminal_font_metrics(t)->cell_h;
-    struct wsap_vtcore_cursor cursor = wsap_vtcore_cursor(term);
-    int row = cursor.pos.y + wsap_vtcore_scrollback(term).offset;
-    if (row < 0 || row >= wsap_vtcore_size(term).y)
-        row = cursor.pos.y;
+    /* Snapshot coordinates include scrollback. Keep the IME at the live
+     * cursor row when the viewport has scrolled past that cursor. */
+    int row = view->cursor.pos.y;
+    if (row < 0 || row >= view->size.y)
+        row -= view->scroll_offset;
     int cw = terminal_row_cell_width(t, row);
     wui_tk_vec2i pos = wui_tk_vec2i_add(
         wui_tk_rect2i_pos(terminal_view_rect(t)),
-        wui_tk_vec2i_make(cursor.pos.x * cw, row * ch));
+        wui_tk_vec2i_make(view->cursor.pos.x * cw, row * ch));
     wui_tk_rect2i caret = wui_tk_rect2i_from_pos_size(
         pos, wui_tk_vec2i_make(cw, ch));
-    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
     int begin = -1, end = -1;
     struct yasl_surface *s = wui_tk_yasl_window_surface(w);
     if (s) {

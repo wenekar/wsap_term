@@ -1,5 +1,4 @@
 #include "screen.h"
-#include "osc/osc.h"
 #include "unicode/grapheme.h"
 #include "unicode/utf8.h"
 #include <stdlib.h>
@@ -9,24 +8,20 @@ static char *link_at_text(const struct wsap_vtcore *t, struct wsap_vtcore_vector
 {
     int col = cell.x, row = cell.y;
     if (!t || col < 0 || col >= t->cols || row < 0 || row >= t->rows) return NULL;
-    const char *link = wsap_vtcore_osc8_url_at(t, col, row);
-    if (link) return wsap_vtcore_strdup(link);
     const struct cell *cells = wsap_vtcore_screen_view_row(t, row);
     if (!cells) return NULL;
+    if (cells[col].flags & CELL_LINK) {
+        const struct style_entry *style = wsap_vtcore_style_entry(t->styles, cells[col].pad);
+        if (style && style->uri)
+            return wsap_vtcore_strdup(style->uri->text);
+    }
     int start = col, end = col;
     while (start > 0 && cells[start - 1].c > ' ' && cells[start - 1].c < 127) start--;
     while (end < t->cols && cells[end].c > ' ' && cells[end].c < 127) end++;
     char *text = malloc((size_t)(end - start) + 1);
     if (!text) return NULL;
-    int c = start;
-    for (; c + 4 <= end; c += 4) {
-        uint32_t packed = (cells[c].c & 0xff) |
-                          ((cells[c + 1].c & 0xff) << 8) |
-                          ((cells[c + 2].c & 0xff) << 16) |
-                          ((cells[c + 3].c & 0xff) << 24);
-        memcpy(text + (c - start), &packed, 4);
-    }
-    for (; c < end; c++) text[c - start] = (char)cells[c].c;
+    for (int c = start; c < end; c++)
+        text[c - start] = (char)cells[c].c;
     text[end - start] = 0;
     size_t scheme = 8;
     char *url = strstr(text, "https://");
@@ -35,7 +30,6 @@ static char *link_at_text(const struct wsap_vtcore *t, struct wsap_vtcore_vector
         url = strstr(text, "http://");
         if (!url) url = strstr(text, "file://");
     }
-    char *out = NULL;
     if (url && col >= start + (int)(url - text)) {
         size_t n = strlen(url);
         static const uint64_t mask[4] = {
@@ -46,11 +40,14 @@ static char *link_at_text(const struct wsap_vtcore *t, struct wsap_vtcore_vector
         };
         while (n && (mask[(unsigned char)url[n - 1] >> 6] & (1ULL << ((unsigned char)url[n - 1] & 63))))
             url[--n] = 0;
-        if (col < start + (int)(url - text) + (int)n && n > scheme)
-            out = wsap_vtcore_strdup(url);
+        if (col < start + (int)(url - text) + (int)n && n > scheme) {
+            if (url != text)
+                memmove(text, url, n + 1);
+            return text;
+        }
     }
     free(text);
-    return out;
+    return NULL;
 }
 
 char *wsap_vtcore_link_at(const struct wsap_vtcore *t, struct wsap_vtcore_vector2i cell)
@@ -71,12 +68,17 @@ void wsap_vtcore_select_clear(struct wsap_vtcore *t)
     }
 }
 
-// The word selection class of a code point.
-// Class 0: whitespace.
-// Class 1: letters, digits, and word characters.
-// Class 2: punctuation and symbols.
-static inline int word_class(uint32_t c)
+/* A word, punctuation, or whitespace run uses the class of each base character. */
+static inline int word_class(const struct wsap_vtcore *t, uint32_t c)
 {
+    if (wsap_vtcore_grapheme_is_handle(c)) {
+        uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+        int len = wsap_vtcore_gstore_expand(t->gstore, c, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+        int i = 0;
+        while (i + 1 < len && wsap_vtcore_text_prepend(cps[i]))
+            i++;
+        c = cps[i];
+    }
     if (c <= ' ') return 0;
     if (c < 128) {
         static const uint64_t mask[2] = {
@@ -186,11 +188,22 @@ static int screen_row_of(const struct lines *L, uint64_t id, int seg)
 static int line_total_segs(const struct lines *L, uint64_t id)
 {
     int segs = hist_segs(L, id);
+    if (id < L->pos[0].id)
+        return segs;
     int rows = lines_rows(L);
     for (int y = 0; y < rows; y++)
         if (L->pos[y].id == id && (int)L->pos[y].seg + 1 > segs)
             segs = (int)L->pos[y].seg + 1;
     return segs;
+}
+
+static void pad_history_row(struct cell *buf, int got, int cols, bool wrapped)
+{
+    if (got < cols) {
+        fill_cells(buf + got, cols - got, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
+        if (wrapped)
+            set_cells_wrap_pad(buf + got, cols - got);
+    }
 }
 
 static const struct cell *line_seg_cells(const struct lines *L, uint64_t id, int seg,
@@ -202,11 +215,7 @@ static const struct cell *line_seg_cells(const struct lines *L, uint64_t id, int
     if (seg < hrows) {
         int got = wsap_vtcore_hist_decode_segment(&t->hist, id, seg, L->cols, buf, t->gstore);
         bool wrapped = seg + 1 < hrows || is_open_line(L, id);
-        if (got < L->cols) {
-            fill_cells(buf + got, L->cols - got, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
-            if (wrapped)
-                set_cells_wrap_pad(buf + got, L->cols - got);
-        }
+        pad_history_row(buf, got, L->cols, wrapped);
         if (out_wrapped)
             *out_wrapped = wrapped;
         return buf;
@@ -243,8 +252,9 @@ static bool line_has_wide(const struct lines *L, uint64_t id)
     if (in_hist(L, id)) {
         if (wsap_vtcore_hist_line_flags(&t->hist, id) & (HLINE_HAS_WIDE | HLINE_HAS_CLUSTER))
             return true;
-        if (is_open_line(L, id) &&
-            wsap_vtcore_hist_line_cells(&t->hist, id) != (uint64_t)hist_segs(L, id) * (uint64_t)L->cols)
+        if (!is_open_line(L, id))
+            return false;
+        if (wsap_vtcore_hist_line_cells(&t->hist, id) != (uint64_t)hist_segs(L, id) * (uint64_t)L->cols)
             return true;
     }
     int rows = lines_rows(L);
@@ -272,7 +282,7 @@ static uint32_t line_seg_start_off(const struct lines *L, uint64_t id, int seg)
 {
     if (seg <= 0)
         return 0;
-    if (!line_has_wide(L, id))
+    if (L->cols == 1 || !line_has_wide(L, id))
         return (uint32_t)seg * (uint32_t)L->cols;
 
     const struct wsap_vtcore *t = L->t;
@@ -305,7 +315,7 @@ static bool view_row_line(const struct lines *L, int y, uint64_t *id, int *seg)
 {
     const struct wsap_vtcore *t = L->t;
     struct hist_view_pos pos;
-    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, L->cols, t->rows, screen_top_line(t), y, &pos)) {
+    if (wsap_vtcore_hist_view_row_pos(&t->view, &t->hist, L->cols, t->rows, y, &pos)) {
         *id = pos.id;
         *seg = pos.seg;
         return true;
@@ -407,15 +417,25 @@ static void unit_span(const struct lines *L, int x, int y, bool right_half,
     }
 
     const struct cell *row = wsap_vtcore_screen_view_row(t, y);
-    if (row && x > 0 && (row[x].flags & CELL_WRAP_PAD))
+    while (row && x > 0 && (row[x].flags & (CELL_WRAP_PAD | CELL_TRAIL)))
         x--;
     int left = x, right = x;
-    int kind = row ? word_class(row[x].c) : 0;
-    while (left > 0 && row && word_class(row[left - 1].c) == kind)
-        left--;
-    while (right + 1 < cols && row && !(row[right + 1].flags & CELL_WRAP_PAD) &&
-           word_class(row[right + 1].c) == kind)
+    int kind = row ? word_class(t, row[x].c) : 0;
+    while (row && left > 0) {
+        int prev = left - 1;
+        if (prev > 0 && (row[prev].flags & CELL_TRAIL))
+            prev--;
+        if ((row[prev].flags & CELL_WRAP_PAD) || word_class(t, row[prev].c) != kind)
+            break;
+        left = prev;
+    }
+    while (row && right + 1 < cols) {
+        const struct cell *next = &row[right + 1];
+        if ((next->flags & CELL_WRAP_PAD) ||
+            (!(next->flags & CELL_TRAIL) && word_class(t, next->c) != kind))
+            break;
         right++;
+    }
     *first = view_to_sel_point(L, left, y);
     *last = sel_point_next(L, view_to_sel_point(L, right, y));
 }
@@ -439,7 +459,7 @@ static bool line_locate_cell(const struct lines *L, uint64_t id, uint32_t cell_o
     int nsegs = line_total_segs(L, id);
     if (nsegs <= 0)
         return false;
-    if (!line_has_wide(L, id)) {
+    if (L->cols == 1 || !line_has_wide(L, id)) {
         int seg = (int)(cell_off / (uint32_t)L->cols);
         if (seg >= nsegs)
             return false;
@@ -664,86 +684,83 @@ static bool text_reserve(char **text, size_t *cap, size_t need)
     return true;
 }
 
-/* The text of the selection, or of the cells in bounds. A row that joins the
- * next row keeps all of its cells. A line drops its trailing blanks, also the
- * blanks of a joined row when the rows after it hold no text. The text of a
- * line then does not depend on the width. With keep_tail, the last row of the
- * range keeps its blanks, because its line continues after the range. */
-static char *range_text_inner(const struct wsap_vtcore *t,
-                              const struct wsap_vtcore_sel_point *bounds,
-                              bool keep_tail)
-{
-    if (!t || (!bounds && !t->selection)) return NULL;
-    struct lines L;
-    if (!lines_init(&L, t)) {
-        lines_free(&L);
-        return NULL;
-    }
+struct text_range {
     struct wsap_vtcore_sel_point start, end;
-    if (bounds) {
-        start = bounds[0];
-        end = bounds[1];
-    } else if (!selection_bounds(&L, &start, &end)) {
-        lines_free(&L);
-        return NULL;
-    }
+    int first_seg, last_seg;
+    /* A history export covers entire rows. A selection can also include live cells. */
+    const struct lines *selection;
+    bool *wrapped;
+};
 
-    size_t cap = 4096, n = 0;
+/* History lines end in a newline. Selections stop at the last selected cell.
+ * A partial wrapped line keeps the blanks at the end of its final exported row. */
+static char *range_text_inner(const struct wsap_vtcore *t, struct text_range range)
+{
+    const struct lines *L = range.selection;
+    struct wsap_vtcore_sel_point start = range.start, end = range.end;
+    size_t cap = start.line_id == end.line_id && range.first_seg == range.last_seg
+                   ? (size_t)t->cols + 2 : 4096;
+    size_t n = 0;
     char *text = malloc(cap);
     enum { BATCH_SEGS = 64 };
-    struct cell *batch_cells = text ? malloc((size_t)BATCH_SEGS * (size_t)t->cols * sizeof(struct cell)) : NULL;
+    struct cell *batch_cells = NULL;
+    int batch_capacity = 0;
     for (uint64_t id = start.line_id; text && id <= end.line_id; id++) {
         size_t line_start = n;
-        int nsegs = line_total_segs(&L, id);
-        int start_seg = 0;
-        if (id == start.line_id) {
-            if (!line_locate_cell(&L, id, start.cell_off, &start_seg, NULL))
-                start_seg = 0;
-        }
-        int end_seg = nsegs - 1;
-        if (id == end.line_id) {
-            if (!line_locate_cell(&L, id, end.cell_off, &end_seg, NULL))
-                end_seg = nsegs - 1;
-        }
-        uint32_t next_start = line_seg_start_off(&L, id, start_seg);
-        int hrows = hist_segs(&L, id);
+        int hrows = L ? hist_segs(L, id) : wsap_vtcore_hist_line_rows(&t->hist, id, t->cols);
+        int nsegs = L ? line_total_segs(L, id) : hrows;
+        int start_seg = id == start.line_id ? range.first_seg : 0;
+        int end_seg = id == end.line_id ? range.last_seg : nsegs - 1;
+        uint32_t next_start = L ? line_seg_start_off(L, id, start_seg) : 0;
+        bool open = id + 1 == hist_end_id(&t->hist) && hist_is_open(&t->hist);
         int batch_lens[BATCH_SEGS];
         int batch_start = -1, batch_len = 0;
-
         for (int seg = start_seg; text && seg <= end_seg && seg < nsegs; seg++) {
             uint32_t seg_start = next_start;
             bool row_wrapped = false;
-            const struct cell *cells = NULL;
+            const struct cell *cells;
             if (seg < hrows) {
+                row_wrapped = seg + 1 < hrows || open;
+                if (range.wrapped)
+                    *range.wrapped++ = row_wrapped;
                 if (seg >= batch_start + batch_len) {
                     batch_start = seg;
                     int take = hrows - seg;
                     if (take > BATCH_SEGS)
                         take = BATCH_SEGS;
-                    if (seg + take - 1 > end_seg)
+                    if (take > end_seg - seg + 1)
                         take = end_seg - seg + 1;
-                    batch_len = batch_cells ? wsap_vtcore_hist_decode_segments(&t->hist, id, batch_start, take,
-                                                                   t->cols, batch_cells, batch_lens,
-                                                                   t->gstore) : 0;
-                }
-                if (batch_cells && seg >= batch_start && seg < batch_start + batch_len) {
-                    int idx = seg - batch_start;
-                    struct cell *row_buf = batch_cells + (size_t)idx * (size_t)t->cols;
-                    int got = batch_lens[idx];
-                    row_wrapped = seg + 1 < hrows || is_open_line(&L, id);
-                    if (got < t->cols) {
-                        fill_cells(row_buf + got, t->cols - got, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
-                        if (row_wrapped)
-                            set_cells_wrap_pad(row_buf + got, t->cols - got);
+                    /* Single rows use the terminal's existing row buffer. */
+                    if (take > 1 && take > batch_capacity) {
+                        size_t bytes = (size_t)take * (size_t)t->cols * sizeof(*batch_cells);
+                        struct cell *larger = realloc(batch_cells, bytes);
+                        if (larger) {
+                            batch_cells = larger;
+                            batch_capacity = take;
+                        }
                     }
-                    cells = row_buf;
+                    if (take > batch_capacity)
+                        take = batch_capacity;
+                    batch_len = take > 1 ? wsap_vtcore_hist_decode_segments(
+                        &t->hist, id, seg, take, t->cols, batch_cells, batch_lens, t->gstore) : 0;
                 }
-            }
-            if (!cells)
-                cells = line_seg_cells(&L, id, seg, NULL, &row_wrapped);
-            if (!cells) {
-                next_start = seg_start + (uint32_t)t->cols;
-                continue;
+                int idx = seg - batch_start;
+                struct cell *buf = t->view_row_scratch;
+                int got;
+                if (idx < batch_len) {
+                    buf = batch_cells + (size_t)idx * (size_t)t->cols;
+                    got = batch_lens[idx];
+                } else {
+                    got = wsap_vtcore_hist_decode_segment(&t->hist, id, seg, t->cols, buf, t->gstore);
+                }
+                pad_history_row(buf, got, t->cols, row_wrapped);
+                cells = buf;
+            } else {
+                cells = line_seg_cells(L, id, seg, NULL, &row_wrapped);
+                if (!cells) {
+                    next_start = seg_start + (uint32_t)t->cols;
+                    continue;
+                }
             }
             uint32_t seg_end = seg_start + (uint32_t)seg_display_cols(t->cols, cells, row_wrapped);
             next_start = seg_end;
@@ -752,7 +769,7 @@ static char *range_text_inner(const struct wsap_vtcore *t,
              * take part in the offsets, but they are not text. */
             int text_cols = t->cols;
             if (seg >= hrows) {
-                int y = screen_row_of(&L, id, seg);
+                int y = screen_row_of(L, id, seg);
                 if (y >= 0 && (screen_get_row(&t->scr, y)->flags & RF_LINE_SIZE))
                     text_cols = line_visible_len(cells, t->cols, t->cols);
             }
@@ -772,9 +789,8 @@ static char *range_text_inner(const struct wsap_vtcore *t,
             int c0 = (int)s, c1 = (int)e;
             if (c1 < c0)
                 continue;
-            bool is_last = id == end.line_id && (end.cell_off < seg_end || seg == nsegs - 1);
-            bool wrapped = !is_last && row_wrapped;
-            bool line_end = !wrapped && !(is_last && keep_tail);
+            bool is_last = id == end.line_id && seg == end_seg;
+            bool line_end = !row_wrapped || (L && is_last);
             if (line_end)
                 while (c1 >= c0 && cells[c1].c <= ' ')
                     c1--;
@@ -794,6 +810,7 @@ static char *range_text_inner(const struct wsap_vtcore *t,
                 uint16x4_t half = vmovn_u32(cp);
                 uint8x8_t bytes = vmovn_u16(vcombine_u16(half, half));
                 uint32_t packed = vget_lane_u32(vreinterpret_u32_u8(bytes), 0);
+                memcpy(text + n, &packed, 4);
 #else
                 uint32_t a = cells[c].c, b = cells[c + 1].c;
                 uint32_t d = cells[c + 2].c, f = cells[c + 3].c;
@@ -801,25 +818,26 @@ static char *range_text_inner(const struct wsap_vtcore *t,
                                  cells[c + 2].flags | cells[c + 3].flags;
                 if ((a - 1) >= 127 || (b - 1) >= 127 || (d - 1) >= 127 || (f - 1) >= 127 ||
                     (flags & (CELL_TRAIL | CELL_WRAP_PAD))) break;
-                uint32_t packed = a | (b << 8) | (d << 16) | (f << 24);
+                const char bytes[4] = { (char)a, (char)b, (char)d, (char)f };
+                memcpy(text + n, bytes, 4);
 #endif
-                memcpy(text + n, &packed, 4);
                 n += 4;
             }
             for (; c <= c1; c++) {
                 uint32_t cp = cells[c].c;
                 if (cells[c].flags & (CELL_TRAIL | CELL_WRAP_PAD))
                     continue;
-                if (!text_reserve(&text, &cap, n + (size_t)WSAP_VTCORE_GRAPHEME_MAX_LEN * 4 + 1))
-                    break;
-                if (cp > 0 && cp < 128) {
-                    text[n++] = (char)cp;
-                } else {
-                    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-                    int len = wsap_vtcore_gstore_expand(t->gstore, cp ? cp : ' ', cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
-                    for (int k = 0; k < len; k++)
-                        n += (size_t)wsap_vtcore_utf8_encode(cps[k], text + n);
+                if (cp < 128) {
+                    text[n++] = cp ? (char)cp : ' ';
+                    continue;
                 }
+                uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+                int len = wsap_vtcore_gstore_expand(t->gstore, cp, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+                /* Keep one byte per remaining cell so ASCII needs no capacity check. */
+                if (!text_reserve(&text, &cap, n + (size_t)len * 4 + (size_t)(c1 - c) + 1))
+                    break;
+                for (int k = 0; k < len; k++)
+                    n += (size_t)wsap_vtcore_utf8_encode(cps[k], text + n);
             }
             /* A line that ends in blank rows keeps the blank cells of its
              * joined rows. Each gives one byte at or below a space, and no
@@ -827,57 +845,27 @@ static char *range_text_inner(const struct wsap_vtcore *t,
             if (text && line_end)
                 while (n > line_start && (unsigned char)text[n - 1] <= ' ')
                     n--;
-            if (text && !is_last && !wrapped && text_reserve(&text, &cap, n + 2))
+            if (text && line_end && (!L || !is_last) && text_reserve(&text, &cap, n + 2))
                 text[n++] = '\n';
         }
     }
     free(batch_cells);
     if (text)
         text[n] = 0;
-    lines_free(&L);
     return text;
 }
 
-/* The text of history rows [begin_row, end_row) and the wrap flag of the
- * last row. A last row that wraps keeps its trailing blanks: its line goes
- * on after the range. The caller holds the write lock and prepared the
- * view. */
+/* The caller holds the write lock and has prepared the history view. */
 static char *history_range_text(struct wsap_vtcore *t, int begin_row, int end_row,
-                                bool *last_wrapped)
+                                bool *wrapped)
 {
-    struct lines L;
-    if (!lines_init(&L, t)) {
-        lines_free(&L);
+    struct text_range range = { .end.cell_off = UINT32_MAX, .wrapped = wrapped };
+    if (!wsap_vtcore_hist_view_find_row(&t->view, &t->hist, begin_row, t->cols,
+                                        &range.start.line_id, &range.first_seg) ||
+        !wsap_vtcore_hist_view_find_row(&t->view, &t->hist, end_row - 1, t->cols,
+                                        &range.end.line_id, &range.last_seg))
         return NULL;
-    }
-    struct wsap_vtcore_sel_point bounds[2] = {0};
-    int first_seg, last_seg;
-    char *text = NULL;
-    bool wrapped = false;
-    if (wsap_vtcore_hist_view_find_row(&t->view, &t->hist, begin_row, t->cols,
-                           &bounds[0].line_id, &first_seg) &&
-        wsap_vtcore_hist_view_find_row(&t->view, &t->hist, end_row - 1, t->cols,
-                           &bounds[1].line_id, &last_seg)) {
-        bounds[0].cell_off = line_seg_start_off(&L, bounds[0].line_id, first_seg);
-        uint32_t last_start = line_seg_start_off(&L, bounds[1].line_id, last_seg);
-        const struct cell *cells = line_seg_cells(&L, bounds[1].line_id,
-                                                   last_seg, NULL, &wrapped);
-        bounds[1].cell_off = last_start +
-            (uint32_t)seg_display_cols(t->cols, cells, wrapped) - 1;
-        text = range_text_inner(t, bounds, wrapped);
-        if (text && !wrapped) {
-            size_t n = strlen(text);
-            size_t cap = n + 1;
-            if (text_reserve(&text, &cap, n + 2)) {
-                text[n] = '\n';
-                text[n + 1] = '\0';
-            }
-        }
-    }
-    lines_free(&L);
-    if (last_wrapped)
-        *last_wrapped = wrapped;
-    return text;
+    return range_text_inner(t, range);
 }
 
 char *wsap_vtcore_history_text(struct wsap_vtcore *t, int max_rows)
@@ -915,37 +903,11 @@ char *wsap_vtcore_history_text_range(struct wsap_vtcore *t, int first_row,
     int total = wsap_vtcore_screen_history_rows(t);
     if (first_row < 0)
         first_row = 0;
-    int end_row = first_row + (row_count > 0 ? row_count : 0);
-    if (end_row > total)
-        end_row = total;
-    if (end_row < first_row)
-        end_row = first_row;
-    if (end_row <= first_row) {
-        wsap_vtcore_write_end(t);
-        return wsap_vtcore_strdup("");
-    }
-    char *text = history_range_text(t, first_row, end_row, NULL);
-    if (text && wrapped) {
-        uint64_t last_id = UINT64_MAX;
-        int line_rows = 0;
-        bool open = false;
-        for (int row = first_row; row < end_row; row++) {
-            uint64_t id = 0;
-            int seg = 0;
-            if (!wsap_vtcore_hist_view_find_row(&t->view, &t->hist, row,
-                                                t->cols, &id, &seg)) {
-                wrapped[row - first_row] = false;
-                continue;
-            }
-            if (id != last_id) {
-                last_id = id;
-                line_rows = wsap_vtcore_hist_line_rows(&t->hist, id, t->cols);
-                open = id + 1 == hist_end_id(&t->hist) && hist_is_open(&t->hist);
-            }
-            wrapped[row - first_row] = seg + 1 < line_rows ||
-                                       (open && seg + 1 == line_rows);
-        }
-    }
+    int count = first_row < total ? total - first_row : 0;
+    if (count > row_count)
+        count = row_count;
+    char *text = count > 0 ? history_range_text(t, first_row, first_row + count, wrapped)
+                            : wsap_vtcore_strdup("");
     wsap_vtcore_write_end(t);
     return text;
 }
@@ -1008,7 +970,19 @@ char *wsap_vtcore_selection_text(const struct wsap_vtcore *t)
 {
     if (!t) return NULL;
     wsap_vtcore_write_begin((struct wsap_vtcore *)t);
-    char *text = range_text_inner(t, NULL, false);
+    struct lines L;
+    struct text_range range = { .selection = &L };
+    char *text = NULL;
+    if (t->selection && lines_init(&L, t)) {
+        if (selection_bounds(&L, &range.start, &range.end)) {
+            if (!line_locate_cell(&L, range.start.line_id, range.start.cell_off, &range.first_seg, NULL))
+                range.first_seg = 0;
+            if (!line_locate_cell(&L, range.end.line_id, range.end.cell_off, &range.last_seg, NULL))
+                range.last_seg = line_total_segs(&L, range.end.line_id) - 1;
+            text = range_text_inner(t, range);
+        }
+        lines_free(&L);
+    }
     wsap_vtcore_write_end((struct wsap_vtcore *)t);
     return text;
 }

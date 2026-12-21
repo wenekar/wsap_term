@@ -50,6 +50,9 @@ struct saved_mode {
     bool set;
 };
 
+/* A character at the margin still accepts combining marks when DECAWM is off. */
+enum { EDGE_NONE, EDGE_WRAP, EDGE_OVERWRITE };
+
 struct wsap_vtcore_saved_cursor {
     int x, y;
     uint32_t fg, bg, ul;
@@ -65,7 +68,7 @@ struct wsap_vtcore_saved_cursor {
     bool overline : 1;
     bool inverse : 1;
     bool origin : 1;
-    bool pending_wrap : 1;
+    unsigned char edge : 2;
 };
 
 enum { ROW_CELLS, ROW_TEXT, ROW_ASCII };
@@ -136,7 +139,7 @@ struct grow_buf {
 };
 
 struct resize_scratch {
-    struct grow_buf row, rows, cells, line, pull, rest, lens;
+    struct grow_buf row, rows, cells, line;
 };
 
 struct wsap_vtcore {
@@ -162,14 +165,12 @@ struct wsap_vtcore {
            ST_APC_START, ST_APC, ST_APC_ESC } state;
     int prompt_y;
     int left_margin, right_margin;
-    /* The pad field of new cells: the style id of cur_link and cur_ul, and
+    /* The pad field of new cells: the style ID for the link and cur_ul, and
      * the CELL_EXT_FLAGS of the pen. */
     uint16_t cur_pad;
-    /* cur_pad after SGR 0: the style id of cur_link alone and the
+    /* cur_pad after SGR 0: the style ID for the link alone and the
      * protection. A reset then needs no table lookup. */
     uint16_t base_pad;
-    /* The link id of the pen. */
-    uint16_t cur_link;
     uint8_t underline;
 
     bool bold : 1;
@@ -181,7 +182,8 @@ struct wsap_vtcore {
     /* cur_pad differs from base_pad: the pen has blink, conceal, or an
      * underline color. SGR 0 tests this bit and clears it with the others. */
     bool pen_ext : 1;
-    bool pending_wrap : 1;
+    unsigned char edge : 2;
+    bool after_prepend : 1;
     bool autowrap : 1;
     bool insert_mode : 1;
     bool origin_mode : 1;
@@ -220,11 +222,12 @@ struct wsap_vtcore {
     uint32_t cur_ul;
     int mouse_mode;
 
-    /* CL 4..5 (128 B): width cache, CSI parser, and snapshot serial. */
+    /* Keep CSI state next to the width cache. Short commands use the
+     * beginning of the parameter array. */
     struct width_cache text_width;
     int osc_len;
-    struct csi_parser csi_parser;
     uint64_t serial;
+    struct csi_parser csi_parser;
 
     /* Cold 8-byte aligned sub-structs and pointers. */
     struct screen alt_scr;
@@ -254,7 +257,6 @@ struct wsap_vtcore {
     void *graphics_ud;
     struct wsap_vtcore_kitty_upload *kitty_upload;
     struct wsap_vtcore_graphics_history *graphics_history;
-    void *links;
     struct wsap_vtcore_styles *styles;
     char *cwd;
     char *pointer_shape;
@@ -273,7 +275,6 @@ struct wsap_vtcore {
     struct wsap_vtcore_saved_cursor saved;
     struct keyboard_mode keyboard[2];
     struct wsap_vtcore_vector2i cell_pixels;
-    int normal_cols, normal_rows;
     enum wsap_vtcore_select_unit select_unit;
     int mouse_encoding;
     enum wsap_vtcore_cursor_style cursor_style;
@@ -353,6 +354,11 @@ static inline void pen_set_protected(struct wsap_vtcore *t, bool on)
     }
 }
 
+static inline void sc_reach_margin(struct wsap_vtcore *t)
+{
+    t->edge = t->autowrap ? EDGE_WRAP : EDGE_OVERWRITE;
+}
+
 static inline struct wsap_vtcore_saved_cursor wsap_vtcore_saved_cursor_initial(void)
 {
     return (struct wsap_vtcore_saved_cursor){
@@ -371,7 +377,7 @@ static inline struct wsap_vtcore_saved_cursor wsap_vtcore_cursor_save(const stru
         .ext = (uint16_t)(t->cur_pad & CELL_EXT_FLAGS),
         .bold = t->bold, .faint = t->faint, .italic = t->italic,
         .strike = t->strike, .overline = t->overline, .inverse = t->inverse,
-        .origin = t->origin_mode, .pending_wrap = t->pending_wrap,
+        .origin = t->origin_mode, .edge = t->edge,
     };
 }
 

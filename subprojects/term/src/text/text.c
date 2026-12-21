@@ -39,22 +39,28 @@ static inline void emit_codepoint(struct wsap_vtcore *t, uint32_t cp, int klass,
 static inline void emit_decoded(struct wsap_vtcore *t, uint32_t cp, uint16_t flags)
 {
     int klass = wsap_vtcore_text_class(cp);
-    if (!wsap_vtcore_sc_extend_cluster(t, cp, klass))
+    bool joined = wsap_vtcore_sc_extend_cluster(t, cp, klass);
+    t->after_prepend = cp >= 0x600 && wsap_vtcore_text_prepend(cp);
+    if (!joined && (klass != 0 || t->after_prepend))
         emit_codepoint(t, cp, klass, flags);
 }
 
 void wsap_vtcore_text_utf8_interrupt(struct wsap_vtcore *t)
 {
-    if (WSAP_VTCORE_EXPECT(t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT, 1))
-        return;
-    t->utf8_state = WSAP_VTCORE_UTF8_ACCEPT;
-    emit_decoded(t, 0xFFFD, wsap_vtcore_current_flags(t));
+    if (WSAP_VTCORE_EXPECT(t->utf8_state != WSAP_VTCORE_UTF8_ACCEPT, 0)) {
+        t->utf8_state = WSAP_VTCORE_UTF8_ACCEPT;
+        emit_decoded(t, 0xFFFD, wsap_vtcore_current_flags(t));
+    }
+    t->after_prepend = false;
 }
 
 void wsap_vtcore_text_ground(struct wsap_vtcore *t, unsigned char ch)
 {
     if (ch >= 0x20 && ch < 0x7f && t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT) {
-        emit_codepoint(t, ch, 1, wsap_vtcore_current_flags(t));
+        if (t->after_prepend)
+            emit_decoded(t, ch, wsap_vtcore_current_flags(t));
+        else
+            emit_codepoint(t, ch, 1, wsap_vtcore_current_flags(t));
         return;
     }
 
@@ -73,7 +79,7 @@ void wsap_vtcore_text_ground(struct wsap_vtcore *t, unsigned char ch)
             wsap_vtcore_sc_cursor_back(t, 1);
             return;
         }
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
         if (t->cursor_x > lr_left_limit(t))
             t->cursor_x--;
         wsap_vtcore_row(t, t->cursor_y)->version++;
@@ -116,10 +122,10 @@ static inline bool try_text_run(struct wsap_vtcore *t, const char *buf, size_t l
                                 size_t *idx)
 {
     size_t i = *idx;
-    if (t->pending_wrap || i + 4 > len ||
+    if (t->edge == EDGE_WRAP || i + 4 > len ||
         ((unsigned char)buf[i] >= 0x80 &&
          ((unsigned char)buf[i] < 0xc2 || (unsigned char)buf[i] > 0xf4)) ||
-        t->last_char == 0x200D || wsap_vtcore_grapheme_is_handle(t->last_char))
+        needs_cluster_context(t->last_char))
         return false;
     if (t->cursor_x != 0 &&
         t->cursor_x != wsap_vtcore_row(t, t->cursor_y)->len)
@@ -178,8 +184,8 @@ static inline bool try_text_run(struct wsap_vtcore *t, const char *buf, size_t l
             i++;
             newline = true;
         }
-        if (!newline || i + 4 > len || t->pending_wrap ||
-            t->last_char == 0x200D || wsap_vtcore_grapheme_is_handle(t->last_char) ||
+        if (!newline || i + 4 > len || t->edge == EDGE_WRAP ||
+            needs_cluster_context(t->last_char) ||
             (t->cursor_x != 0 &&
              t->cursor_x != wsap_vtcore_row(t, t->cursor_y)->len))
             break;
@@ -209,11 +215,11 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
         }
 
         unsigned char ch = (unsigned char)buf[i];
-        if (WSAP_VTCORE_EXPECT(ch >= 0x20 && ch < 0x7f && !t->insert_mode && !t->lr_margin_mode &&
+        if (WSAP_VTCORE_EXPECT(ch >= 0x20 && ch < 0x7f && !t->after_prepend && !t->insert_mode && !t->lr_margin_mode &&
                              t->state == ST_GROUND && !t->translate &&
                              t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT, 1)) {
-            int avail = t->pending_wrap ? t->cols : t->cols - t->cursor_x;
-            if (WSAP_VTCORE_EXPECT(avail == 1 && !t->autowrap && !t->pending_wrap, 0)) {
+            int avail = t->edge == EDGE_WRAP ? t->cols : t->cols - t->cursor_x;
+            if (WSAP_VTCORE_EXPECT(avail == 1 && !t->autowrap && t->edge != EDGE_WRAP, 0)) {
                 /* Without autowrap, each printable byte replaces the last cell.
                  * Only the last byte of the run stays. Print only that byte. */
                 i += scan_printable_span(buf + i + 1, len - i - 1, 0x7f);
@@ -233,7 +239,7 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
                 /* The line streams write whole rows, so they start only at a
                  * row boundary. */
                 if (!(raw_row->flags & RF_LINE_SIZE) &&
-                    (t->pending_wrap ||
+                    (t->edge == EDGE_WRAP ||
                      (t->cursor_x == 0 && raw_row->len == 0) ||
                      (raw_row->kind == ROW_ASCII && raw_row->len == t->cursor_x))) {
                     size_t done = wsap_vtcore_sc_bulk_ascii_lines(t, buf + i, len - i);
@@ -280,7 +286,7 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
             if (WSAP_VTCORE_EXPECT(can_stream_bottom(t), 1) && i < len) {
                 struct srow *raw_row = &t->scr.slot[phys_row(t, t->cursor_y)];
                 if (!(raw_row->flags & RF_LINE_SIZE) &&
-                    (t->pending_wrap ||
+                    (t->edge == EDGE_WRAP ||
                      (t->cursor_x == 0 && raw_row->len == 0) ||
                      (raw_row->kind == ROW_ASCII && raw_row->len == t->cursor_x))) {
                     size_t done = wsap_vtcore_sc_bulk_ascii_lines(t, buf + i, len - i);
@@ -301,10 +307,10 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
                         try_text_run(t, buf, len, &i))
                         continue;
                 } else {
-                    if (WSAP_VTCORE_EXPECT(t->last_char != 0x200D && !wsap_vtcore_grapheme_is_handle(t->last_char), 1))
-                        sc_print_cell(t, 0xFFFD, 1, cur_flags);
-                    else
+                    if (t->after_prepend)
                         emit_decoded(t, 0xFFFD, cur_flags);
+                    else
+                        sc_print_cell(t, 0xFFFD, 1, cur_flags);
                     continue;
                 }
                 uint32_t cp;

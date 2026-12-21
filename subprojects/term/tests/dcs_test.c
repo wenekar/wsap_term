@@ -108,6 +108,24 @@ static void test_decrqss_sgr(void)
     write_seq(t, "\033[25;27;28;59m");
     assert_rqss(t, "m", "m");
     wsap_vtcore_free(t);
+
+    t = new_term(80, 24);
+    write_seq(t, "\033[1;2;3;4:3;5;7;8;9;53m\033[38;2;1;2;3m\033[48;2;4;5;6m\033[58;2;7;8;9mA");
+    const char *full = "0;1;2;3;4:3;5;7;8;9;53;38:2:1:2:3;48:2:4:5:6;58:2:7:8:9m";
+    assert_rqss(t, "m", full);
+    /* The DECRPSS payload omits the CSI introducer. */
+    write_seq(t, "\033[m\033[");
+    tt_write(t, response + 5, response_len - 7);
+    write_seq(t, "B");
+    assert_rqss(t, "m", full);
+    struct wsap_vtcore_snapshot *snap = tt_snapshot_for(t);
+    const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(snap, 0);
+    const wsap_vtcore_color *ul = wsap_vtcore_snapshot_row_underline_colors(snap, 0);
+    assert(row[0].attrs == row[1].attrs && row[0].fg == row[1].fg && row[0].bg == row[1].bg);
+    assert(ul && ul[0] == ul[1] && ul[1] == wsap_vtcore_color_rgb(7, 8, 9));
+    write_seq(t, "\033[0;38:2::1:2:3;48:2::4:5:6;58:2::7:8:9;4:3m");
+    assert_rqss(t, "m", "0;4:3;38:2:1:2:3;48:2:4:5:6;58:2:7:8:9m");
+    wsap_vtcore_free(t);
 }
 
 static void test_decrqss_margins_and_page(void)
@@ -191,8 +209,8 @@ static void test_xtgettcap(void)
     assert_tcap(t, "kind", "\033[1;2B");
     assert_tcap(t, "TN", "wsap_vtcore");
     assert_tcap(t, "name", "wsap_vtcore");
-    assert_tcap(t, "Co", "16777216");
-    assert_tcap(t, "colors", "16777216");
+    assert_tcap(t, "Co", "256");
+    assert_tcap(t, "colors", "256");
     assert_tcap(t, "RGB", "8/8/8");
     assert_tcap(t, "kbs", "\177");
     assert_tcap(t, "kcbt", "\033[Z");
@@ -283,7 +301,7 @@ static void test_xtgettcap_malformed(void)
 static void test_xtsettcap(void)
 {
     struct wsap_vtcore *t = new_term(80, 24);
-    char hn[32];
+    char hn[64];
     hex_encode(hn, "myterm");
     char req[128];
     snprintf(req, sizeof(req), "\033P+p%s\033\\", hn);
@@ -291,6 +309,12 @@ static void test_xtsettcap(void)
     write_seq(t, req);
     expect_no_response();
     assert_tcap(t, "TN", "myterm");
+    hex_encode(hn, "wsap_term-direct");
+    snprintf(req, sizeof(req), "\033P+p%s\033\\", hn);
+    write_seq(t, req);
+    assert_tcap(t, "Co", "16777216");
+    assert_tcap(t, "colors", "16777216");
+    assert_tcap(t, "RGB", "8/8/8");
     wsap_vtcore_free(t);
 }
 

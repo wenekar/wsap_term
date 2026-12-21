@@ -45,41 +45,29 @@ struct text_run_bytes {
 struct text_run_bytes wsap_vtcore_text_run_bytes(uint8_t *restrict dst, const char *restrict buf, int len,
                                           int max_cols, uint32_t last, struct width_cache *restrict wc);
 
-static inline bool joins_cluster(uint32_t cp, int klass)
-{
-    if (cp < 0x0300)
-        return false;
-    if (klass == 0 || wsap_vtcore_grapheme_emoji_modifier(cp))
-        return true;
+/* Initializes the packed BMP width and break properties and the fast run widths. */
+void wsap_vtcore_text_init_classes(uint8_t fast[65536]);
 
-    return klass == 1 && wsap_vtcore_unicode_spacing_mark(cp);
+/* Returns whether the run decoder must defer this code point to the cluster builder. */
+bool wsap_vtcore_text_contextual(uint32_t cp);
+
+/* Returns whether cp prefixes the following base under GB9b. */
+bool wsap_vtcore_text_prepend(uint32_t cp);
+
+/* Returns whether cp can join a scalar that would otherwise start a fast run. */
+bool wsap_vtcore_text_prefix(uint32_t cp);
+
+/* Applies the extended grapheme boundary rules to a nonempty cluster and its next scalar. */
+bool wsap_vtcore_cluster_joins(const uint32_t *cps, int len, uint32_t cp);
+
+static inline bool needs_cluster_context(uint32_t last)
+{
+    return last >= 0x600 && (wsap_vtcore_grapheme_is_handle(last) || wsap_vtcore_text_prefix(last));
 }
 
-static inline bool can_extend_cluster(uint32_t last_char, uint32_t cp, int klass)
+static inline bool can_extend_cluster(uint32_t last, uint32_t cp, int klass)
 {
-    if (klass == 0) return true;
-    if (last_char == 0x200D || wsap_vtcore_grapheme_is_handle(last_char)) return true;
-    if (cp - 0x1F1E6u <= 0x19u && wsap_vtcore_grapheme_regional_indicator(cp))
-        return true;
-    return joins_cluster(cp, klass);
-}
-
-static inline bool cluster_contextual(uint32_t cp)
-{
-    return wsap_vtcore_unicode_spacing_mark(cp) || wsap_vtcore_grapheme_emoji_modifier(cp) ||
-           (cp - 0x1F1E6u <= 0x19u && wsap_vtcore_grapheme_regional_indicator(cp));
-}
-
-static inline bool cluster_joins(const uint32_t *cps, int len,
-                                 uint32_t cp, int klass)
-{
-    if (joins_cluster(cp, klass))
-        return true;
-    if (cps[len - 1] == 0x200D)
-        return wsap_vtcore_unicode_extended_pictographic(cp);
-    return len == 1 && cp - 0x1F1E6u <= 0x19u &&
-           wsap_vtcore_grapheme_regional_indicator(cp) &&
-           wsap_vtcore_grapheme_regional_indicator(cps[0]);
+    return klass == 0 || needs_cluster_context(last) || wsap_vtcore_text_contextual(cp);
 }
 
 #endif

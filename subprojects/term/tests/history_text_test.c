@@ -2,6 +2,7 @@
 #include "term_api.h"
 
 #include <assert.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -125,6 +126,114 @@ static void scrollback_limit(void)
     assert(wsap_vtcore_set_scrollback_limit(term, WSAP_VTCORE_SCROLLBACK_MAX));
     feed(term, "\r\na\r\nb");
     expect_history(term, 100, "8\n9\n");
+    wsap_vtcore_free(term);
+}
+
+static void check_selected_text(struct wsap_vtcore *term, const char *expected)
+{
+    char *text = wsap_vtcore_selection_text(term);
+    assert(text && !strcmp(text, expected));
+    wsap_vtcore_text_free(text);
+}
+
+static void limit_keeps_retained_view(void)
+{
+    struct wsap_vtcore *term = tt_new(96, 3);
+    assert(term);
+    for (int i = 0; i < 5000; i++) {
+        if (i == 4992)
+            feed(term, "\033]133;A\007\033]8;;https://example.org\033\\\033[1;31m04992"
+                       "\033[m\033]8;;\033\\中é\033]133;D;7\007\r\n");
+        else {
+            char line[96];
+            snprintf(line, sizeof line, "%05d %072d\r\n", i, i);
+            feed(term, line);
+        }
+    }
+    assert(tt_history(term) == TEST_SCROLLBACK);
+    uint64_t first = wsap_vtcore_history_first_line(term);
+    uint64_t epoch = wsap_vtcore_history_epoch(term);
+    uint64_t generation = wsap_vtcore_history_generation(term);
+    char *tail = wsap_vtcore_history_text_range(term, TEST_SCROLLBACK - 64, 64, NULL);
+    assert(tail);
+    wsap_vtcore_scroll_to(term, 6);
+    tt_select(term, 0, 0, 4, 0);
+    for (int i = 0; i < 3; i++) {
+        if (i == 1) {
+            assert(wsap_vtcore_set_scrollback_limit(term, 64));
+            assert(wsap_vtcore_history_epoch(term) == epoch);
+            assert(wsap_vtcore_history_generation(term) > generation);
+        }
+        if (i == 2)
+            assert(wsap_vtcore_set_scrollback_limit(term, 100000));
+        assert(tt_view_offset(term) == 6);
+        check_selected_text(term, "04992");
+        assert(tt_selected(term, 4, 0) && !tt_selected(term, 5, 0));
+        assert(tt_view_cell(term, 5, 0)->width == 2);
+        char *link = tt_link_at(term, 0, 0);
+        assert(link && !strcmp(link, "https://example.org"));
+        wsap_vtcore_text_free(link);
+        struct wsap_vtcore_command cmd;
+        assert(wsap_vtcore_command_at(term, 0, &cmd));
+        assert(cmd.prompt == 0 && cmd.has_exit_status && cmd.exit_status == 7);
+    }
+    assert(wsap_vtcore_history_first_line(term) == first + TEST_SCROLLBACK - 64);
+    wsap_vtcore_scroll_to(term, 0);
+    expect_history(term, 100, tail);
+    wsap_vtcore_text_free(tail);
+    feed(term, "new\r\n");
+    assert(tt_history(term) == 65);
+    wsap_vtcore_free(term);
+}
+
+static void toggle_wrapped_history(void)
+{
+    struct wsap_vtcore *term = tt_new(4, 2);
+    assert(term);
+    feed(term, "abcdefghi\033]133;A\007jklmnop\033]133;D;17\007");
+    expect_history(term, 10, "abcdefgh");
+    tt_select(term, 1, 0, 2, 1);
+    check_selected_text(term, "jklmno");
+    for (int i = 0; i < 2; i++) {
+        uint64_t epoch = wsap_vtcore_history_epoch(term);
+        assert(wsap_vtcore_set_scrollback_limit(term, i ? 10 : 0));
+        assert(wsap_vtcore_history_epoch(term) > epoch);
+        expect_history(term, 10, "");
+        check_selected_text(term, "jklmno");
+        struct wsap_vtcore_command cmd;
+        assert(wsap_vtcore_command_at(term, 0, &cmd));
+        assert(cmd.has_exit_status && cmd.exit_status == 17);
+    }
+    feed(term, "q");
+    expect_history(term, 10, "ijkl");
+    check_selected_text(term, "jklmno");
+    feed(term, "\033[?1049halt");
+    tt_select(term, 0, 0, 2, 0);
+    assert(wsap_vtcore_set_scrollback_limit(term, 0));
+    check_selected_text(term, "alt");
+    feed(term, "\033[?1049l");
+    expect_history(term, 10, "");
+    assert(tt_cell(term, 0, 0)->text == 'm');
+    wsap_vtcore_free(term);
+}
+
+static void limit_keeps_open_line(void)
+{
+    struct wsap_vtcore *term = tt_new(73, 4);
+    assert(term);
+    for (int i = 0; i < 4096; i++)
+        feed(term, "\033[34m0123456789abcdefghijklmnop中é\033[mqrstuvwxyz0123456789");
+    int rows = tt_history(term);
+    char *prefix = wsap_vtcore_history_text(term, rows);
+    assert(prefix && strlen(prefix) > 160 * 1024);
+    assert(wsap_vtcore_set_scrollback_limit(term, 1));
+    assert(tt_history(term) == rows);
+    expect_history(term, rows, prefix);
+    assert(tt_resize(term, 80, 6) && tt_resize(term, 73, 4));
+    expect_history(term, rows, prefix);
+    wsap_vtcore_text_free(prefix);
+    feed(term, "more\r\nfirst\r\nsecond\r\nthird\r\nfourth\r\n");
+    expect_history(term, 1, "first\n");
     wsap_vtcore_free(term);
 }
 
@@ -450,6 +559,8 @@ static void wrapped_range_keeps_tail(void)
     expect_range(term, 0, 1, "abcdefg ");
     expect_range(term, 1, 1, "hij\n");
     expect_range(term, 0, 2, "abcdefg hij\n");
+    expect_range(term, 1, INT_MAX, "hij\n");
+    expect_range(term, INT_MAX, INT_MAX, "");
     wsap_vtcore_free(term);
 
     /* The last history row continues into the screen. */
@@ -513,6 +624,9 @@ int main(void)
     wrapped_range_keeps_tail();
     history_epoch_follows_rewrites();
     scrollback_limit();
+    limit_keeps_retained_view();
+    toggle_wrapped_history();
+    limit_keeps_open_line();
     scrollback_zero_option();
     scrollback_small_option();
     multi_line_batch_history();

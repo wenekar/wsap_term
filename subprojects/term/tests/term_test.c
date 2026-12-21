@@ -1,4 +1,5 @@
 #include "term_api.h"
+#include "wsap_vtcore/unicode/grapheme.h"
 #include "wsap_vtcore/unicode/unicode.h"
 #include "wsap_vtcore/unicode/utf8.h"
 #include <assert.h>
@@ -2005,6 +2006,105 @@ static void expect_selection(struct wsap_vtcore *t, int x1, int y1, int x2, int 
     free(text);
 }
 
+static void expect_grapheme(struct wsap_vtcore *t, int x, const char *utf8, int width)
+{
+    const struct wsap_vtcore_snapshot *s = tt_snapshot_for(t);
+    const struct wsap_vtcore_cell *cell = &wsap_vtcore_snapshot_row(s, 0)[x];
+    assert(cell->width == width);
+    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+    int len = wsap_vtcore_snapshot_cluster(s, cell->text, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+    char actual[WSAP_VTCORE_GRAPHEME_MAX_LEN * 4 + 1];
+    size_t n = 0;
+    for (int i = 0; i < len; i++)
+        n += (size_t)wsap_vtcore_utf8_encode(cps[i], actual + n);
+    actual[n] = 0;
+    assert(!strcmp(actual, utf8));
+}
+
+static void test_grapheme_boundaries(void)
+{
+    static const struct {
+        const char *first, *second;
+        int first_width, second_width;
+    } cases[] = {
+        { "\u1100\u1100", "A", 2, 1 },
+        { "\u1100\uac00\u1161\u11a8", "B", 2, 1 },
+        { "\uac01\u11a8", "한", 2, 2 },
+        { "क्ष", "क", 1, 1 },
+        { "\u1cf5\u0308\u0915", "क", 1, 1 },
+        { "\u1cf6\u200c", "क", 1, 1 },
+        { "A", "\u0600\u0661", 1, 1 },
+        { "\u0600\u0601中", "B", 2, 1 },
+        { "\u0600A", "B", 1, 1 },
+        { "a\u200d", "😀", 1, 2 },
+        { "👩🏽\u200d💻", "😀", 2, 2 },
+        { "🇩🇪", "🇫🇷", 2, 2 },
+        { " \u0301", "a", 1, 1 },
+        { "\u0903", "x", 1, 1 },
+        { "ก\u0e33", "字", 1, 2 },
+        { "ｶﾞ", "X", 1, 1 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char input[128];
+        int n = snprintf(input, sizeof(input), "%s%stail", cases[i].first, cases[i].second);
+        assert(n > 0 && n < (int)sizeof(input));
+        for (int split = 0; split < n; split++) {
+            struct wsap_vtcore *t = tt_new(20, 3);
+            assert(t);
+            tt_write(t, input, (size_t)split);
+            tt_write(t, input + split, (size_t)(n - split));
+            int x = cases[i].first_width;
+            int end = x + cases[i].second_width;
+            assert(tt_cursor_x(t) == end + 4);
+            assert(tt_resize(t, 13, 3));
+            expect_grapheme(t, 0, cases[i].first, x);
+            expect_grapheme(t, x, cases[i].second, cases[i].second_width);
+            assert(tt_cell(t, end, 0)->text == 't');
+            wsap_vtcore_free(t);
+        }
+    }
+
+    /* A control ends the prefix after any unfinished UTF-8 sequence. */
+    for (int split = 0; split < 2; split++) {
+        struct wsap_vtcore *t = tt_new(20, 3);
+        const char *s = "\u0601\xe2\x1f\u0603\x0e\xee\x01";
+        if (split)
+            write_seq(t, s);
+        else
+            tt_puts(t, s);
+        expect_grapheme(t, 0, "\u0601\ufffd", 1);
+        expect_grapheme(t, 1, "\u0603", 1);
+        expect_grapheme(t, 2, "\ufffd", 1);
+        wsap_vtcore_free(t);
+    }
+}
+
+static void test_combining_at_margin(void)
+{
+    for (int wrap = 0; wrap <= 1; wrap++) {
+        struct wsap_vtcore *t = tt_new(4, 2);
+        if (!wrap)
+            tt_puts(t, "\033[?7l");
+        tt_puts(t, "abcc\033[31m\u0301");
+        expect_grapheme(t, 2, "c", 1);
+        expect_grapheme(t, 3, "c\u0301", 1);
+        assert(tt_cell(t, 3, 0)->fg == WSAP_VTCORE_COLOR_FG);
+        tt_puts(t, "x");
+        assert(tt_cell(t, wrap ? 0 : 3, wrap)->text == 'x');
+        tt_puts(t, "\033[Hab中\u0301");
+        expect_grapheme(t, 2, "中\u0301", 2);
+        assert(tt_cell(t, 3, 0)->width == 0);
+        wsap_vtcore_free(t);
+    }
+    struct wsap_vtcore *t = tt_new(4, 2);
+    tt_puts(t, "abcd\0337");
+    assert(tt_resize(t, 12, 2));
+    tt_puts(t, "efg\0338\u0301Z");
+    expect_grapheme(t, 3, "d\u0301", 1);
+    assert(tt_cell(t, 4, 0)->text == 'Z');
+    wsap_vtcore_free(t);
+}
+
 static void test_wide_characters(void)
 {
     struct wsap_vtcore *t = tt_new(8, 4);
@@ -3684,7 +3784,7 @@ static void test_word_selection_classes(void)
 {
     struct wsap_vtcore *t = tt_new(40, 3);
     assert(t);
-    tt_puts(t, "foo(bar) -- \xc3\xa9 \xe2\x86\x92 \xc2\xa0 x");
+    tt_puts(t, "foo(bar) -- \xc3\xa9 \xe2\x86\x92 \xc2\xa0 x ab中cd。！e!\u0301f");
 
     static const struct {
         int x;
@@ -3699,6 +3799,13 @@ static void test_word_selection_classes(void)
         { 14, "\xe2\x86\x92" },
         { 16, " \xc2\xa0" },
         { 18, "x" },
+        { 20, "ab中cd" },
+        { 22, "ab中cd" },
+        { 23, "ab中cd" },
+        { 25, "ab中cd" },
+        { 26, "。！" },
+        { 29, "。！" },
+        { 31, "!\u0301" },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         assert(wsap_vtcore_select_start(t, (struct wsap_vtcore_vector2i){ .x = cases[i].x },
@@ -3958,6 +4065,8 @@ int main(void)
         wsap_vtcore_free(t);
     }
 
+    test_grapheme_boundaries();
+    test_combining_at_margin();
     test_wide_characters();
     test_wide_runs();
     test_character_set_shifts();

@@ -511,7 +511,9 @@ static bool encode_legacy(const struct wsap_vtcore_key_event *ev,
     }
 
     switch (k) {
-    case WSAP_VTCORE_KEY_RETURN:    sb_ch(sb, '\r'); return true;
+    case WSAP_VTCORE_KEY_RETURN:
+        sb_bytes(sb, "\r\n", m->newline ? 2 : 1);
+        return true;
     case WSAP_VTCORE_KEY_BACKSPACE:
         sb_ch(sb, m->backarrow_bs ? '\x08' : '\x7f');
         return true;
@@ -657,8 +659,10 @@ struct wsap_vtcore_input_result wsap_vtcore_input_encode_mouse(const struct wsap
     }
 
     int mods = 0;
-    if (ev->mods & WSAP_VTCORE_MOD_ALT)  mods |= 8;
-    if (ev->mods & WSAP_VTCORE_MOD_CTRL) mods |= 16;
+    if (m->mouse != WSAP_VTCORE_MOUSE_X10) {
+        if (ev->mods & WSAP_VTCORE_MOD_ALT)  mods |= 8;
+        if (ev->mods & WSAP_VTCORE_MOD_CTRL) mods |= 16;
+    }
 
     int code = button | mods | (ev->kind == WSAP_VTCORE_MOUSE_MOTION ? 32 : 0);
     int legacy_code = ev->kind == WSAP_VTCORE_MOUSE_RELEASE ? 3 | mods : code;

@@ -141,7 +141,8 @@ static inline void text_row_unshare(struct text_row *row)
 }
 
 int wsap_vtcore_hist_text_decode(const struct text_row *row, struct cell *out, int cap, struct gstore *g);
-void wsap_vtcore_hist_text_mark_links(const struct text_row *row, void (*mark)(void *ud, uint16_t link), void *ud);
+/* Marks every style used in a compressed screen row. */
+void wsap_vtcore_hist_text_mark_styles(const struct text_row *row, uint64_t *used);
 
 struct hist_dec_cache {
     const uint8_t *p, *end;
@@ -177,8 +178,6 @@ struct hist {
     uint8_t **pages;
     uint32_t *page_used;
     uint32_t *page_parts;
-    uint32_t *page_rows;
-    uint8_t *page_simple;
     uint16_t *free_pages;
     uint32_t *exact_rows;
     void **page_chunks;
@@ -195,7 +194,7 @@ struct hist {
 
     uint32_t cont_first, cont_count, cont_mask;
     uint32_t npages, max_pages, nfree, cur_page;
-    uint32_t nchunks, max_chunks;
+    uint32_t nchunks;
     uint32_t walk_off, walk_col, walk_rows;
 
     struct hist_runs runs;
@@ -211,6 +210,9 @@ static inline uint32_t rows_narrow(uint64_t cells, int cols)
 bool wsap_vtcore_hist_init(struct hist *h, int line_limit, size_t byte_cap);
 void wsap_vtcore_hist_free(struct hist *h);
 void wsap_vtcore_hist_clear(struct hist *h);
+/* Changes a positive limit, keeping the newest lines and their IDs.
+ * Returns false without changing the history if allocation fails. */
+bool wsap_vtcore_hist_set_limit(struct hist *h, uint32_t limit);
 
 void wsap_vtcore_hist_push_row(struct hist *h, const struct cell *cells, int len, bool wrapped,
                    const struct gstore *g);
@@ -229,8 +231,13 @@ void wsap_vtcore_hist_push_blank(struct hist *h, size_t n);
 void wsap_vtcore_hist_close_open_line(struct hist *h);
 
 int wsap_vtcore_hist_pop_line(struct hist *h, struct cell *out, int cap, struct gstore *g);
-int wsap_vtcore_hist_peek_last_line(const struct hist *h, struct cell *out, int cap, struct gstore *g);
-int wsap_vtcore_hist_pop_tail_cells(struct hist *h, int n, struct cell *out, struct gstore *g);
+/* Reserves the run buffer for shortening line id and pushing rows at
+ * width cols. Pass hist_end_id(h) when no line will be shortened. */
+bool wsap_vtcore_hist_prepare_reflow(struct hist *h, uint64_t id, int cols, int rows);
+/* Removes up to n natural cells from the last line and leaves any prefix
+ * open. Returns the number removed, skipping a wide glyph that would split.
+ * If out is present, it must hold n cells. */
+uint64_t wsap_vtcore_hist_pop_tail_cells(struct hist *h, uint64_t n, struct cell *out, struct gstore *g);
 
 static inline uint64_t hist_first_id(const struct hist *h)
 {
@@ -256,19 +263,24 @@ int wsap_vtcore_hist_decode_segment(const struct hist *h, uint64_t id, int seg, 
 int wsap_vtcore_hist_decode_segments(const struct hist *h, uint64_t id, int start_seg, int count, int cols,
                          struct cell *out, int *lens, struct gstore *g);
 
+/* Anchors use natural cell offsets at every width, including one column. */
 uint64_t wsap_vtcore_hist_segment_cell(const struct hist *h, uint64_t id, int seg, int cols);
+/* Maps a natural cell offset back to the row that displays it. */
 int wsap_vtcore_hist_cell_segment(const struct hist *h, uint64_t id, uint64_t cell, int cols);
 
-void wsap_vtcore_hist_mark_links(const struct hist *h, void (*mark)(void *ud, uint16_t link), void *ud);
+/* Marks styles used by retained history parts in [first, end). */
+void wsap_vtcore_hist_mark_styles(const struct hist *h, uint64_t first, uint64_t end, uint64_t *used);
 
 void wsap_vtcore_hist_set_width(struct hist *h, int cols);
 
 uint64_t wsap_vtcore_hist_rows(const struct hist *h, int cols);
 uint64_t wsap_vtcore_hist_total_cells(const struct hist *h);
+/* Return the exact row count, scanning only when cell totals leave it ambiguous. */
 uint64_t wsap_vtcore_hist_line_estimate(const struct hist *h, uint64_t id, int cols);
+/* Return the history height without building a row index. */
 uint64_t wsap_vtcore_hist_estimated_rows(const struct hist *h, int cols);
 uint64_t wsap_vtcore_hist_walk_calls(const struct hist *h);
+/* Cache exact closed-line counts and their sum at the requested width. */
 void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols);
-void wsap_vtcore_hist_refine_rows(struct hist *h, uint64_t id, int cols, int rows);
 
 #endif

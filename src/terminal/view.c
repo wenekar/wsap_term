@@ -1272,19 +1272,29 @@ static size_t accessibility_provider_read(void *instance, size_t offset,
         if (at < doc.history_length) {
             if (!accessibility_line_total(view))
                 break;
-            struct terminal_text_line found =
+            struct terminal_text_line first =
                 accessibility_line(view, accessibility_history_line(view, at));
-            const struct terminal_text_line *line = &found;
-            size_t within = at - line->offset;
-            size_t take = line->bytes > within ? line->bytes - within : 0;
-            if (take > doc.history_length - at)
-                take = doc.history_length - at;
+            size_t within = at - first.offset;
+            if (within >= first.bytes)
+                break;
+            size_t take = doc.history_length - at;
             if (take > capacity - copied)
                 take = capacity - copied;
-            if (!take)
-                break;
+
+            /* Read adjacent lines together. End a large batch at a line boundary
+             * so a long wrapped line is decoded only once during this read. */
+            struct terminal_text_line last = first;
+            if (take > first.bytes - within) {
+                const size_t batch = 64 * 1024;
+                size_t extent = take < batch ? take : batch;
+                last = accessibility_line(view, accessibility_history_line(view, at + extent - 1));
+                size_t through_last = last.offset + last.bytes - at;
+                if (take > through_last)
+                    take = through_last;
+            }
+            size_t rows = last.row + last.rows - first.row;
             char *history = wsap_vtcore_history_text_range(
-                term, (int)line->row, (int)line->rows, NULL);
+                term, (int)first.row, (int)rows, NULL);
             if (!history)
                 break;
             size_t available = strlen(history);

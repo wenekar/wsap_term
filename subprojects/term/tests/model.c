@@ -8,7 +8,6 @@
 #include <string.h>
 
 #define KNOWN_HISTORY_COUNTS_ROWS 0
-#define KNOWN_ALT_RESIZE_CUTS_NORMAL 0
 
 #define MAX_TABS 4096
 #define STR_KEEP 1024
@@ -51,7 +50,7 @@ struct pen {
 
 struct saved {
     int x, y;
-    bool pending, origin;
+    bool pending, overwrite, origin;
     struct pen pen;
     int g[4];
     int gl, gr;
@@ -72,14 +71,14 @@ struct model {
     int hist_len, hist_cap, hist_lines;
 
     bool alternate;
-    struct row **normal;
-    int normal_cols, normal_rows;
+    struct row **inactive;
+    int inactive_cols, inactive_rows;
     struct saved normal_cursor, normal_saved;
     bool normal_visible, normal_blink;
     int normal_style;
 
     int x, y;
-    bool pending;
+    bool pending, overwrite, after_prepend;
     struct pen pen;
     int g[4];
     int gl, gr, ss;
@@ -100,8 +99,8 @@ struct model {
 
     int state, str_kind;
     char slot, slot_inter;
-    int param[16], nparam, csi_phase;
-    uint16_t sub;
+    int param[32], nparam, csi_phase;
+    uint32_t sub;
     char prefix, inter;
     char str[STR_KEEP];
     size_t str_len;
@@ -124,6 +123,13 @@ static struct cell blank(wsap_vtcore_color fg, wsap_vtcore_color bg)
 static struct cell default_blank(void)
 {
     return blank(WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
+}
+
+static struct cell continuation(struct cell lead)
+{
+    lead.n = lead.width = 0;
+    memset(lead.cp, 0, sizeof(lead.cp));
+    return lead;
 }
 
 static struct row *row_new(int cols)
@@ -485,6 +491,25 @@ static void fill_gap(struct row *r, int x)
     if (x > r->len) r->len = x;
 }
 
+static bool is_format_control(uint32_t cp)
+{
+    return cp == 0xAD || cp == 0x61C || cp == 0x180E || cp == 0x200B ||
+           cp == 0x200E || cp == 0x200F || (cp >= 0x202A && cp <= 0x202E) ||
+           (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF ||
+           (cp >= 0xFFF9 && cp <= 0xFFFB) || (cp >= 0x13430 && cp <= 0x1343F) ||
+           (cp >= 0x1BCA0 && cp <= 0x1BCA3) || (cp >= 0x1D173 && cp <= 0x1D17A) ||
+           cp == 0xE0001;
+}
+
+static bool is_prepend(uint32_t cp)
+{
+    return (cp >= 0x600 && cp <= 0x605) || cp == 0x6DD || cp == 0x70F ||
+           cp == 0x890 || cp == 0x891 || cp == 0x8E2 || cp == 0xD4E ||
+           cp == 0x110BD || cp == 0x110CD || cp == 0x111C2 || cp == 0x111C3 ||
+           cp == 0x113D1 || cp == 0x1193F || cp == 0x11941 ||
+           (cp >= 0x11A84 && cp <= 0x11A89) || cp == 0x11D46 || cp == 0x11F02;
+}
+
 static uint16_t presentation(const uint32_t *cps, int n)
 {
     bool pictographic = wsap_vtcore_unicode_extended_pictographic(cps[0]);
@@ -505,14 +530,17 @@ static void wrap_to_next_row(struct model *m)
     m->scr[m->y]->wrapped = true;
     m->x = 0;
     line_feed(m);
-    m->pending = false;
+    m->pending = m->overwrite = false;
 }
 
 static void put_glyph(struct model *m, const uint32_t *cps, int n, uint16_t attrs)
 {
+    int base = 0;
+    while (base + 1 < n && is_prepend(cps[base])) base++;
     if (n > 1)
-        attrs = (uint16_t)((attrs & ~(WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) | presentation(cps, n));
-    int width = wsap_vtcore_unicode_width(cps[0]) == 2 ? 2 : 1;
+        attrs = (uint16_t)((attrs & ~(WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) |
+                           presentation(cps + base, n - base));
+    int width = wsap_vtcore_unicode_width(cps[base]) == 2 ? 2 : 1;
     if (attrs & WSAP_VTCORE_ATTR_EMOJI) width = 2;
     if (attrs & WSAP_VTCORE_ATTR_TEXT) width = 1;
     if (m->pending) wrap_to_next_row(m);
@@ -546,50 +574,82 @@ static void put_glyph(struct model *m, const uint32_t *cps, int n, uint16_t attr
     };
     memcpy(c.cp, cps, (size_t)n * sizeof(*cps));
     r->c[x] = c;
-    if (span == 2) {
-        r->c[x + 1] = c;
-        r->c[x + 1].n = 0;
-        r->c[x + 1].width = 0;
-        memset(r->c[x + 1].cp, 0, sizeof(c.cp));
-    }
+    if (span == 2)
+        r->c[x + 1] = continuation(c);
     if (x + span > r->len) r->len = x + span;
     if (x + span <= right) {
         m->x = x + span;
+        m->overwrite = false;
     } else {
         m->x = right;
         m->pending = m->autowrap;
+        m->overwrite = !m->autowrap;
     }
+}
+
+enum syllable { OTHER_SOUND, LEADING, VOWEL, TRAILING, OPEN_SYLLABLE, CLOSED_SYLLABLE };
+
+static enum syllable syllable_type(uint32_t cp)
+{
+    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97C))
+        return LEADING;
+    if ((cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6) ||
+        cp == 0x16D63 || (cp >= 0x16D67 && cp <= 0x16D6A))
+        return VOWEL;
+    if ((cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FB))
+        return TRAILING;
+    if (cp >= 0xAC00 && cp <= 0xD7A3)
+        return (cp - 0xAC00) % 28 ? CLOSED_SYLLABLE : OPEN_SYLLABLE;
+    return OTHER_SOUND;
 }
 
 static bool joins(uint32_t cp, int width)
 {
     if (cp < 0x300) return false;
-    return width == 0 || wsap_vtcore_grapheme_emoji_modifier(cp) ||
-           (width == 1 && wsap_vtcore_unicode_spacing_mark(cp));
+    if (width == 0 || wsap_vtcore_grapheme_emoji_modifier(cp) ||
+        cp == 0xE33 || cp == 0xEB3 || cp == 0xFF9E || cp == 0xFF9F)
+        return true;
+    /* Some spacing vowels have a grapheme boundary despite their Mc category. */
+    if ((cp >= 0x102B && cp <= 0x102C) || cp == 0x1038 || (cp >= 0x1062 && cp <= 0x1064) ||
+        (cp >= 0x1067 && cp <= 0x106D) || cp == 0x1083 || (cp >= 0x1087 && cp <= 0x108C) ||
+        cp == 0x108F || (cp >= 0x109A && cp <= 0x109C) || cp == 0x1A61 || cp == 0x1A63 ||
+        cp == 0x1A64 || cp == 0xAA7B || cp == 0xAA7D || cp == 0x11720 || cp == 0x11721)
+        return false;
+    return wsap_vtcore_unicode_spacing_mark(cp);
 }
 
 static bool cluster_joins(const uint32_t *cps, int n, uint32_t cp, int width)
 {
+    enum syllable prev = syllable_type(cps[n - 1]), next = syllable_type(cp);
+    if (next != OTHER_SOUND) {
+        if (next == TRAILING)
+            return prev == VOWEL || prev == OPEN_SYLLABLE || prev == CLOSED_SYLLABLE || prev == TRAILING;
+        if (next == VOWEL)
+            return prev == LEADING || prev == OPEN_SYLLABLE || prev == VOWEL;
+        return prev == LEADING;
+    }
     if (joins(cp, width)) return true;
-    if (cps[n - 1] == 0x200D) return wsap_vtcore_unicode_extended_pictographic(cp);
-    return n == 1 && is_ri(cp) && is_ri(cps[0]);
+    if (cps[n - 1] == 0x200D)
+        return wsap_vtcore_unicode_extended_pictographic(cps[0]) &&
+               wsap_vtcore_unicode_extended_pictographic(cp);
+    return is_ri(cp) && is_ri(cps[n - 1]) && (n < 2 || !is_ri(cps[n - 2]));
 }
 
 static bool extend_cluster(struct model *m, uint32_t cp, int width)
 {
-    bool after_join = m->last_n > 1 || (m->last_n == 1 && m->last[0] == 0x200D);
-    if (!(width == 0 || after_join || is_ri(cp) || joins(cp, width)))
+    if (cp < 0x300 && !m->after_prepend)
         return false;
     struct row *r = m->scr[m->y];
-    int x = m->pending ? row_last(m, r) : m->x - 1;
+    int x = m->x - !(m->pending || m->overwrite);
     struct cell *prev = NULL;
-    if (x >= 0 && x < r->len) {
+    if (x >= 0 && x < visible_len(r, m->cols)) {
         if (x > 0 && r->c[x].width == 0) x--;
         prev = &r->c[x];
     }
-    if (!prev || !(prev->n > 1 || (prev->n == 1 && prev->cp[0] > ' ')))
-        return joins(cp, width);
-    if (!cluster_joins(prev->cp, prev->n, cp, width))
+    if (!prev || prev->pad || !prev->n || prev->cp[0] < ' ' || is_format_control(prev->cp[prev->n - 1]))
+        return false;
+    if (!m->after_prepend && (is_prepend(prev->cp[prev->n - 1]) ||
+                              !cluster_joins(prev->cp, prev->n, cp, width)))
         return false;
     if (prev->n >= WSAP_VTCORE_GRAPHEME_MAX_LEN)
         return true;
@@ -602,7 +662,7 @@ static bool extend_cluster(struct model *m, uint32_t cp, int width)
     for (int i = 0; i < span; i++) r->c[x + i] = blank(old.fg, old.bg);
     if (r->len == x + span) row_cut(r, x, m->cols);
     m->x = x;
-    m->pending = false;
+    m->pending = m->overwrite = false;
     memcpy(m->last, cps, (size_t)n * sizeof(*cps));
     m->last_n = n;
     bool insert = m->insert;
@@ -610,7 +670,7 @@ static bool extend_cluster(struct model *m, uint32_t cp, int width)
     put_glyph(m, cps, n, (uint16_t)(old.attrs & ~(WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)));
     m->insert = insert;
     r = m->scr[m->y];
-    x = m->pending ? row_last(m, r) : m->x - 1;
+    x = m->x - !(m->pending || m->overwrite);
     if (x > 0 && r->c[x].width == 0) x--;
     r->c[x].fg = old.fg;
     r->c[x].bg = old.bg;
@@ -748,12 +808,15 @@ static void emit(struct model *m, uint32_t cp)
 
 static void print_cp(struct model *m, uint32_t cp)
 {
-    if (cp < 0x80) {
-        emit(m, cp);
+    int width = wsap_vtcore_unicode_width(cp);
+    bool prepend = is_prepend(cp);
+    if (!is_format_control(cp) && (m->after_prepend || !prepend) && width >= 0 &&
+        extend_cluster(m, cp, width)) {
+        m->after_prepend = prepend;
         return;
     }
-    int width = wsap_vtcore_unicode_width(cp);
-    if (!extend_cluster(m, cp, width))
+    m->after_prepend = prepend;
+    if (width != 0 || prepend)
         emit(m, cp);
 }
 
@@ -762,7 +825,7 @@ static int bottom_limit(const struct model *m) { return m->origin ? m->bottom : 
 
 static void move_to(struct model *m, int x, int y)
 {
-    m->pending = false;
+    m->pending = m->overwrite = false;
     m->x = x < 0 ? 0 : x >= m->cols ? m->cols - 1 : x;
     m->y = y < 0 ? 0 : y >= m->rows ? m->rows - 1 : y;
     clamp_cursor(m);
@@ -825,7 +888,7 @@ static void cursor_back(struct model *m, int n)
 static struct saved save_cursor(const struct model *m)
 {
     return (struct saved){
-        .x = m->x, .y = m->y, .pending = m->pending, .origin = m->origin,
+        .x = m->x, .y = m->y, .pending = m->pending, .overwrite = m->overwrite, .origin = m->origin,
         .pen = m->pen, .g = { m->g[0], m->g[1], m->g[2], m->g[3] },
         .gl = m->gl, .gr = m->gr,
     };
@@ -838,8 +901,13 @@ static void restore_cursor(struct model *m, const struct saved *s)
     memcpy(m->g, s->g, sizeof(m->g));
     m->gl = s->gl;
     m->gr = s->gr;
-    move_to(m, s->x, s->y);
-    m->pending = s->pending;
+    int y = s->y;
+    if (y < top_limit(m)) y = top_limit(m);
+    if (y > bottom_limit(m)) y = bottom_limit(m);
+    move_to(m, s->x, y);
+    bool at_edge = m->x == s->x && m->y == s->y && m->x == row_last(m, m->scr[m->y]);
+    m->pending = at_edge && s->pending;
+    m->overwrite = at_edge && s->overwrite;
 }
 
 static struct saved initial_saved(void)
@@ -930,7 +998,7 @@ static void shift_cols(struct model *m, int x, int n, bool insert)
     }
     m->x = sx;
     m->y = sy;
-    m->pending = false;
+    m->pending = m->overwrite = false;
 }
 
 static void pen_reset(struct pen *p)
@@ -962,7 +1030,7 @@ static int extended_color(const struct model *m, int i, wsap_vtcore_color *color
     }
     if (m->param[i + 1] != 2) return 0;
     int colon = 0;
-    while (i + 2 + colon < m->nparam && i + 2 + colon < 16 &&
+    while (i + 2 + colon < m->nparam &&
            (m->sub & (1u << (i + 2 + colon))))
         colon++;
     int skip = colon >= 4 ? 1 : 0;
@@ -1332,17 +1400,21 @@ static struct row **rows_new(int n, int cols)
     return rows;
 }
 
-static struct row *row_resized(const struct row *r, int old_cols, int cols)
+static void copy_resized_row(struct row *n, const struct row *r, int old_cols, int cols)
 {
-    struct row *n = row_new(cols);
     int keep = old_cols < cols ? old_cols : cols;
     memcpy(n->c, r->c, (size_t)keep * sizeof(struct cell));
     n->len = r->len < cols ? r->len : cols;
+    if (cols > 1 && cols < old_cols && n->c[cols - 1].width == 2)
+        n->c[cols - 1] = blank(n->c[cols - 1].fg, n->c[cols - 1].bg);
+    if (old_cols == 1 && cols > 1 && n->c[0].width == 2) {
+        n->c[1] = continuation(n->c[0]);
+        n->len = 2;
+    }
     n->wrapped = r->wrapped;
     n->size = r->size;
     n->no_pad = r->no_pad;
     n->mark = r->mark;
-    return n;
 }
 
 struct reflow {
@@ -1442,12 +1514,8 @@ static void reflow_append(struct reflow *r, const struct cell *cells, int len,
         }
         struct cell *dst = reflow_dst(r);
         dst[r->x] = *c;
-        if (n == 2) {
-            dst[r->x + 1] = *c;
-            dst[r->x + 1].n = 0;
-            dst[r->x + 1].width = 0;
-            memset(dst[r->x + 1].cp, 0, sizeof(c->cp));
-        }
+        if (n == 2)
+            dst[r->x + 1] = continuation(*c);
         r->x += n;
         i++;
     }
@@ -1629,6 +1697,7 @@ static void reflow(struct model *m, int cols, int rows)
     m->x = r.cursor_x < cols ? r.cursor_x : cols - 1;
     m->y = r.cursor_y - start;
     m->pending = r.pending && m->autowrap;
+    m->overwrite = false;
     clamp_cursor(m);
     if (m->prompt >= 0) {
         if (!r.prompt_set || r.prompt - start >= rows) m->prompt = -1;
@@ -1642,6 +1711,10 @@ static void reflow(struct model *m, int cols, int rows)
     }
     if (m->saved.x >= cols) m->saved.x = cols - 1;
     if (m->saved.y >= rows) m->saved.y = rows - 1;
+    if (m->saved.x < row_last(m, m->scr[m->saved.y])) {
+        if (m->saved.pending) m->saved.x++;
+        m->saved.pending = m->saved.overwrite = false;
+    }
 }
 
 static void resize_plain(struct model *m, int cols, int rows)
@@ -1649,15 +1722,10 @@ static void resize_plain(struct model *m, int cols, int rows)
     int old_cols = m->cols, old_rows = m->rows;
     if (cols != old_cols) {
         for (int y = 0; y < old_rows; y++) {
-            struct row *n = row_resized(m->scr[y], old_cols, cols);
+            struct row *n = row_new(cols);
+            copy_resized_row(n, m->scr[y], old_cols, cols);
             free(m->scr[y]);
             m->scr[y] = n;
-        }
-        if (KNOWN_ALT_RESIZE_CUTS_NORMAL && m->alternate) {
-            for (int y = 0; y < m->normal_rows; y++)
-                if (m->normal[y]->len > cols) row_cut(m->normal[y], cols, m->normal_cols);
-            for (int i = 0; i < m->hist_len; i++)
-                if (m->hist[i]->len > cols) row_cut(m->hist[i], cols, m->normal_cols);
         }
         m->cols = cols;
     }
@@ -1695,7 +1763,7 @@ static void resize_plain(struct model *m, int cols, int rows)
         if (m->prompt >= 0) m->prompt += pull;
     }
     if (!m->alternate && m->prompt >= rows) m->prompt = -1;
-    if (cols != old_cols) m->pending = false;
+    if (cols != old_cols) m->pending = m->overwrite = false;
     if (m->x >= cols) m->x = cols - 1;
     if (m->y >= rows) m->y = rows - 1;
     if (m->saved.x >= cols) m->saved.x = cols - 1;
@@ -1717,29 +1785,37 @@ static bool resize(struct model *m, int cols, int rows)
     return true;
 }
 
-static void set_alternate(struct model *m, bool on)
+static void set_alternate(struct model *m, bool on, int mode)
 {
     if (m->alternate == on) return;
+    struct row **other = m->inactive;
+    int cols = m->inactive_cols, rows = m->inactive_rows;
+    m->inactive = m->scr;
+    m->inactive_cols = m->cols;
+    m->inactive_rows = m->rows;
     if (on) {
-        m->normal = m->scr;
-        m->normal_cols = m->cols;
-        m->normal_rows = m->rows;
         m->normal_cursor = save_cursor(m);
         m->normal_saved = m->saved;
         m->normal_visible = m->visible;
         m->normal_style = m->style;
         m->normal_blink = m->blink;
-        m->scr = rows_new(m->rows, m->cols);
+        if (other && mode != 1049 && cols == m->cols && rows == m->rows) {
+            m->scr = other;
+        } else {
+            m->scr = rows_new(m->rows, m->cols);
+            if (other && mode != 1049) {
+                for (int y = 0; y < rows && y < m->rows; y++)
+                    copy_resized_row(m->scr[y], other[y], cols, m->cols);
+            }
+            free_rows(other, rows);
+        }
         m->alternate = true;
         m->x = m->y = 0;
-        m->pending = false;
+        m->pending = m->overwrite = false;
     } else {
-        int cols = m->cols, rows = m->rows;
-        free_rows(m->scr, m->rows);
-        m->scr = m->normal;
-        m->normal = NULL;
-        m->cols = m->normal_cols;
-        m->rows = m->normal_rows;
+        m->scr = other;
+        m->cols = cols;
+        m->rows = rows;
         m->alternate = false;
         m->saved = m->normal_saved;
         m->visible = m->normal_visible;
@@ -1749,8 +1825,13 @@ static void set_alternate(struct model *m, bool on)
         m->x = m->normal_cursor.x;
         m->y = m->normal_cursor.y;
         m->pending = m->normal_cursor.pending;
-        resize(m, cols, rows);
+        m->overwrite = m->normal_cursor.overwrite;
+        resize(m, m->inactive_cols, m->inactive_rows);
         clamp_cursor(m);
+        if (mode == 1047) {
+            free_rows(m->inactive, m->inactive_rows);
+            m->inactive = NULL;
+        }
     }
     m->top = 0;
     m->bottom = m->rows - 1;
@@ -1758,6 +1839,7 @@ static void set_alternate(struct model *m, bool on)
 
 static void soft_reset(struct model *m)
 {
+    m->saved = initial_saved();
     m->app_cursor = m->app_keypad = m->backarrow = false;
     m->insert = m->origin = m->reverse = m->lnm = false;
     m->focus = m->sync = false;
@@ -1780,11 +1862,12 @@ static void soft_reset(struct model *m)
 
 static void full_reset(struct model *m)
 {
-    set_alternate(m, false);
+    set_alternate(m, false, 47);
+    free_rows(m->inactive, m->inactive_rows);
+    m->inactive = NULL;
     soft_reset(m);
     m->x = m->y = 0;
-    m->pending = false;
-    m->saved = initial_saved();
+    m->pending = m->overwrite = false;
     m->last_n = 0;
     m->nrcs = false;
     m->prompt = -1;
@@ -1854,14 +1937,14 @@ static void mode_set(struct model *m, int mode, bool on, bool priv)
         break;
     case 7:
         m->autowrap = on;
-        m->pending = false;
+        m->pending = m->overwrite = false;
         break;
     case 1048:
         if (on) m->saved = save_cursor(m);
         else restore_cursor(m, &m->saved);
         break;
     case 47: case 1047: case 1049:
-        set_alternate(m, on);
+        set_alternate(m, on, mode);
         break;
     case 9: case 1000: case 1001: case 1002: case 1003:
         m->mouse = on ? mode : 0;
@@ -2002,7 +2085,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
         break;
     case 'S': case 'T':
         if (m->nparam > 1) break;
-        m->pending = false;
+        m->pending = m->overwrite = false;
         scroll_region(m, m->top, m->bottom, n, final == 'T', true);
         break;
     case 'd': {
@@ -2046,7 +2129,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
             m->x = x < 0 ? 0 : x >= m->cols ? m->cols - 1 : x;
         }
         clamp_cursor(m);
-        m->pending = false;
+        m->pending = m->overwrite = false;
         break;
     }
     case 'g':
@@ -2064,12 +2147,12 @@ static void csi_dispatch(struct model *m, unsigned char final)
         else if (m->param[0] == 6) reply(m, "\033[%d;%dR", m->y - top_limit(m) + 1, m->x + 1);
         break;
     case 'J':
-        m->pending = false;
+        m->pending = m->overwrite = false;
         if (m->prefix) erase_display_selective(m, m->param[0]);
         else erase_display(m, m->param[0]);
         break;
     case 'K':
-        m->pending = false;
+        m->pending = m->overwrite = false;
         if (m->prefix) erase_line_selective(m, m->param[0]);
         else erase_line(m, m->param[0]);
         break;
@@ -2077,7 +2160,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
         if (m->inter == '$') decsera(m);
         break;
     case 'X': {
-        m->pending = false;
+        m->pending = m->overwrite = false;
         int k = n > m->cols - m->x ? m->cols - m->x : n;
         erase_cells(m, m->y, m->x, m->x + k);
         break;
@@ -2096,13 +2179,13 @@ static void csi_dispatch(struct model *m, unsigned char final)
         if (m->inter == '\'' && m->y >= m->top && m->y <= m->bottom)
             shift_cols(m, m->x, n, final == '}');
         break;
-    case 'P': m->pending = false; delete_chars(m, n); break;
+    case 'P': m->pending = m->overwrite = false; delete_chars(m, n); break;
     case '@':
         if (m->inter == ' ') {
             shift_cols(m, 0, n, false);
             break;
         }
-        m->pending = false;
+        m->pending = m->overwrite = false;
         insert_chars(m, n);
         break;
     case 'c':
@@ -2282,12 +2365,12 @@ static void esc_dispatch(struct model *m, unsigned char ch)
     case 'N': m->ss = 2; break;
     case 'O': m->ss = 3; break;
     case 'D': case 'E':
-        m->pending = false;
+        m->pending = m->overwrite = false;
         if (ch == 'E') m->x = 0;
         line_feed(m);
         break;
     case 'M':
-        m->pending = false;
+        m->pending = m->overwrite = false;
         reverse_index(m);
         break;
     case '6':
@@ -2317,16 +2400,16 @@ static void control(struct model *m, unsigned char c)
     switch (c) {
     case 0x1b: m->state = ESC; break;
     case '\n': case 0x0b: case 0x0c:
-        m->pending = false;
+        m->pending = m->overwrite = false;
         if (m->lnm || (m->flags & WSAP_VTCORE_FEED_ONLCR)) m->x = 0;
         line_feed(m);
         break;
-    case '\r': m->pending = false; m->x = 0; break;
+    case '\r': m->pending = m->overwrite = false; m->x = 0; break;
     case '\b':
         cursor_back(m, 1);
         break;
     case '\t': {
-        m->pending = false;
+        m->pending = m->overwrite = false;
         int x = m->x + 1;
         while (x < m->cols - 1 && !m->tabs[x]) x++;
         m->x = x < m->cols ? x : m->cols - 1;
@@ -2343,6 +2426,7 @@ static void ground(struct model *m, unsigned char c)
 {
     if (c < 0x20 || c == 0x7f) {
         utf8_interrupt(m);
+        m->after_prepend = false;
         if (c < 0x20) control(m, c);
         return;
     }
@@ -2393,11 +2477,11 @@ static void csi_byte(struct model *m, unsigned char c)
             int digit = c - '0';
             *p = *p < 214748364 || (*p == 214748364 && digit <= 7) ? *p * 10 + digit : 0x7fffffff;
         } else {
-            if (m->nparam == 16) {
+            if (m->nparam == (int)(sizeof(m->param) / sizeof(m->param[0]))) {
                 m->csi_phase = 3;
                 return;
             }
-            if (c == ':') m->sub |= (uint16_t)(1u << m->nparam);
+            if (c == ':') m->sub |= 1u << m->nparam;
             m->param[m->nparam++] = 0;
         }
     } else if (c >= '<') {
@@ -2468,6 +2552,8 @@ static void feed_byte(struct model *m, unsigned char c)
             clamp_cursor(m);
         }
         if (c == '8') {
+            m->top = 0;
+            m->bottom = m->rows - 1;
             for (int y = 0; y < m->rows; y++) {
                 struct row *r = m->scr[y];
                 for (int x = 0; x < m->cols; x++) {
@@ -2556,7 +2642,7 @@ void model_free(struct model *m)
 {
     if (!m) return;
     free_rows(m->scr, m->rows);
-    free_rows(m->normal, m->normal_rows);
+    free_rows(m->inactive, m->inactive_rows);
     wsap_vtcore_hist_clear(m);
     free(m->hist);
     free(m->reply);
@@ -2666,6 +2752,7 @@ struct wsap_vtcore_modes model_modes(const struct model *m)
         .reverse_video = m->reverse,
         .synchronized = m->sync,
         .alternate_scroll = m->alt_scroll,
+        .newline = m->lnm,
     };
 }
 

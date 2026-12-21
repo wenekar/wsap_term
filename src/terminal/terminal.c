@@ -454,7 +454,6 @@ static bool capture_frame(struct terminal *t, struct wsap_vtcore *term, uint64_t
 
 void terminal_prepare(struct terminal *t, uint64_t now_ms)
 {
-    (void)now_ms;
     if (!t)
         return;
     t->frame_serial++;
@@ -475,7 +474,7 @@ void terminal_prepare(struct terminal *t, uint64_t now_ms)
      * more frame, and the next tick schedules the blink flip. */
     if (!blink_before && t->view.blink_cells)
         wui_tk_yasl_window_redraw(t->window);
-    terminal_update_ime(t, term);
+    terminal_update_ime(t);
 }
 
 bool terminal_frame_source(struct terminal *t, uint64_t now_ms,

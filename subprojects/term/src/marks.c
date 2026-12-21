@@ -18,6 +18,15 @@
 #define MARKS_LINES_MAX 65536u
 #define MARKS_ROWS_MAX 4096u
 
+/* An entry for a history row with marks. cell is the first cell of the row.
+ * Like the view anchor cell, it counts from the line start and includes the
+ * cells that eviction removed. */
+struct mark_line {
+    uint64_t id;
+    uint64_t cell;
+    struct mark_info info;
+};
+
 struct mark_row {
     uint64_t uid;
     int32_t status;
@@ -89,6 +98,21 @@ static void rows_prune(struct wsap_vtcore *t)
             m->rows[kept++] = m->rows[i];
     }
     m->nrows = kept;
+}
+
+void wsap_vtcore_marks_history_clear(struct wsap_vtcore *t)
+{
+    struct wsap_vtcore_marks *m = t->marks;
+    if (!m)
+        return;
+    rows_prune(t);
+    if (!m->nrows) {
+        wsap_vtcore_marks_free(t);
+        return;
+    }
+    free(m->lines);
+    m->lines = NULL;
+    m->head = m->count = m->cap = 0;
 }
 
 /* Only OSC 133;D enables pruning. A reflow records marks for rows that are
@@ -228,11 +252,23 @@ void wsap_vtcore_marks_hist_add(struct wsap_vtcore *t, struct mark_at at, struct
     *line_at(m, m->count++) = (struct mark_line){ .id = id, .cell = at.cell, .info = info };
 }
 
-void wsap_vtcore_marks_hist_drop(struct wsap_vtcore *t, uint64_t id)
+struct mark_info wsap_vtcore_marks_hist_take(struct wsap_vtcore *t, uint64_t id, uint64_t cell)
 {
     struct wsap_vtcore_marks *m = t->marks;
-    while (m && m->count && line_at(m, m->count - 1)->id >= id)
+    struct mark_info result = {0};
+    while (m && m->count) {
+        const struct mark_line *e = line_at(m, m->count - 1);
+        if (e->id < id || (e->id == id && e->cell < cell))
+            break;
+        if (e->id == id) {
+            /* Walk backward, so the most recent status wins. */
+            struct mark_info prior = e->info;
+            mark_merge(&prior, result);
+            result = prior;
+        }
         m->count--;
+    }
+    return result;
 }
 
 /* The index of the first entry whose line id is at least id. */
@@ -247,38 +283,6 @@ static uint32_t lines_lower(const struct wsap_vtcore_marks *m, uint64_t id)
             hi = mid;
     }
     return lo;
-}
-
-uint32_t wsap_vtcore_marks_hist_line(const struct wsap_vtcore *t, uint64_t id, uint32_t *count)
-{
-    uint32_t lo = lines_lower(t->marks, id), hi = lines_lower(t->marks, id + 1);
-    *count = hi - lo;
-    return lo;
-}
-
-const struct mark_line *wsap_vtcore_marks_hist_entry(const struct wsap_vtcore *t, uint32_t i)
-{
-    return line_at(t->marks, i);
-}
-
-void wsap_vtcore_marks_pull(struct wsap_vtcore *t, uint64_t id, int first, struct srow *rows, int cols)
-{
-    struct wsap_vtcore_marks *m = t->marks;
-    while (m && m->count) {
-        const struct mark_line *e = line_at(m, m->count - 1);
-        if (e->id < id)
-            break;
-        if (e->id == id) {
-            int seg = wsap_vtcore_hist_cell_segment(&t->hist, id, e->cell, cols);
-            if (seg < first)
-                break;
-            struct mark_info info = e->info;
-            m->count--;
-            wsap_vtcore_marks_row_put(t, &rows[seg - first], info);
-        } else {
-            m->count--;
-        }
-    }
 }
 
 void wsap_vtcore_marks_set(struct wsap_vtcore *t, uint8_t flag)
@@ -366,7 +370,7 @@ static struct mpos view_top(const struct mark_query *q)
 {
     const struct wsap_vtcore *t = q->t;
     struct hist_view_pos pos;
-    if (wsap_vtcore_hist_view_row_pos(&t->view, q->h, q->cols, q->rows, screen_top_line(t), 0, &pos))
+    if (wsap_vtcore_hist_view_row_pos(&t->view, q->h, q->cols, q->rows, 0, &pos))
         return (struct mpos){ .id = pos.id, .seg = pos.seg };
     return (struct mpos){ .seg = pos.screen_y, .screen = true };
 }
@@ -571,7 +575,7 @@ static bool command_at(const struct mark_query *q, int row, struct wsap_vtcore_c
         /* The output of the last command ends at the cursor. A cursor in
          * the first column has not written to its row yet. */
         struct mpos cursor = { .seg = t->cursor_y, .screen = true };
-        last = pos_dist(q, top, cursor) - (t->cursor_x == 0 && !t->pending_wrap);
+        last = pos_dist(q, top, cursor) - (t->cursor_x == 0 && t->edge != EDGE_WRAP);
     }
     if (last >= first && fit_int(first, &cmd->output_first) && fit_int(last, &cmd->output_last))
         cmd->has_output = true;

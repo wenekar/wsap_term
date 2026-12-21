@@ -3,11 +3,6 @@
 
 #include "hist.h"
 
-struct line_pos {
-    uint64_t id;
-    uint32_t seg;
-};
-
 struct view_anchor {
     uint64_t line_id;
     uint64_t cell;
@@ -30,19 +25,27 @@ struct hist_view {
     bool indexed;
 };
 
+/* Return the row count of a retained line in a synchronized index. */
+static inline uint32_t hist_view_line_rows(const struct hist_view *v, uint64_t id)
+{
+    return v->counts[(uint32_t)id & (v->cap - 1)];
+}
+
 void wsap_vtcore_hist_view_free(struct hist_view *v);
+/* Releases an oversized index after a limit change and keeps the anchor
+ * on the retained history. */
+void wsap_vtcore_hist_view_trim(struct hist_view *v, const struct hist *h, int cols);
 
 bool wsap_vtcore_hist_view_sync(struct hist_view *v, const struct hist *h, int cols);
-void wsap_vtcore_hist_view_refine(struct hist_view *v, struct hist *h, int cols, int rows);
 uint64_t wsap_vtcore_hist_view_rows(const struct hist_view *v, const struct hist *h, int cols);
 bool wsap_vtcore_hist_view_find_row(const struct hist_view *v, const struct hist *h, int row,
                         int cols, uint64_t *id, int *seg);
 
 int wsap_vtcore_hist_view_scroll_offset(const struct hist_view *v, const struct hist *h, int cols);
-void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int cols,
-                      struct line_pos screen_top, int lines);
-void wsap_vtcore_hist_view_scroll_to(struct hist_view *v, const struct hist *h, int cols,
-                         struct line_pos screen_top, int offset);
+/* Move by lines, with positive steps toward older history. */
+void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int cols, int lines);
+/* Anchor the view offset rows before the live screen. Zero returns to live. */
+void wsap_vtcore_hist_view_scroll_to(struct hist_view *v, const struct hist *h, int cols, int offset);
 
 struct hist_view_pos {
     uint64_t id;
@@ -53,8 +56,8 @@ struct hist_view_pos {
 void wsap_vtcore_hist_view_note_push(struct hist_view *v, const struct hist *h, int cols);
 void wsap_vtcore_hist_view_rewrap(struct hist_view *v, const struct hist *h, int cols);
 
+/* Return true and set id and seg for history, or false and set screen_y for a live row. */
 bool wsap_vtcore_hist_view_row_pos(const struct hist_view *v, const struct hist *h, int cols,
-                       int screen_rows, struct line_pos screen_top, int y,
-                       struct hist_view_pos *pos);
+                                  int screen_rows, int y, struct hist_view_pos *pos);
 
 #endif

@@ -25,8 +25,49 @@ void *__wrap_calloc(size_t n, size_t size)
     return __real_calloc(n, size);
 }
 
+static volatile int fail_malloc;
+
+void *__real_malloc(size_t size);
+void *__wrap_malloc(size_t size)
+{
+    if (fail_malloc && --fail_malloc == 0)
+        return NULL;
+    return __real_malloc(size);
+}
+
+/* A failed index rebuild leaves the displayed snapshot intact. Later
+ * queries must still work, and a retry must preserve the scroll anchor. */
+static void index_growth_failure(void)
+{
+    struct wsap_vtcore *term = wsap_vtcore_new(&(struct wsap_vtcore_options){
+        .size = { .x = 8, .y = 3 }, .scrollback = 100 });
+    struct wsap_vtcore_snapshot *snapshot = wsap_vtcore_snapshot_new();
+    assert(term && snapshot);
+    assert(wsap_vtcore_feed(term, "A\r\nB\r\nC\r\n", 9, 0));
+    wsap_vtcore_scroll_to(term, 1);
+    assert(wsap_vtcore_snapshot_update(snapshot, term));
+    assert(wsap_vtcore_snapshot_view(snapshot)->scroll_offset == 1);
+    for (int i = 0; i < 32; i++)
+        assert(wsap_vtcore_feed(term, "d\r\n", 3, 0));
+    for (int i = 1; i <= 2; i++) {
+        fail_malloc = i;
+        assert(!wsap_vtcore_snapshot_update(snapshot, term));
+        assert(!fail_malloc);
+        assert(wsap_vtcore_snapshot_view(snapshot)->scroll_offset == 1);
+        assert(wsap_vtcore_snapshot_row(snapshot, 0)[0].text == 'A');
+        struct wsap_vtcore_scrollback sb = wsap_vtcore_scrollback(term);
+        assert(sb.total == 33 && sb.offset == 33);
+    }
+    assert(wsap_vtcore_snapshot_update(snapshot, term));
+    assert(wsap_vtcore_snapshot_view(snapshot)->scroll_offset == 33);
+    assert(wsap_vtcore_snapshot_row(snapshot, 0)[0].text == 'A');
+    wsap_vtcore_snapshot_free(snapshot);
+    wsap_vtcore_free(term);
+}
+
 int main(void)
 {
+    index_growth_failure();
     struct wsap_vtcore *term = wsap_vtcore_new(&(struct wsap_vtcore_options){
         .size = { .x = 200, .y = 24 }, .scrollback = 1000 });
     assert(term);

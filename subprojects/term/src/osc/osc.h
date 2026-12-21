@@ -37,7 +37,4 @@ void wsap_vtcore_title_push(struct wsap_vtcore *t);
 void wsap_vtcore_title_pop(struct wsap_vtcore *t);
 void wsap_vtcore_title_stack_clear(struct wsap_vtcore *t);
 
-const char *wsap_vtcore_osc8_url_at(const struct wsap_vtcore *t, int col, int row);
-void wsap_vtcore_osc8_cleanup(struct wsap_vtcore *t);
-
 #endif

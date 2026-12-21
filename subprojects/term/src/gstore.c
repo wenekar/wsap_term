@@ -1,6 +1,5 @@
 #include "gstore.h"
 #include "internal.h"
-#include "screen.h"
 #include "unicode/grapheme.h"
 
 #include <stdlib.h>
@@ -200,12 +199,17 @@ void wsap_vtcore_gstore_mark(struct gstore *g, uint32_t handle)
         g->entries[idx].mark = true;
 }
 
-static void sweep_mark_row(struct gstore *g, const struct cell *cells, int len)
+static void sweep_mark_screen(struct gstore *g, const struct screen *screen)
 {
-    for (int x = 0; x < len; x++) {
-        uint32_t c = cells[x].c;
-        if (wsap_vtcore_grapheme_is_handle(c))
-            wsap_vtcore_gstore_mark(g, c);
+    for (int y = 0; y < screen->rows; y++) {
+        const struct srow *row = &screen->slot[y];
+        if (row->kind != ROW_CELLS)
+            continue;
+        for (int x = 0; x < row->len; x++) {
+            uint32_t c = row->cells[x].c;
+            if (wsap_vtcore_grapheme_is_handle(c))
+                wsap_vtcore_gstore_mark(g, c);
+        }
     }
 }
 
@@ -218,20 +222,9 @@ void wsap_vtcore_gstore_sweep(struct gstore *g, struct wsap_vtcore *t)
         if (wsap_vtcore_grapheme_is_handle(t->last_char))
             wsap_vtcore_gstore_mark(g, t->last_char);
 
-        struct screen *s = &t->scr;
-        for (int y = 0; y < s->rows; y++) {
-            struct srow *row = screen_get_row(s, y);
-            if (row && row->kind == ROW_CELLS && row->len > 0)
-                sweep_mark_row(g, row->cells, (int)row->len);
-        }
-        if (t->alternate && t->alt_allocated) {
-            struct screen *as = &t->alt_scr;
-            for (int y = 0; y < as->rows; y++) {
-                struct srow *row = screen_get_row(as, y);
-                if (row && row->kind == ROW_CELLS && row->len > 0)
-                    sweep_mark_row(g, row->cells, (int)row->len);
-            }
-        }
+        sweep_mark_screen(g, &t->scr);
+        if (t->alt_allocated)
+            sweep_mark_screen(g, &t->alt_scr);
     }
 
     uint32_t needed_arena_len = 0;

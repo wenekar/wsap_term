@@ -98,10 +98,134 @@ static int narrow_resize_keeps_cursor_row(struct wsap_vtcore_snapshot *s)
     return 0;
 }
 
+static int check_reflow_styles(struct wsap_vtcore *t, struct wsap_vtcore_snapshot *snap)
+{
+    if (!wsap_vtcore_snapshot_update(snap, t))
+        return 1;
+    int cols = tt_cols(t), rows = tt_rows(t);
+    for (int y = 0; y < rows; y++) {
+        const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(snap, y);
+        for (int x = 0; x < cols; x++) {
+            uint32_t cp = row[x].text;
+            if (!row[x].width || cp == ' ')
+                continue;
+            if (cp & WSAP_VTCORE_TEXT_CLUSTER) {
+                uint32_t cps[2];
+                if (wsap_vtcore_snapshot_cluster(snap, cp, cps, 2) != 2 ||
+                    cps[0] != 'e' || cps[1] != 0x301)
+                    return 1;
+                cp = cps[0];
+            }
+            uint16_t attr = 0;
+            if (cp == 'A' || cp == 0x4e2d || cp == 'e')
+                attr = WSAP_VTCORE_ATTR_BOLD;
+            else if (cp == 'B' || cp == 0x1f98a || cp == 'X')
+                attr = WSAP_VTCORE_ATTR_ITALIC;
+            if ((row[x].attrs & (WSAP_VTCORE_ATTR_BOLD | WSAP_VTCORE_ATTR_ITALIC)) != attr)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* Cross history pages in both directions. The prefix holds an OSC 133
+ * prompt and the cuts fall inside color runs, including at width one. */
+static int reflow_styled_line(struct wsap_vtcore_snapshot *snap)
+{
+    static const char text[] = "A中e\xcc\x81" "B🦊X9";
+    static const char styled[] = "\033[1;31mA中e\xcc\x81\033[0;3;32mB🦊X\033[0m9";
+    enum { repeats = 4096, len = sizeof(text) - 1 };
+    struct wsap_vtcore *t = tt_new(67, 5);
+    static const char tail[] = "\n1\n2\n3\n4\n5";
+    char *expected = malloc(repeats * len + sizeof tail);
+    if (!t || !expected)
+        return 1;
+    tt_puts(t, "\033]133;A\007");
+    for (int i = 0; i < repeats; i++) {
+        tt_write(t, styled, sizeof(styled) - 1);
+        memcpy(expected + i * len, text, len);
+    }
+    tt_puts(t, "\033]133;D;7\007");
+    expected[repeats * len] = 0;
+    static const int sizes[][2] = {
+        {67, 6}, {71, 6}, {71, 260}, {71, 3}, {1, 4}, {1, 12}, {43, 5}, {80, 11}, {67, 5},
+    };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int cols = sizes[i][0], rows = sizes[i][1];
+        if (!tt_resize(t, cols, rows))
+            return 1;
+        char *actual = logical_text(t);
+        if (!actual || strcmp(expected, actual)) {
+            fprintf(stderr, "styled line changed at %dx%d\n", cols, rows);
+            return 1;
+        }
+        wsap_vtcore_text_free(actual);
+        struct wsap_vtcore_command cmd;
+        if (!wsap_vtcore_command_at(t, 0, &cmd) || cmd.prompt != -tt_history(t) ||
+            !cmd.finished || !cmd.has_exit_status || cmd.exit_status != 7) {
+            fprintf(stderr, "prompt changed at %dx%d\n", cols, rows);
+            return 1;
+        }
+        for (int view = 0; view <= 1; view++) {
+            wsap_vtcore_scroll_to(t, view * rows);
+            if (check_reflow_styles(t, snap)) {
+                fprintf(stderr, "styles changed at %dx%d, scroll offset %d\n", cols, rows, view * rows);
+                return 1;
+            }
+        }
+        wsap_vtcore_scroll_to(t, 0);
+    }
+    /* The entire line is now in history. Growing the screen reopens a
+     * closed part and moves only the requested tail back to the screen. */
+    tt_puts(t, "\r\n1\r\n2\r\n3\r\n4\r\n5");
+    memcpy(expected + repeats * len, tail, sizeof tail);
+    if (!tt_resize(t, 43, 5) || !tt_resize(t, 43, 200) || check_reflow_styles(t, snap))
+        return 1;
+    char *actual = logical_text(t);
+    if (!actual || strcmp(expected, actual)) {
+        fprintf(stderr, "reopening a closed styled line changed its text\n");
+        return 1;
+    }
+    wsap_vtcore_text_free(actual);
+    free(expected);
+    wsap_vtcore_free(t);
+    return 0;
+}
+
+static int one_column_anchors(void)
+{
+    struct wsap_vtcore *t = tt_new(4, 2);
+    if (!t)
+        return 1;
+    tt_puts(t, "一二三\033]133;A\007四五六七八九十\033]133;D;9\007");
+    wsap_vtcore_scroll_to(t, 1);
+    wsap_vtcore_select_start(t, (struct wsap_vtcore_vector2i){0, 0}, false, WSAP_VTCORE_SELECT_CELL);
+    wsap_vtcore_scroll_to(t, 0);
+    wsap_vtcore_select_extend(t, (struct wsap_vtcore_vector2i){3, 0}, true);
+    static const int sizes[][2] = {{1, 2}, {1, 8}, {4, 2}, {5, 2}};
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        int cols = sizes[i][0], rows = sizes[i][1];
+        if (!tt_resize(t, cols, rows))
+            return 1;
+        char *selected = wsap_vtcore_selection_text(t);
+        struct wsap_vtcore_command cmd;
+        if (!selected || strcmp(selected, "五六七八") ||
+            !wsap_vtcore_command_at(t, 0, &cmd) || !cmd.has_exit_status || cmd.exit_status != 9 ||
+            cmd.prompt + tt_history(t) != (cols == 1 ? 2 : 1)) {
+            fprintf(stderr, "wide selection or prompt moved at %dx%d\n", cols, rows);
+            return 1;
+        }
+        wsap_vtcore_text_free(selected);
+    }
+    wsap_vtcore_free(t);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
-    if (!snap || saved_cursor_follows_history(snap) || narrow_resize_keeps_cursor_row(snap))
+    if (!snap || saved_cursor_follows_history(snap) || narrow_resize_keeps_cursor_row(snap) ||
+        reflow_styled_line(snap) || one_column_anchors())
         return 1;
     wsap_vtcore_snapshot_free(snap);
 

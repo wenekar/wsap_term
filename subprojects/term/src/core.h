@@ -28,7 +28,7 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
 
 static inline void sc_print_cell(struct wsap_vtcore *t, uint32_t cp, int width, uint16_t flags)
 {
-    if (WSAP_VTCORE_EXPECT(width == 1 && !t->pending_wrap && !t->insert_mode &&
+    if (WSAP_VTCORE_EXPECT(width == 1 && t->edge != EDGE_WRAP && !t->insert_mode &&
                     !t->lr_margin_mode && t->cursor_x < t->cols, 1)) {
         struct srow *srow = wsap_vtcore_row(t, t->cursor_y);
         int cx = t->cursor_x;
@@ -51,10 +51,10 @@ static inline void sc_print_cell(struct wsap_vtcore *t, uint32_t cp, int width, 
                 srow->version++;
                 if (cx < t->cols) {
                     t->cursor_x = cx;
-                    t->pending_wrap = false;
+                    t->edge = EDGE_NONE;
                 } else {
                     t->cursor_x = t->cols - 1;
-                    t->pending_wrap = t->autowrap;
+                    sc_reach_margin(t);
                 }
                 return;
             }
@@ -72,7 +72,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
     if (WSAP_VTCORE_EXPECT(n == 1 && t->scroll_top == 0 &&
                          t->scroll_bottom == t->rows - 1, 1)) {
         if (WSAP_VTCORE_EXPECT(t->cursor_y != t->rows - 1, 1)) {
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
             wsap_vtcore_row(t, t->cursor_y)->version++;
             t->cursor_y++;
             line_clamp_cursor(t);
@@ -81,7 +81,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
         /* With left and right margins, a scroll moves only the cells between
          * the margins, so the general path handles it. */
         if (WSAP_VTCORE_EXPECT(!t->lr_margin_mode, 1)) {
-            t->pending_wrap = false;
+            t->edge = EDGE_NONE;
             wsap_vtcore_row(t, t->cursor_y)->version++;
             wsap_vtcore_screen_scroll_up(t);
             return;
@@ -92,7 +92,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
 
 static inline void sc_cr(struct wsap_vtcore *t)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     int x = lr_cr_column(t);
     if (t->cursor_x != x) {
         t->cursor_x = x;
@@ -102,7 +102,7 @@ static inline void sc_cr(struct wsap_vtcore *t)
 
 static inline void sc_move(struct wsap_vtcore *t, int x, int y)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (x < 0) x = 0;
     if (x >= t->cols) x = t->cols - 1;
     if (y < 0) y = 0;
@@ -120,6 +120,16 @@ static inline void sc_move(struct wsap_vtcore *t, int x, int y)
         wsap_vtcore_row(t, y)->version++;
 }
 
+static inline int cursor_top(const struct wsap_vtcore *t) { return t->origin_mode ? t->scroll_top : 0; }
+static inline int cursor_bottom(const struct wsap_vtcore *t) { return t->origin_mode ? t->scroll_bottom : t->rows - 1; }
+static inline int cursor_left(const struct wsap_vtcore *t) { return t->origin_mode && t->lr_margin_mode ? t->left_margin : 0; }
+static inline int cursor_right(const struct wsap_vtcore *t) { return t->origin_mode && t->lr_margin_mode ? t->right_margin : t->cols - 1; }
+
+static inline void sc_home(struct wsap_vtcore *t)
+{
+    sc_move(t, cursor_left(t), cursor_top(t));
+}
+
 /* True when BS and CUB wrap to the previous row: mode 45 or 1045 with
  * autowrap (mode 7). */
 static inline bool sc_reverse_wrap(const struct wsap_vtcore *t)
@@ -134,18 +144,32 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n);
 
 static inline void sc_erase_span(struct wsap_vtcore *t, int y, int from, int to)
 {
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
     if (to > t->cols) to = t->cols;
     int p = phys_row(t, y);
     erase_span(t, p, from, to);
     t->scr.slot[p].version++;
 }
 
+/* Saved positions are absolute. Margins can change before the restore. */
+static inline void sc_restore_position(struct wsap_vtcore *t, int x, int y)
+{
+    if (t->origin_mode) {
+        if (x < cursor_left(t)) x = cursor_left(t);
+        if (x > cursor_right(t)) x = cursor_right(t);
+        if (y < cursor_top(t)) y = cursor_top(t);
+        if (y > cursor_bottom(t)) y = cursor_bottom(t);
+    }
+    sc_move(t, x, y);
+}
+
 static inline void sc_restore_cursor(struct wsap_vtcore *t, const struct wsap_vtcore_saved_cursor *s)
 {
     wsap_vtcore_cursor_apply(t, s);
-    sc_move(t, s->x, s->y);
-    t->pending_wrap = s->pending_wrap;
+    sc_restore_position(t, s->x, s->y);
+    int right = row_is_double(t, t->cursor_y) ? line_last_col(t->cols) : lr_right_limit(t);
+    if (t->cursor_x == s->x && t->cursor_y == s->y && s->x == right)
+        t->edge = s->edge;
 }
 
 void wsap_vtcore_sc_deccara(struct wsap_vtcore *t, const struct csi *csi);
@@ -171,11 +195,11 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
 static inline struct span sc_span_begin(struct wsap_vtcore *t, int want)
 {
     (void)want;
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap, 0)) {
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
         t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     }
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
     if (WSAP_VTCORE_EXPECT(row->kind != ROW_CELLS, 0))
@@ -215,10 +239,10 @@ static inline void sc_span_end(struct wsap_vtcore *t, struct span *s, int cols,
 
     if (WSAP_VTCORE_EXPECT(cols < s->avail, 1)) {
         t->cursor_x = end_x;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     } else {
         t->cursor_x = s->x + s->avail - 1;
-        t->pending_wrap = t->autowrap;
+        sc_reach_margin(t);
     }
 }
 
@@ -226,10 +250,10 @@ static inline void sc_text_advance(struct wsap_vtcore *t, int x, int cols, int a
 {
     if (cols < avail) {
         t->cursor_x = x + cols;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     } else {
         t->cursor_x = x + avail - 1;
-        t->pending_wrap = t->autowrap;
+        sc_reach_margin(t);
     }
 }
 
@@ -237,11 +261,11 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
 {
     if (WSAP_VTCORE_EXPECT(t->insert_mode || t->lr_margin_mode, 0))
         return 0;
-    if (t->pending_wrap) {
+    if (t->edge == EDGE_WRAP) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
         t->cursor_x = 0;
         sc_linefeed(t, 1);
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     }
     struct srow *row = text_append_row(t);
     if (!row)
@@ -262,7 +286,7 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
 static inline bool sc_text_append_fast(struct wsap_vtcore *t, const char *s, int n,
                                        struct text_pen pen)
 {
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap || t->insert_mode || t->lr_margin_mode ||
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode || t->lr_margin_mode ||
                          t->inverse, 0))
         return false;
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
@@ -300,7 +324,7 @@ static inline void sc_print_ascii(struct wsap_vtcore *t, const char *s, int n)
         struct span span = sc_span_begin(t, n);
         int take = n < span.avail ? n : span.avail;
         if (WSAP_VTCORE_EXPECT(take <= 0, 0)) {
-            t->pending_wrap = t->autowrap;
+            sc_reach_margin(t);
             if (!t->autowrap)
                 break;
             span = sc_span_begin(t, n);
@@ -321,7 +345,7 @@ static inline bool sc_ascii_fast(struct wsap_vtcore *t, const char *s, int n,
                                  struct text_pen pen)
 {
     int cx = t->cursor_x;
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap || t->insert_mode ||
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode ||
                          t->lr_margin_mode || t->inverse ||
                          n <= 0 || n > t->cols - cx, 0))
         return false;
@@ -348,10 +372,10 @@ static inline bool sc_ascii_fast(struct wsap_vtcore *t, const char *s, int n,
     t->last_char = (unsigned char)s[n - 1];
     if (cx < t->cols) {
         t->cursor_x = cx;
-        t->pending_wrap = false;
+        t->edge = EDGE_NONE;
     } else {
         t->cursor_x = t->cols - 1;
-        t->pending_wrap = t->autowrap;
+        sc_reach_margin(t);
     }
     return true;
 }
@@ -360,7 +384,7 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
 {
     int cx = t->cursor_x;
     int cols = t->cols;
-    if (WSAP_VTCORE_EXPECT(t->pending_wrap | t->insert_mode | t->lr_margin_mode | t->inverse, 0))
+    if (WSAP_VTCORE_EXPECT((t->edge == EDGE_WRAP) | t->insert_mode | t->lr_margin_mode | t->inverse, 0))
         return false;
     if (WSAP_VTCORE_EXPECT(cx >= cols, 0))
         return false;
@@ -407,7 +431,7 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
         t->cursor_x = cx;
     } else {
         t->cursor_x = cols - 1;
-        t->pending_wrap = t->autowrap;
+        sc_reach_margin(t);
     }
     return true;
 }

@@ -329,11 +329,6 @@ static void test_open_line_attrs_continuation(void)
     wsap_vtcore_hist_free(&h);
 }
 
-static void mark_link(void *ud, uint16_t link)
-{
-    ((int *)ud)[link]++;
-}
-
 static void test_hyperlinks(void)
 {
     struct hist h;
@@ -351,9 +346,8 @@ static void test_hyperlinks(void)
     for (int i = 0; i < 9; i++)
         assert(out[i].pad == 42);
 
-    int marks[64] = { 0 };
-    wsap_vtcore_hist_mark_links(&h, mark_link, marks);
-    assert(marks[42] && marks[7]);
+    assert(wsap_vtcore_hist_decode_segment(&h, 1, 0, 16, out, NULL) == 2);
+    assert(!out[0].pad && out[1].pad == 7 && (out[1].flags & CELL_LINK));
     wsap_vtcore_hist_free(&h);
 }
 
@@ -640,8 +634,8 @@ static void test_large_wide_count(void)
     wsap_vtcore_hist_prepare_rows(&h, 3);
     assert(wsap_vtcore_hist_estimated_rows(&h, 3) == exact);
     assert(wsap_vtcore_hist_view_sync(&view, &h, 3));
-    wsap_vtcore_hist_view_scroll_to(&view, &h, 3, (struct line_pos){0}, INT_MAX);
-    wsap_vtcore_hist_view_refine(&view, &h, 3, 3);
+    wsap_vtcore_hist_view_scroll_to(&view, &h, 3, INT_MAX);
+    assert(wsap_vtcore_hist_view_scroll_offset(&view, &h, 3) == (int)exact);
     assert(wsap_vtcore_hist_estimated_rows(&h, 3) == exact);
     for (int i = 0; i < 300; i++)
         wsap_vtcore_hist_push_ascii(&h, "x", 1, NULL, false);
@@ -664,10 +658,10 @@ static void test_view_after_prefix_eviction(void)
         memset(bytes, 'A' + i % 26, sizeof(bytes));
         wsap_vtcore_hist_push_ascii(&h, bytes, sizeof(bytes), NULL, true);
     }
-    wsap_vtcore_hist_view_scroll_to(&view, &h, 1000, (struct line_pos){0}, 10);
+    wsap_vtcore_hist_view_scroll_to(&view, &h, 1000, 10);
     struct hist_view_pos pos;
     struct cell before[1000], after[1000];
-    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 1000, 3, (struct line_pos){0}, 0, &pos));
+    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 1000, 3, 0, &pos));
     assert(wsap_vtcore_hist_decode_segment(&h, pos.id, pos.seg, 1000, before, NULL) == 1000);
     for (int i = 100; i < 140; i++) {
         memset(bytes, 'A' + i % 26, sizeof(bytes));
@@ -675,12 +669,12 @@ static void test_view_after_prefix_eviction(void)
         wsap_vtcore_hist_view_note_push(&view, &h, 1000);
     }
     assert(wsap_vtcore_hist_line_cells(&h, 0) < 140000);
-    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 1000, 3, (struct line_pos){0}, 0, &pos));
+    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 1000, 3, 0, &pos));
     assert(wsap_vtcore_hist_decode_segment(&h, pos.id, pos.seg, 1000, after, NULL) == 1000);
     for (int i = 0; i < 1000; i++)
         assert(before[i].c == after[i].c);
     wsap_vtcore_hist_view_rewrap(&view, &h, 500);
-    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 500, 3, (struct line_pos){0}, 0, &pos));
+    assert(wsap_vtcore_hist_view_row_pos(&view, &h, 500, 3, 0, &pos));
     assert(wsap_vtcore_hist_decode_segment(&h, pos.id, pos.seg, 500, after, NULL) == 500);
     for (int i = 0; i < 500; i++)
         assert(before[i].c == after[i].c);
@@ -725,6 +719,13 @@ static void test_dynamic_ring_grow(void)
     assert(h.ring_mask + 1 == HIST_RING_MIN_CAP);
 
     for (int i = 0; i < 300; i++) {
+        /* Line 10 needs the 32-bit count table before the ring grows. */
+        if (i == 10) {
+            char row[80];
+            memset(row, 'x', sizeof(row));
+            for (int n = 0; n < 299; n++)
+                wsap_vtcore_hist_push_ascii(&h, row, sizeof(row), NULL, true);
+        }
         char buf[32];
         snprintf(buf, sizeof(buf), "line-%04d", i);
         wsap_vtcore_hist_push_ascii(&h, buf, (int)strlen(buf), NULL, false);
@@ -733,15 +734,16 @@ static void test_dynamic_ring_grow(void)
     assert(h.ring_mask + 1 == 512);
 
     wsap_vtcore_hist_prepare_rows(&h, 80);
-    wsap_vtcore_hist_refine_rows(&h, 10, 80, 300);
+    assert(wsap_vtcore_hist_rows(&h, 80) == 599);
     assert(h.exact_rows != NULL);
     assert(h.exact_rows[10 & h.ring_mask] == 300);
 
-    struct cell out[32];
+    struct cell out[80];
     for (int i = 0; i < 300; i++) {
         char want[32];
         snprintf(want, sizeof(want), "line-%04d", i);
-        int len = wsap_vtcore_hist_decode_segment(&h, (uint64_t)i, 0, 32, out, NULL);
+        int seg = i == 10 ? 299 : 0;
+        int len = wsap_vtcore_hist_decode_segment(&h, (uint64_t)i, seg, 80, out, NULL);
         assert(len == (int)strlen(want));
         for (int c = 0; c < len; c++)
             assert(out[c].c == (uint32_t)want[c]);

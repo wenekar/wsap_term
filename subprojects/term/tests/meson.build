@@ -169,7 +169,7 @@ if cc.has_link_argument('-Wl,--wrap=calloc')
   rows_exact_failure_test = executable('rows-exact-failure-test',
     'rows_exact_failure_test.c',
     c_args: test_c_args,
-    link_args: ['-Wl,--wrap=calloc'],
+    link_args: ['-Wl,--wrap=calloc', '-Wl,--wrap=malloc'],
     dependencies: [wsap_vtcore_internal_dep],
   )
   test('rows-exact-failure-test', rows_exact_failure_test,

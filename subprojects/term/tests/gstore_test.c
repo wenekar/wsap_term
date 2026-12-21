@@ -183,21 +183,9 @@ static void test_more_than_65536_clusters(void)
     wsap_vtcore_free(t);
 }
 
-/* A sweep marks the alternate screen while it is active. Its clusters must
- * survive even after more than 1024 other clusters arrive. */
-static void test_alternate_screen_clusters_survive_sweep(void)
+/* The store sweeps after the first 1024 distinct clusters. */
+static void feed_distinct_clusters(struct wsap_vtcore *t)
 {
-    struct wsap_vtcore_options opt = { .size = { .x = 8, .y = 4 }, .scrollback = 10 };
-    struct wsap_vtcore *t = wsap_vtcore_new(&opt);
-    assert(t);
-    /* A cluster on the primary screen must survive a sweep on the alternate
-     * screen. */
-    assert(wsap_vtcore_feed(t, "p\xcc\x81", 3, 0));
-    static const char alternate[] = "\033[?1049h";
-    assert(wsap_vtcore_feed(t, alternate, sizeof(alternate) - 1, 0));
-
-    /* 1026 distinct clusters cross the sweep threshold once. The sweep runs
-     * before the last two clusters are stored. */
     for (unsigned i = 0; i < 1026; i++) {
         char cell[8];
         int n = 0;
@@ -205,6 +193,17 @@ static void test_alternate_screen_clusters_survive_sweep(void)
         n += wsap_vtcore_utf8_encode(0x0300 + i / 26, cell + n);
         assert(wsap_vtcore_feed(t, cell, (size_t)n, 0));
     }
+}
+
+static void test_alternate_screen_clusters_survive_sweep(void)
+{
+    struct wsap_vtcore_options opt = { .size = { .x = 8, .y = 4 }, .scrollback = 10 };
+    struct wsap_vtcore *t = wsap_vtcore_new(&opt);
+    assert(t);
+    assert(wsap_vtcore_feed(t, "p\xcc\x81", 3, 0));
+    static const char alternate[] = "\033[?1049h";
+    assert(wsap_vtcore_feed(t, alternate, sizeof(alternate) - 1, 0));
+    feed_distinct_clusters(t);
 
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     assert(snap);
@@ -239,6 +238,44 @@ static void test_alternate_screen_clusters_survive_sweep(void)
                                         WSAP_VTCORE_GRAPHEME_MAX_LEN) == 2);
     assert(cps[0] == 'p' && cps[1] == 0x0301);
 
+    wsap_vtcore_snapshot_free(snap);
+    wsap_vtcore_free(t);
+}
+
+static void test_hidden_alternate_survives_sweep_and_resize(void)
+{
+    struct wsap_vtcore_options opt = { .size = { .x = 8, .y = 3 } };
+    struct wsap_vtcore *t = wsap_vtcore_new(&opt);
+    struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
+    assert(t && snap);
+    static const char content[] = "\033[?47h\033[4:3;58:2::7:8:9mA\xcc\x81\033[mB中\033[?47l";
+    assert(wsap_vtcore_feed(t, content, sizeof(content) - 1, 0));
+    feed_distinct_clusters(t);
+    /* Force style reclamation while only the hidden row uses its color. */
+    for (unsigned i = 0; i < 8192; i++) {
+        char sgr[32];
+        int len = snprintf(sgr, sizeof(sgr), "\033[58:2::128:%u:%um", i >> 8, i & 255);
+        assert(wsap_vtcore_feed(t, sgr, (size_t)len, 0));
+    }
+
+    const struct wsap_vtcore_vector2i sizes[] = { { .x = 10, .y = 4 }, { .x = 3, .y = 2 } };
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        assert(wsap_vtcore_resize(t, sizes[i]));
+        assert(wsap_vtcore_feed(t, "\033[?47h", 6, 0));
+        assert(wsap_vtcore_snapshot_update(snap, t));
+        const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(snap, 0);
+        uint32_t cps[2];
+        assert(wsap_vtcore_snapshot_cluster(snap, row[0].text, cps, 2) == 2);
+        assert(cps[0] == 'A' && cps[1] == 0x0301 && row[1].text == 'B');
+        assert(wsap_vtcore_attr_underline(row[0].attrs) == WSAP_VTCORE_UNDERLINE_CURLY);
+        if (sizes[i].x == 3)
+            assert(row[2].text == ' ' && row[2].width == 1);
+        else
+            assert(row[2].text == 0x4e2d && row[2].width == 2 && row[3].width == 0);
+        const wsap_vtcore_color *ul = wsap_vtcore_snapshot_row_underline_colors(snap, 0);
+        assert(ul && ul[0] == wsap_vtcore_color_rgb(7, 8, 9));
+        assert(wsap_vtcore_feed(t, "\033[?47l", 6, 0));
+    }
     wsap_vtcore_snapshot_free(snap);
     wsap_vtcore_free(t);
 }
@@ -278,6 +315,7 @@ int main(void)
     test_screen_clusters_survive_sweep();
     test_more_than_65536_clusters();
     test_alternate_screen_clusters_survive_sweep();
+    test_hidden_alternate_survives_sweep_and_resize();
     test_gstore_arena_compaction();
     puts("PASS: gstore tests");
     return 0;

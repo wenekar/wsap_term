@@ -5,21 +5,22 @@
 #include <stdint.h>
 #include <limits.h>
 
-#define MAX_PARAMS 16
+/* A full SGR status report uses up to 26 fields including subparameters. */
+#define MAX_PARAMS 32
 
 struct csi {
-    int params[MAX_PARAMS];
     int nparams;
-    uint16_t subparams;
+    uint32_t subparams;
     char prefix, intermediate, final;
+    int params[MAX_PARAMS];
 };
 
 enum csi_phase { CSI_ENTRY, CSI_PARAMETERS, CSI_INTERMEDIATES, CSI_IGNORE };
 enum csi_result { CSI_MORE, CSI_DISPATCH, CSI_DISCARD, CSI_CONTROL };
 
 struct csi_parser {
-    struct csi csi;
     enum csi_phase phase;
+    struct csi csi;
 };
 
 static inline void csi_parser_reset(struct csi_parser *p)
@@ -81,7 +82,7 @@ static inline enum csi_result csi_read(struct csi_parser *restrict p, const char
                         p->phase = CSI_IGNORE;
                         break;
                     }
-                    if (ch == ':') p->csi.subparams |= (uint16_t)(1u << n);
+                    if (ch == ':') p->csi.subparams |= 1u << n;
                     n++;
                     value = 0;
                 }

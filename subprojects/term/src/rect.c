@@ -205,5 +205,5 @@ void wsap_vtcore_screen_shift_cols(struct wsap_vtcore *t, int x, int count, bool
     }
     t->cursor_x = cx;
     t->cursor_y = cy;
-    t->pending_wrap = false;
+    t->edge = EDGE_NONE;
 }

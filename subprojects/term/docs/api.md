@@ -20,7 +20,7 @@ Zero-initialize `struct wsap_vtcore_options` before setting fields. Passing `NUL
 | Cursor style | Block cursor (`WSAP_VTCORE_CURSOR_BLOCK`) |
 | Reserved field | Must be zero-initialized |
 
-**Supported scrollback range:** `0` through `WSAP_VTCORE_SCROLLBACK_MAX` rows. Set `scrollback` explicitly to `WSAP_VTCORE_SCROLLBACK_DEFAULT` to use the predefined capacity.
+The scrollback limit counts logical lines from `0` through `WSAP_VTCORE_SCROLLBACK_MAX`. A logical line can wrap across many display rows. Zero releases history storage and preserves the live grid. Set `scrollback` explicitly to `WSAP_VTCORE_SCROLLBACK_DEFAULT` to use the predefined capacity.
 
 `wsap_vtcore_new()` creates a terminal instance.
 The function returns `NULL` for invalid options or memory allocation failures.
@@ -324,7 +324,7 @@ Keypad mode 66 (DECNKM) mirrors `ESC =` (application keypad) and `ESC >` (numeri
 DECRQM (`CSI ? Pm $ p`) reports status 3 (permanently set) for immutable features:
 - Mode 2 (DECANM): ANSI mode is permanent; VT52 mode is unsupported.
 - Mode 1046: alternate screen switching is always available.
-- Mode 2027: grapheme cluster joining (UAX #29) is always active.
+- Mode 2027 always enables extended grapheme joining under [Unicode 18 UAX #29](https://www.unicode.org/reports/tr29/tr29-49.html#Grapheme_Cluster_Boundary_Rules). A cell stores up to 20 code points. Terminal controls, standalone zero-width marks, and display width follow terminal rules.
 - ANSI mode 12 (SRM, `CSI 12 $ p`): local echo is permanently disabled.
 Mode 1048 reports status 2 (reset).
 

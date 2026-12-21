@@ -1,7 +1,6 @@
 #ifndef WSAP_TERM_PEN_H
 #define WSAP_TERM_PEN_H
 
-#include "compat.h"
 #include "wsap_vtcore.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -92,7 +91,7 @@ static inline void pen_reset(struct wsap_vtcore_pen *p)
     p->attrs = 0;
 }
 
-static inline int sgr_extended_color(const int *params, int nparams, uint16_t subparams, int i,
+static inline int sgr_extended_color(const int *params, int nparams, uint32_t subparams, int i,
                                      uint32_t *color, bool *assigned)
 {
     *assigned = false;
@@ -108,16 +107,8 @@ static inline int sgr_extended_color(const int *params, int nparams, uint16_t su
     }
     if (params[i + 1] != 2)
         return 0;
-    int colon = 0;
-    int k = i + 2;
-    if (k < 16 && k < nparams) {
-        uint32_t shifted = (~(uint32_t)subparams) >> k;
-        colon = wsap_vtcore_ctz32(shifted);
-        int max_colon = (nparams < 16 ? nparams : 16) - k;
-        if (colon > max_colon)
-            colon = max_colon;
-    }
-    int skip = colon >= 4 ? 1 : 0;
+    /* Four colon-separated fields after 2 include a color space before RGB. */
+    int skip = i + 5 < nparams && ((subparams >> (i + 2)) & 15u) == 15u;
     if (i + 4 + skip >= nparams)
         return 0;
     *color = wsap_vtcore_rgb(params[i + 2 + skip], params[i + 3 + skip], params[i + 4 + skip]);
@@ -217,7 +208,7 @@ static const struct wsap_vtcore_sgr_entry wsap_vtcore_sgr_actions[110] = {
     [107] = { SGR_ACT_BG_IDX, 0, 0, 15 },
 };
 
-static inline void sgr_apply(struct wsap_vtcore_pen *pen, const int *params, int nparams, uint16_t subparams)
+static inline void sgr_apply(struct wsap_vtcore_pen *pen, const int *params, int nparams, uint32_t subparams)
 {
     if (nparams == 0) {
         pen_reset(pen);

@@ -350,6 +350,8 @@ WSAP_VTCORE_API void wsap_vtcore_focus(struct wsap_vtcore *t, bool focused);
  * state on failure. */
 WSAP_VTCORE_API bool wsap_vtcore_set_scrollback_limit(struct wsap_vtcore *t, int lines);
 
+/* Snapshot of the terminal modes used for input encoding and display.
+ * Zero-initialize a caller-supplied snapshot before setting individual fields. */
 struct wsap_vtcore_modes {
     unsigned keyboard;
     enum wsap_vtcore_mouse mouse;
@@ -366,6 +368,9 @@ struct wsap_vtcore_modes {
     /* Mode 1007. On the alternate screen without mouse reports, the mouse
      * encoder sends wheel events as cursor up and down keys. */
     bool alternate_scroll;
+    /* ANSI mode 20. Legacy Return and numeric keypad Enter send CR LF.
+     * The transport's ONLCR flag does not affect keyboard input. */
+    bool newline;
 };
 
 struct wsap_vtcore_cursor {

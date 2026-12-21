@@ -346,26 +346,67 @@ static void test_osc8(void)
     wsap_vtcore_free(t);
 }
 
-static void test_osc8_sweep_compaction(void)
+static void link_line(struct wsap_vtcore *t, int n)
 {
-    struct wsap_vtcore *t = osc_test_term();
-    reset_captures();
+    char seq[80];
+    int len = snprintf(seq, sizeof(seq), "\033]8;;file:///entry/%d\033\\X\033]8;;\033\\\r\n", n);
+    assert(wsap_vtcore_feed(t, seq, (size_t)len, 0));
+}
 
-    write_seq(t, "\033[1;1H");
-    for (int i = 0; i < 50; i++) {
-        char seq[64];
-        int n = snprintf(seq, sizeof(seq), "\033]8;;https://test.link/%d\033\\X\010", i);
-        tt_write(t, seq, (size_t)n);
-    }
-    assert_link(t, 0, 0, "https://test.link/49");
+static void test_osc8_capacity(void)
+{
+    struct wsap_vtcore *t = tt_new(8, 3);
+    assert(t && wsap_vtcore_set_scrollback_limit(t, 8190));
 
-    /* Pass the 8192-link limit to force a sweep and compaction. */
-    for (int i = 50; i < 8300; i++) {
+    /* Two printed rows remain on screen. The first two overflows occur
+     * before the oldest reference is evicted. Existing URIs still work. */
+    for (int i = 0; i < 8192; ++i)
+        link_line(t, i);
+    assert_link(t, 0, 0, "file:///entry/8190");
+    assert_link(t, 0, 1, NULL);
+    assert(tt_cell(t, 0, 1)->text == 'X');
+    tt_puts(t, "\033]8;;file:///entry/5\033\\Y\033]8;;\033\\");
+    assert_link(t, 0, 2, "file:///entry/5");
+    link_line(t, 8192);
+    assert_link(t, 1, 1, NULL);
+    link_line(t, 8193);
+    assert_link(t, 0, 1, "file:///entry/8193");
+
+    /* Evicting one line must never redirect another row to its replacement. */
+    for (int i = 8194; i < 12288; ++i)
+        link_line(t, i);
+    assert_link(t, 0, 1, "file:///entry/12287");
+    wsap_vtcore_scroll_to(t, tt_history(t));
+    assert_link(t, 0, 0, "file:///entry/4096");
+    wsap_vtcore_scroll_to(t, 4096);
+    assert_link(t, 0, 0, "file:///entry/8190");
+    assert_link(t, 0, 1, NULL);
+    assert_link(t, 0, 2, "file:///entry/5");
+    wsap_vtcore_scroll_to(t, 0);
+
+    tt_puts(t, "\033[3J");
+    link_line(t, 12345);
+    assert_link(t, 0, 1, "file:///entry/12345");
+    wsap_vtcore_free(t);
+}
+
+static void test_osc8_underline_lifetime(void)
+{
+    struct wsap_vtcore *t = tt_new(12, 3);
+    /* Only the colored variants reach the grid. Reclaiming an unprinted
+     * base style must leave both destinations and underline colors intact. */
+    tt_puts(t, "\033]8;;https://example.org\033\\\033[58;5;2mA\033[58;5;3mB"
+               "\033[m\033]8;;\033\\\r\n");
+    for (int i = 0; i < 16500; ++i) {
         char seq[64];
-        int n = snprintf(seq, sizeof(seq), "\033]8;;https://test.link/%d\033\\Y\010", i);
-        tt_write(t, seq, (size_t)n);
+        int len = snprintf(seq, sizeof(seq), "\033]8;;https://links/%d\007X\b", i);
+        tt_write(t, seq, (size_t)len);
     }
-    assert_link(t, 0, 0, "https://test.link/8299");
+    assert_link(t, 0, 0, "https://example.org");
+    assert_link(t, 1, 0, "https://example.org");
+    assert_link(t, 0, 1, "https://links/16499");
+    const wsap_vtcore_color *ul = wsap_vtcore_snapshot_row_underline_colors(tt_snapshot_for(t), 0);
+    assert(ul && ul[0] == wsap_vtcore_color_index(2) && ul[1] == wsap_vtcore_color_index(3));
     wsap_vtcore_free(t);
 }
 
@@ -1188,7 +1229,8 @@ int main(void)
 {
     test_osc52();
     test_osc8();
-    test_osc8_sweep_compaction();
+    test_osc8_capacity();
+    test_osc8_underline_lifetime();
     test_sgr_reset_keeps_link();
     test_osc_misc();
     test_host_name_notify();

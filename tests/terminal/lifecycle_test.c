@@ -153,6 +153,36 @@ static void text_blink_test(wui_tk_yasl_window *w, struct session *session)
     assert(cells && cells[0].text == 'X');
 }
 
+/* Output arriving after capture cannot change the prepared cursor. */
+static void captured_cursor_test(wui_tk_yasl_window *w, struct session *session)
+{
+    struct terminal *content = app_tabs_active(w);
+    struct terminal_frame_source source;
+    feed(session->term, "\033[?25h\033[2 q");
+    terminal_prepare(content, 3000);
+    feed(session->term, "\033[?25l");
+    assert(terminal_frame_source(content, 3000, &source));
+    assert(source.cursor_visible);
+    assert(wsap_vtcore_snapshot_view(source.snapshot)->cursor.visible);
+    assert(terminal_frame_source(content, 3000, &source));
+    assert(!source.cursor_visible);
+
+    int rows = wsap_vtcore_size(session->term).y;
+    for (int i = 0; i < rows; i++)
+        feed(session->term, "line\r\n");
+    feed(session->term, "\033[?25h");
+    wsap_vtcore_scroll_to(session->term, 1);
+    terminal_prepare(content, 3100);
+    assert(terminal_frame_source(content, 3100, &source));
+    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(source.snapshot);
+    assert(view->scroll_offset == 1);
+    assert(view->cursor.pos.y == rows && !source.cursor_visible);
+    wsap_vtcore_scroll_to(session->term, 0);
+    terminal_prepare(content, 3200);
+    assert(terminal_frame_source(content, 3200, &source));
+    assert(source.cursor_visible);
+}
+
 /* A frame without terminal_prepare() updates the snapshot itself. */
 static void frame_source_alone_test(wui_tk_yasl_window *w, struct session *session)
 {
@@ -180,6 +210,7 @@ int main(void)
     color_scheme_test(w, session);
     text_blink_test(w, session);
     frame_source_alone_test(w, session);
+    captured_cursor_test(w, session);
 
     wui_tk_yasl_window_close(w);
     test_app_fini(&app);

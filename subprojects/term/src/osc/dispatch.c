@@ -48,7 +48,6 @@ void wsap_vtcore_osc_cleanup(struct wsap_vtcore *t)
     free(t->dcs_buf);
     t->dcs_buf = NULL;
     t->dcs_cap = 0;
-    wsap_vtcore_osc8_cleanup(t);
     free(t->cwd);
     t->cwd = NULL;
     free(t->pointer_shape);

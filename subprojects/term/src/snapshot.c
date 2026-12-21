@@ -28,9 +28,9 @@ struct wsap_vtcore_snapshot {
     uint32_t arena_len;
 
     uint64_t source;
-    // Scratch rows for the staged path. NULL, or cell_cap cells.
+    // Scratch space for changed rows, packed in logical order.
     struct wsap_vtcore_cell *stage;
-    size_t cell_cap;
+    size_t cell_cap, stage_cap;
     // Per-row plan buffers, resized only when the row count grows. They
     // avoid stack pressure and a heap allocation on each update.
     void *plan_buf;
@@ -87,9 +87,7 @@ static bool reserve(struct wsap_vtcore_snapshot *s, int cols, int rows)
         if (s->cells)
             memcpy(c, s->cells, s->cell_cap * sizeof(*c));
         wsap_vtcore_aligned_free(s->cells);
-        wsap_vtcore_aligned_free(s->stage);
         s->cells = c;
-        s->stage = NULL;
         s->cell_cap = cells;
     }
     if (rows > s->row_cap) {
@@ -164,7 +162,7 @@ static bool arena_reserve(struct arena_out *a, uint64_t need)
         return false;
     if (need <= *a->cap)
         return true;
-    uint32_t cap = wsap_vtcore_grow_cap32(*a->cap ? *a->cap * 2 : 256, (uint32_t)need);
+    uint32_t cap = wsap_vtcore_grow_cap32(32, (uint32_t)need);
     uint32_t *grown = realloc(*a->buf, cap * sizeof(*grown));
     if (!grown)
         return false;
@@ -456,7 +454,7 @@ _Static_assert(RF_LINE_DOUBLE_WIDTH >> RF_LINE_SHIFT == WSAP_VTCORE_LINE_DOUBLE_
                "the row flags must map to the public line sizes");
 
 #define ROW_KEPT UINT32_MAX
-#define DIRECT_MAX_WORDS (1u << 22)
+#define COMPACT_WORDS 4096u
 
 struct plan {
     const uint64_t *keys;
@@ -471,8 +469,39 @@ struct plan {
     uint32_t arena_len;
     int staged;
     bool all;
-    bool direct;
+    // NULL if the rows fit directly in the committed grid and arena.
+    const struct wsap_vtcore_cell *converted;
 };
+
+/* Keep small buffers and allow room for the next repaint. A dense frame
+ * should not determine the size of a sparse snapshot indefinitely. */
+static void trim_buffers(struct wsap_vtcore_snapshot *s, size_t cells)
+{
+    if (s->spare_cap > COMPACT_WORDS && s->arena_len < s->spare_cap / 4) {
+        free(s->spare);
+        s->spare = NULL;
+        s->spare_cap = 0;
+    }
+    if (s->arena_cap > COMPACT_WORDS && s->arena_len < s->arena_cap / 4) {
+        if (!s->arena_len) {
+            free(s->arena);
+            s->arena = NULL;
+            s->arena_cap = 0;
+        } else {
+            uint32_t cap = wsap_vtcore_grow_cap32(32, s->arena_len);
+            uint32_t *smaller = realloc(s->arena, cap * sizeof(*smaller));
+            if (smaller) {
+                s->arena = smaller;
+                s->arena_cap = cap;
+            }
+        }
+    }
+    if (s->stage_cap && (!s->arena_len || cells < s->stage_cap / 4)) {
+        wsap_vtcore_aligned_free(s->stage);
+        s->stage = NULL;
+        s->stage_cap = 0;
+    }
+}
 
 /* Write the plan to the snapshot. This step cannot fail. The direct path
  * converts rows here into arena room that the plan reserved. */
@@ -481,11 +510,13 @@ static void apply(struct wsap_vtcore_snapshot *s, const struct wsap_vtcore *t, c
     int cols = t->cols, rows = t->rows;
     int k = p->scrolled;
     if (p->all) {
-        uint32_t *arena = s->arena, cap = s->arena_cap;
-        s->arena = s->spare;
-        s->arena_cap = s->spare_cap;
-        s->spare = arena;
-        s->spare_cap = cap;
+        if (p->converted) {
+            uint32_t *arena = s->arena, cap = s->arena_cap;
+            s->arena = s->spare;
+            s->arena_cap = s->spare_cap;
+            s->spare = arena;
+            s->spare_cap = cap;
+        }
         s->arena_dead = 0;
         s->top = 0;
     } else if (k > 0) {
@@ -496,29 +527,22 @@ static void apply(struct wsap_vtcore_snapshot *s, const struct wsap_vtcore *t, c
 
     bool changed = p->all;
     size_t row_bytes = (size_t)cols * sizeof(struct wsap_vtcore_cell);
-    if (!p->direct && p->staged * 2 > rows) {
-        // Most rows are new and are in the stage already. Copy the kept rows
-        // to the stage and swap the buffers. The rows are then in logical order.
-        for (int y = 0; y < rows; y++) {
-            int phys = ring_row(s->top, y, rows);
-            if (p->words[y] == ROW_KEPT) {
-                memcpy(s->stage + (size_t)y * cols, s->cells + (size_t)phys * cols, row_bytes);
-                p->words[y] = s->row_clusters[phys];
-                p->ul[y] = s->row_ul[phys];
-            } else if (!p->all) {
-                s->arena_dead += s->row_clusters[phys];
-            }
+    const struct wsap_vtcore_cell *converted = p->converted;
+    if (converted && p->staged == rows) {
+        if (converted != s->cells) {
+            struct wsap_vtcore_cell *cells = s->cells;
+            size_t cap = s->cell_cap;
+            s->cells = s->stage;
+            s->cell_cap = s->stage_cap;
+            s->stage = cells;
+            s->stage_cap = cap;
         }
-        struct wsap_vtcore_cell *cells = s->cells;
-        s->cells = s->stage;
-        s->stage = cells;
-        // A kept row has its old key, and the old key is equal to the new key.
         memcpy(s->keys, p->keys, (size_t)rows * sizeof(*s->keys));
         memcpy(s->row_clusters, p->words, (size_t)rows * sizeof(*s->row_clusters));
         memcpy(s->row_ul, p->ul, (size_t)rows * sizeof(*s->row_ul));
         s->top = 0;
         changed = true;
-    } else {
+    } else if (p->staged) {
         struct arena_out a = make_arena_out(&s->arena, &s->arena_cap, s->arena_len);
         for (int y = 0; y < rows; y++) {
             if (p->words[y] == ROW_KEPT)
@@ -527,22 +551,22 @@ static void apply(struct wsap_vtcore_snapshot *s, const struct wsap_vtcore *t, c
             struct wsap_vtcore_cell *dst = s->cells + (size_t)phys * cols;
             if (!p->all)
                 s->arena_dead += s->row_clusters[phys];
-            if (p->direct) {
-                // The plan reserved the cluster and underline words for each
-                // cell of each new row, so convert_row cannot grow the arena or fail.
+            if (!converted) {
+                // The arena has room for the entire update.
                 uint32_t before = a.len;
                 (void)convert_row(&a, t, dst, wsap_vtcore_screen_view_row(t, y), cols,
                                   &s->row_ul[phys]);
                 s->row_clusters[phys] = a.len - before;
             } else {
-                memcpy(dst, s->stage + (size_t)y * cols, row_bytes);
+                memcpy(dst, converted, row_bytes);
+                converted += cols;
                 s->row_clusters[phys] = p->words[y];
                 s->row_ul[phys] = p->ul[y];
             }
             s->keys[phys] = p->keys[y];
             changed = true;
         }
-        if (p->direct)
+        if (!converted)
             s->arena_len = a.len;
     }
 
@@ -625,15 +649,11 @@ static bool wsap_vtcore_snapshot_update_inner(struct wsap_vtcore_snapshot *s, st
     uint8_t *sizes = s->plan_sizes;
     struct plan p = { .keys = new_keys, .words = words, .ul = ul, .c0 = c0, .c1 = c1, .sizes = sizes };
 
-    if (s->arena_dead > 4096 && s->arena_dead * 2 > s->arena_len)
-        all = true;
-
     if (!t->alternate) {
         wsap_vtcore_hist_prepare_rows(&t->hist, cols);
         if (t->view.anchor.active || t->view.indexed) {
             if (!wsap_vtcore_hist_view_sync(&t->view, &t->hist, cols))
                 goto done;
-            wsap_vtcore_hist_view_refine(&t->view, &t->hist, cols, rows);
         } else {
             uint64_t est = wsap_vtcore_hist_estimated_rows(&t->hist, cols);
             // This estimate does not build or update the row lookup arrays.
@@ -737,43 +757,65 @@ static bool wsap_vtcore_snapshot_update_inner(struct wsap_vtcore_snapshot *s, st
         p.staged = rows;
     }
 
-    struct arena_out a = all ? make_arena_out(&s->spare, &s->spare_cap, 0)
-                             : make_arena_out(&s->arena, &s->arena_cap, s->arena_len);
-    // A cluster can come only from the cluster store or from a history row.
-    // Each cell of a new row then needs at most 1 + WSAP_VTCORE_GRAPHEME_MAX_LEN words.
-    // An underline color needs one more word for each cell. It needs a style table.
-    // The direct path converts in place, so it must reserve all of them first.
-    uint64_t cell_words = 0;
-    if (t->view.anchor.active || wsap_vtcore_gstore_count(t->gstore) > 0)
-        cell_words += 1 + WSAP_VTCORE_GRAPHEME_MAX_LEN;
-    if (t->styles)
-        cell_words += 1;
-    uint64_t worst = (uint64_t)p.staged * (uint64_t)cols * cell_words;
-    if (worst <= DIRECT_MAX_WORDS && arena_reserve(&a, a.len + worst)) {
-        p.direct = true;
-    } else {
-        if (!s->stage) {
-            s->stage = wsap_vtcore_aligned_alloc(64, s->cell_cap * sizeof(*s->stage));
+    // Defer compaction until a row changes. An unchanged snapshot keeps
+    // its version, handles, and scrolling state.
+    if (p.staged && (p.staged == rows ||
+                     (s->arena_dead > COMPACT_WORDS && s->arena_dead > s->arena_len / 2))) {
+        if (p.staged != rows) {
+            memset(words, 0, (size_t)rows * sizeof(*words));
+            p.staged = rows;
+            scrolled = 0;
+        }
+        all = true;
+    }
+    size_t cells = (size_t)p.staged * (size_t)cols;
+    uint64_t bound = t->styles ? cells : 0;
+    if (cells) {
+        // A single live handle hits the cache after its first use. History
+        // decoding can intern new handles even when the store starts empty.
+        uint32_t handles = wsap_vtcore_gstore_count(t->gstore);
+        if (t->view.anchor.active || handles > 1)
+            bound += (uint64_t)cells * (1 + WSAP_VTCORE_GRAPHEME_MAX_LEN);
+        else if (handles == 1)
+            bound += 1 + WSAP_VTCORE_GRAPHEME_MAX_LEN;
+    }
+    // The bound only tests existing capacity. Grow on actual misses while
+    // converting private rows, so a failed allocation leaves the view intact.
+    p.arena_len = all ? 0 : s->arena_len;
+    if (bound > s->arena_cap - p.arena_len) {
+        struct arena_out a = all ? make_arena_out(&s->spare, &s->spare_cap, 0)
+                                 : make_arena_out(&s->arena, &s->arena_cap, s->arena_len);
+        struct wsap_vtcore_cell *dst = s->cells;
+        if (s->view.size.y) {
+            if (cells > s->stage_cap) {
+                wsap_vtcore_aligned_free(s->stage);
+                s->stage = wsap_vtcore_aligned_alloc(64, cells * sizeof(*s->stage));
+                s->stage_cap = s->stage ? cells : 0;
+            }
             if (!s->stage)
                 goto done;
+            dst = s->stage;
         }
+        p.converted = dst;
         for (int y = 0; y < rows; y++) {
             if (words[y] == ROW_KEPT)
                 continue;
             uint32_t before = a.len;
-            if (!convert_row(&a, t, s->stage + (size_t)y * cols,
-                             wsap_vtcore_screen_view_row(t, y), cols, &ul[y]))
+            if (!convert_row(&a, t, dst, wsap_vtcore_screen_view_row(t, y), cols, &ul[y]))
                 goto done;
             words[y] = a.len - before;
+            dst += cols;
         }
+        p.arena_len = a.len;
     }
 
     if (!wsap_vtcore_selection_view_spans(t, c0, c1))
         goto done;
     p.all = all;
     p.scrolled = scrolled;
-    p.arena_len = a.len;
     apply(s, t, &p);
+    if (all && (s->arena_cap > COMPACT_WORDS || s->spare_cap > COMPACT_WORDS || s->stage))
+        trim_buffers(s, cells);
     ok = true;
 
 done:

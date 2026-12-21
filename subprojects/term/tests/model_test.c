@@ -158,7 +158,8 @@ static const char *compare(struct model *m, struct wsap_vtcore *t, struct wsap_v
         md.app_keypad != mm.app_keypad || md.backarrow_bs != mm.backarrow_bs ||
         md.bracketed_paste != mm.bracketed_paste || md.focus_events != mm.focus_events ||
         md.alternate != mm.alternate || md.reverse_video != mm.reverse_video ||
-        md.synchronized != mm.synchronized || md.alternate_scroll != mm.alternate_scroll) {
+        md.synchronized != mm.synchronized || md.alternate_scroll != mm.alternate_scroll ||
+        md.newline != mm.newline) {
         snprintf(why, cap, "modes differ (alternate %d/%d reverse %d/%d keypad %d/%d)",
                  md.alternate, mm.alternate, md.reverse_video, mm.reverse_video,
                  md.app_keypad, mm.app_keypad);
@@ -393,6 +394,8 @@ static int fixed_cases(void)
     } cases[] = {
         { 12, 3, 5, "a中e\xcc\x81日本 \033[1;3;4;9;38;5;123;48;2;1;2;3mQ\033[0mR" },
         { 8, 4, 5, "\033[2;3r\033[?6hZ\nQ\nR\033[?6l\033[r" },
+        { 8, 3, 5, "normal\033[?47hALT\033[?47l\033[?1047h" },
+        { 8, 3, 5, "\033[?1049h中AB中\033[?1049l\033[?47h" },
         { 12, 3, 50, "one two three four five\r\nsix seven eight\r\nnine" },
         { 10, 3, 50, "\033]133;A\007$ ls -la /usr/share\r\nout1\r\n\033]133;A\007$ " },
         { 6, 3, 5, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa\xe2\x9d\xa4\xef\xb8\x8f" "ab\xe2\x98\xba\xef\xb8\x8e" },

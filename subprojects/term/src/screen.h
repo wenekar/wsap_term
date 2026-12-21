@@ -15,7 +15,10 @@ void wsap_vtcore_screen_scroll_region(struct wsap_vtcore *t, int top, int bottom
  */
 void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, int left, int right,
                                     int count, bool down);
-void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled);
+/* Switches screens. If clear is true, clears the alternate screen on the transition. */
+void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear);
+/* Clears the inactive alternate screen while the normal screen is active. */
+void wsap_vtcore_screen_clear_alternate(struct wsap_vtcore *t);
 void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode);
 void wsap_vtcore_screen_erase_all(struct wsap_vtcore *t);
 void wsap_vtcore_screen_erase_line(struct wsap_vtcore *t, int mode);
@@ -30,22 +33,29 @@ void wsap_vtcore_screen_insert_chars(struct wsap_vtcore *t, int count);
 /* The cells of view row y. A double-size row shows its hidden cells as
  * blanks. */
 const struct cell *wsap_vtcore_screen_view_row(const struct wsap_vtcore *t, int y);
-uint64_t wsap_vtcore_screen_view_row_key(const struct wsap_vtcore *t, int y);
 /* Write the keys and the sizes (RF_LINE_SIZE bits and ROW_FLAG_WRAPPED) of
  * all view rows. keys and sizes hold t->rows entries. A history row is
- * single width. */
+ * single width. Synchronize the history index first when scrolled. */
 void wsap_vtcore_screen_view_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes);
 /* Make all rows of the screen single width. */
 void wsap_vtcore_screen_reset_line_sizes(struct wsap_vtcore *t);
 bool wsap_vtcore_selection_view_spans(const struct wsap_vtcore *t, int *c0, int *c1);
 
-int wsap_vtcore_screen_history_rows(const struct wsap_vtcore *t);
+/* Return the history height and cache closed-line counts under the terminal lock. */
+int wsap_vtcore_screen_history_rows(struct wsap_vtcore *t);
 
 int wsap_vtcore_view_offset(const struct wsap_vtcore *t);
 
 static inline bool screen_has_history(const struct wsap_vtcore *t)
 {
     return !t->alternate && t->hist.line_limit > 0;
+}
+
+static inline void reset_margins(struct wsap_vtcore *t)
+{
+    t->scroll_top = t->left_margin = 0;
+    t->scroll_bottom = t->rows - 1;
+    t->right_margin = t->cols - 1;
 }
 
 /* True when DECLRMM is set and the margins do not span the full width. Only
@@ -362,6 +372,11 @@ static inline struct cell *row_cells(const struct wsap_vtcore *t, int p)
         srow_settle(row, t->cols);
     return row->cells;
 }
+
+struct line_pos {
+    uint64_t id;
+    uint32_t seg;
+};
 
 static inline struct line_pos screen_top_line(const struct wsap_vtcore *t)
 {

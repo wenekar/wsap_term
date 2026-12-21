@@ -17,6 +17,7 @@
 #include <wui_tk/host_yasl.h>
 #include <wui_tk/host_yasl_testing.h>
 #include <wui_tk/input.h>
+#include <wui_tk/scene.h>
 #include <wui_tk/view.h>
 #include <yasl/yasl.h>
 #include "session/session.h"
@@ -152,6 +153,22 @@ static void expect(int fd, const char *value)
     assert(read(fd, received, sizeof(received)) == -1 && errno == EAGAIN);
 }
 
+static wui_tk_rect2i preedit_box(wui_tk_yasl_window *w, struct terminal *t)
+{
+    terminal_prepare(t, 1000);
+    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(w);
+    wui_tk_scene *scene = wui_tk_yasl_ui_scene_scratch(w);
+    assert(wui_tk_surface_build_scene(ui, scene) == WUI_TK_OK);
+    for (uint32_t i = 0; i < scene->op_count; i++) {
+        const wui_tk_scene_op *op = &scene->ops[i];
+        if (op->kind == WUI_TK_OP_GRID_TEXT &&
+            wui_tk_str_eq(wui_tk_scene_op_text(scene, op), WUI_TK_LIT("preedit")))
+            return wui_tk_scene_grid_text_box(scene, op);
+    }
+    assert(false);
+    return (wui_tk_rect2i){0};
+}
+
 int main(void)
 {
     struct test_app app;
@@ -166,6 +183,31 @@ int main(void)
     for (int i = 0; i < 2; i++)
         assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
     assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+
+    /* A release that sends no bytes keeps the selection and the view.
+     * A press uses the current cursor mode and returns to the live screen. */
+    int rows = wsap_vtcore_size(session->term).y;
+    for (int i = 0; i < rows + 2; i++)
+        assert(wsap_vtcore_feed(session->term, "entry\r\n", 7, 0));
+    wsap_vtcore_scroll_to(session->term, 2);
+    terminal_select_all(content);
+    assert(wsap_vtcore_has_selection(session->term));
+    raw_key(w, YASL_KEY_UP, 0, 0, 0, YASL_KEY_RELEASE);
+    expect(fds[0], "");
+    assert(wsap_vtcore_has_selection(session->term));
+    assert(wsap_vtcore_scrollback(session->term).offset == 2);
+    key(w, YASL_KEY_UP, 0, 0, 0, NULL, YASL_KEY_PRESS);
+    expect(fds[0], "\033[A");
+    assert(!wsap_vtcore_has_selection(session->term));
+    assert(wsap_vtcore_scrollback(session->term).offset == 0);
+    /* With a steady cursor and no selection, only scrolling needs a redraw. */
+    assert(wsap_vtcore_feed(session->term, "\033[?1h\033[2 q", 10, 0));
+    assert(!wsap_vtcore_cursor(session->term).blink);
+    wsap_vtcore_scroll_to(session->term, 1);
+    key(w, YASL_KEY_UP, 0, 0, 0, NULL, YASL_KEY_PRESS);
+    expect(fds[0], "\033OA");
+    assert(!wsap_vtcore_scrollback(session->term).offset);
+    assert(wsap_vtcore_feed(session->term, "\033[?1l\033[0 q", 10, 0));
 
     /* An unconsumed Alt press carries no native text, and no TEXT event
      * follows it. The Wayland and X11 backends both report it this way. The
@@ -220,6 +262,9 @@ int main(void)
     assert(wsap_vtcore_feed(session->term, "\033[<u\033[>31u", 10, 0));
     key(w, YASL_KEY_8, YASL_MOD_ALT, '8', '(', "[", YASL_KEY_REPEAT);
     expect(fds[0], "\033[56;1:2;91u\033[56;1:3u");
+    text(w, "123456789");
+    drain(w);
+    expect(fds[0], "\033[0;1;49:50:51:52:53:54:55:56:57u");
     composing_key(w, YASL_KEY_LEFT, "é");
     expect(fds[0], "\033[0;1;233u");
 
@@ -262,6 +307,26 @@ int main(void)
         .root = wui_tk_surface_root(ui), .surface = ui, .scene = scene,
     };
     assert(wui_tk_debug_lint_scene(&view, NULL, 0) == 0);
+
+    /* Preedit text follows a visible cursor in the viewport. When the
+     * cursor scrolls offscreen, the live cursor row remains the fallback. */
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
+        .type = YASL_EVENT_COMPOSITION, .text = "preedit", .length = 7,
+    });
+    assert(wsap_vtcore_feed(session->term, "\033[2;3H", 6, 0));
+    wui_tk_rect2i live = preedit_box(w, content);
+    wsap_vtcore_scroll_to(session->term, 1);
+    wui_tk_rect2i visible = preedit_box(w, content);
+    assert(visible.x == live.x && visible.y == live.y + live.height);
+    wsap_vtcore_scroll_to(session->term, 0);
+    assert(wsap_vtcore_feed(session->term, "\033[999;3H", 8, 0));
+    wui_tk_rect2i bottom = preedit_box(w, content);
+    wsap_vtcore_scroll_to(session->term, 1);
+    assert(wui_tk_rect2i_eq(preedit_box(w, content), bottom));
+    wsap_vtcore_scroll_to(session->term, 0);
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){ .type = YASL_EVENT_COMPOSITION });
+    drain(w);
+    terminal_prepare(content, 1000);
 
     /* Test double-width and double-height rows in the app. */
     assert(wsap_vtcore_feed(session->term, "\033[1;1H\033#6DoubleWidth\r\n\033#3DoubleTop\r\n\033#4DoubleBottom\r\n", 53, 0));
