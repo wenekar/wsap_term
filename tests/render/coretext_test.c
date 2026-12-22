@@ -204,7 +204,7 @@ static void glyphs_test(void)
 
 static void orientation_test(void)
 {
-    static const char *const upright[] = { "F", "\033[1mF", "F" COMB_ACUTE, QUESTION };
+    static const char *const upright[] = { "F", "\033[1mF", ("F" COMB_ACUTE), QUESTION };
     for (uint32_t scale = 120; scale <= 240; scale += 120) {
         test_font_override = (wui_tk_grid_font){ .size_pt = 20, .scale_120 = scale };
         for (size_t i = 0; i < sizeof(upright) / sizeof(upright[0]); i++) {
@@ -278,7 +278,7 @@ static void script_shaping_test(void)
 
 static void antialias_test(void)
 {
-    static const char *const texts[] = { "S", "F" COMB_ACUTE, "F" COMB_ACUTE "\xcc\x82\xcc\x83" };
+    static const char *const texts[] = { "S", ("F" COMB_ACUTE), ("F" COMB_ACUTE "\xcc\x82\xcc\x83") };
     static const wui_tk_font_aa_mode modes[] = {
         WUI_TK_FONT_AA_GRAYSCALE, WUI_TK_FONT_AA_MONO, WUI_TK_FONT_AA_GRAYSCALE,
     };

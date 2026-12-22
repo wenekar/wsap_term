@@ -54,12 +54,20 @@ static void compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
     (void)wui_tk_yasl_window_present(w, frame, &damage, p->presented);
 }
 
+/* The drawable of a frame target, or nil when the layer has none. The renderer
+ * reads the same field of the target description. */
+static id<CAMetalDrawable> target_drawable(const void *target)
+{
+    const wui_tk_gpu_target_desc *desc = target;
+    return desc ? (id<CAMetalDrawable>)desc->userdata : nil;
+}
+
 /* Draws a clear and presents it, so the display reports the frame. */
 static void presenting_compose(wui_tk_yasl_window *w, wui_tk_yasl_frame *frame, void *ud)
 {
     struct probe *p = ud;
     id<CAMetalDrawable> drawable = frame->target.acquire
-        ? (id<CAMetalDrawable>)frame->target.acquire(frame->target.acquire_ud)
+        ? target_drawable(frame->target.acquire(frame->target.acquire_ud))
         : nil;
     if (drawable) {
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -342,7 +350,7 @@ static void dropping_compose(const wui_tk_yasl_gpu_frame *frame, void *ud)
          * and the encoder fails, so this pool is drained before the CPU
          * fallback runs. */
         f->drawable = frame->acquire
-            ? (id<CAMetalDrawable>)frame->acquire(frame->acquire_ud)
+            ? target_drawable(frame->acquire(frame->acquire_ud))
             : nil;
         assert(f->drawable);
         f->texture = f->drawable.texture;

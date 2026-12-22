@@ -213,13 +213,6 @@ static bool check_spill(wui_tk_renderer *r, wui_tk_renderer *oracle,
     tdraw_fresh(r, plain, size, &fr);
     tdraw_fresh(oracle, want, size, &fr);
     tcheck_same("the empty row equals the oracle paint", plain, want, size);
-    int spilled = 0;
-    for (int x = 0; x < size.x; x++) {
-        if (x >= cw && x < 2 * cw)
-            continue; /* The cell of the glyph itself. */
-        for (int y = 0; y < ch; y++)
-            spilled += px[(size_t)y * size.x + x] != plain[(size_t)y * size.x + x];
-    }
     /* Ink outside the cell can be too faint to change a pixel. CoreText
      * pads some bitmaps so. Then the glyph does not spill. */
     int left = 0, right = 0;
