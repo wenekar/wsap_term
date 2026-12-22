@@ -8,13 +8,8 @@
 #include <wui_tk/view.h>
 #include <wui_tk/widgets.h>
 
-/* A palette row that has no command ID gets an action above the command ID
- * range, so a widget command ID cannot select a tab. */
-enum palette_action {
-    PALETTE_ACT_SCROLL_BOTTOM = 1 << 16,
-    PALETTE_ACT_NEW_WINDOW,
-    PALETTE_ACT_TAB_BASE,
-};
+/* The palette action of the first tab row. The rows of other tabs follow it. */
+#define PALETTE_ACT_TAB_BASE APP_TABS_COMMAND_END
 
 static void fmt_shortcut(const wui_tk_yasl_window *w, wui_tk_command_id sc,
                          char *out, size_t sz)
@@ -93,9 +88,9 @@ static void palette_toggle(struct app_tabs *tabs)
                 WUI_TK_COMMAND_FONT_LARGER);
     n = add_cmd(cmds, sc, n, w, "Zoom Out", WUI_TK_COMMAND_FONT_SMALLER,
                 WUI_TK_COMMAND_FONT_SMALLER);
-    n = add_cmd(cmds, sc, n, w, "Scroll to Bottom", PALETTE_ACT_SCROLL_BOTTOM,
+    n = add_cmd(cmds, sc, n, w, "Scroll to Bottom", APP_TABS_SCROLL_BOTTOM,
                 WUI_TK_COMMAND_NONE);
-    n = add_cmd(cmds, sc, n, w, "New Window", PALETTE_ACT_NEW_WINDOW,
+    n = add_cmd(cmds, sc, n, w, "New Window", APP_TABS_NEW_WINDOW,
                 WUI_TK_COMMAND_NONE);
     n = add_cmd(cmds, sc, n, w, "Settings", WUI_TK_COMMAND_SETTINGS,
                 WUI_TK_COMMAND_SETTINGS);
@@ -120,26 +115,7 @@ static bool palette_action(wui_tk_widget *source,
         app_tabs_select(w, id - PALETTE_ACT_TAB_BASE);
         return true;
     }
-    if (id > WUI_TK_COMMAND_NONE && id < WUI_TK_COMMAND_APP_COUNT) {
-        app_tabs_shortcut(w, (wui_tk_command_id)id);
-        return true;
-    }
-    switch (id) {
-    case PALETTE_ACT_SCROLL_BOTTOM: {
-        const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
-        if (entry && entry->content && entry->ops->scroll_bottom) {
-            entry->ops->scroll_bottom(entry->content);
-            if (wui_tk_yasl_window_surface(w))
-                wui_tk_yasl_window_redraw(w);
-        }
-        break;
-    }
-    case PALETTE_ACT_NEW_WINDOW:
-        (void)app_tabs_new_window(w);
-        break;
-    default:
-        break;
-    }
+    app_tabs_run(w, id);
     return true;
 }
 
@@ -307,4 +283,29 @@ void app_tabs_shortcut(wui_tk_yasl_window *w, wui_tk_command_id sc)
     if (entry && entry->content && entry->ops->shortcut &&
         entry->ops->shortcut(entry->content, sc))
         app_tabs_relayout(w);
+}
+
+void app_tabs_run(wui_tk_yasl_window *w, int command)
+{
+    struct app_tabs *tabs = app_tabs_of(w);
+    if (!tabs)
+        return;
+    switch (command) {
+    case APP_TABS_SCROLL_BOTTOM: {
+        const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
+        if (entry && entry->content && entry->ops->scroll_bottom) {
+            entry->ops->scroll_bottom(entry->content);
+            if (wui_tk_yasl_window_surface(w))
+                wui_tk_yasl_window_redraw(w);
+        }
+        return;
+    }
+    case APP_TABS_NEW_WINDOW:
+        (void)app_tabs_new_window(w);
+        return;
+    default:
+        if (command > WUI_TK_COMMAND_NONE && command < WUI_TK_COMMAND_APP_COUNT)
+            app_tabs_shortcut(w, (wui_tk_command_id)command);
+        return;
+    }
 }

@@ -72,9 +72,17 @@ void terminal_select_all(struct terminal *t)
     if (!t || !t->session.term)
         return;
     struct wsap_vtcore *term = t->session.term;
+    /* A selection call takes a cell of the view, so the view moves to each
+     * end of the text. The lock keeps output and frames away meanwhile. */
+    wsap_vtcore_lock(term);
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(term);
+    struct wsap_vtcore_scrollback view = wsap_vtcore_scrollback(term);
+    wsap_vtcore_scroll_to(term, view.total);
     wsap_vtcore_select_start(term, (struct wsap_vtcore_vector2i){ 0 }, false, WSAP_VTCORE_SELECT_CELL);
+    wsap_vtcore_scroll_to(term, 0);
     wsap_vtcore_select_extend(term, (struct wsap_vtcore_vector2i){ .x = size.x - 1, .y = size.y - 1 }, true);
+    wsap_vtcore_scroll_to(term, view.offset);
+    wsap_vtcore_unlock(term);
     if (t->window)
         wui_tk_yasl_window_redraw(t->window);
 }

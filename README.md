@@ -26,6 +26,9 @@ meson compile -C build
 |---|---|
 | Open Settings | Linux: `Ctrl+Shift+,`; macOS: `Cmd+,` |
 | Change fonts, colors, or themes | [Settings guide](docs/settings.md) |
+| Select text beyond the visible lines | Drag the selection above or below the terminal. The text scrolls faster as the pointer moves farther away. |
+| Select the scrollback and the screen | Select All in the context menu or command palette |
+| Use the macOS menu bar | The menus show the shortcuts of the active keymap |
 | Display inline images | [SIXEL and Kitty graphics](docs/graphics.md) |
 | List command-line options | `wsap_term --help` |
 | Set up terminal capabilities on a remote host | [SSH guide](docs/ssh.md) |

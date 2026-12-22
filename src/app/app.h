@@ -56,6 +56,9 @@ int app_run(struct app *a);
 wui_tk_yasl_window *app_open_terminal(struct app *a, app_tab_id tab,
                                       const char *cwd, wui_tk_vec2i size);
 
+/* Shows the settings window, and opens it when it is not open. */
+void app_open_settings(struct app *a);
+
 bool app_apply_config(struct app *a, const struct app_config *draft);
 bool app_save_config(struct app *a, const struct app_config *draft,
                      const char *const *keys, size_t count);

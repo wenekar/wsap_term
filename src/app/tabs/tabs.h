@@ -91,6 +91,16 @@ void app_tabs_set_theme(wui_tk_yasl_window *window,
                         const struct wsap_vtcore_theme *theme);
 /* Runs the tab management shortcut `sc` for `window`. */
 void app_tabs_shortcut(wui_tk_yasl_window *window, wui_tk_command_id sc);
+/* The commands of a terminal window that the toolkit has no ID for. They
+ * start above the range of wui_tk_command_id. */
+enum app_tabs_command {
+    APP_TABS_SCROLL_BOTTOM = 1 << 16,
+    APP_TABS_NEW_WINDOW,
+    APP_TABS_COMMAND_END,
+};
+/* Runs `command`, an enum app_tabs_command or a wui_tk_command_id, in
+ * `window`. Does nothing for another value or another kind of window. */
+void app_tabs_run(wui_tk_yasl_window *window, int command);
 /*
  * Retires expired closing tabs in `model` relative to `now_ms`.
  * Destroys associated content and releases bar entries.

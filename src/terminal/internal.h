@@ -46,6 +46,10 @@ struct terminal_view {
     /* The snapshot view version of the scan that set blink_cells. */
     uint64_t blink_version;
     uint64_t visual_bell_until_ms;
+    /* The timer that scrolls the text while a selection drag holds the
+     * pointer above or below the view, and the lines of its next step. */
+    uint64_t autoscroll_timer;
+    int autoscroll_lines;
     float scroll_remainder;
     bool hover_link;
     bool drop_hover;
@@ -207,6 +211,9 @@ int terminal_row_cols(const struct terminal *terminal, int row);
 
 bool terminal_view_init(struct terminal *terminal);
 void terminal_view_attach(struct terminal *terminal);
+/* Stops the scroll steps of a selection drag. Call it before the terminal
+ * leaves its window or its loop. */
+void terminal_view_stop_autoscroll(struct terminal *t);
 wui_tk_rect2i terminal_view_rect(const struct terminal *terminal);
 wui_tk_vec2i terminal_cell_at(const struct terminal *terminal,
                               wui_tk_vec2i pos);

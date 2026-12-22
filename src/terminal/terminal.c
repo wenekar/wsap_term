@@ -257,6 +257,7 @@ void terminal_destroy(struct terminal *t)
     session_fini(&t->session);
     terminal_graphics_destroy(t->graphics);
     free(t->menu_theme_items);
+    terminal_view_stop_autoscroll(t);
     if (t->view.accessibility_timer && t->loop)
         yasl_loop_del_timer(t->loop, t->view.accessibility_timer);
     wsap_vtcore_snapshot_free(t->view.accessibility_snapshot);
@@ -282,6 +283,7 @@ void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
     if (!t)
         return;
     wui_tk_yasl_window *old = t->window;
+    terminal_view_stop_autoscroll(t);
     t->window = window;
     if (window) {
         wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(window));

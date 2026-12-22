@@ -21,6 +21,10 @@ main_src = files('main.c')
 
 app_src = files(
     'app.c',
+    'menubar.c',
     'stats.c',
     'style.c',
 ) + app_tabs_src + app_config_src + app_css
+if system == 'darwin'
+    app_src += files('menubar_cocoa.m')
+endif

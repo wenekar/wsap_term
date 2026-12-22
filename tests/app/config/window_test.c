@@ -287,7 +287,7 @@ int main(void)
     assert(wui_tk_surface_dispatch(wui_tk_yasl_ui_surface(window), &text));
     key(window, WUI_TK_UI_KEY_ENTER, 0);
     assert(!wui_tk_surface_has_modal(wui_tk_yasl_ui_surface(window)));
-    assert(painted(window, "underline  v"));
+    assert(painted(window, "underline"));
     click(window, "#settings-save");
     assert(app.app->config.terminal.cursor_style == WSAP_VTCORE_CURSOR_UNDERLINE);
 

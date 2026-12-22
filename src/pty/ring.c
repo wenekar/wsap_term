@@ -94,9 +94,9 @@ static enum pump_result pump(struct worker *w, unsigned i)
     struct pty_ring *r = w->r;
     int fd = r->src_fd[i];
     enum pump_result result = PUMP_EMPTY;
-    bool read_any = false;
     size_t unsignaled = 0;
 #if defined(__APPLE__)
+    bool read_any = false;
     int spin = 0;
 #endif
     for (;;) {
@@ -120,8 +120,8 @@ static enum pump_result pump(struct worker *w, unsigned i)
         }
 #if defined(__APPLE__)
         spin = 0;
-#endif
         read_any = true;
+#endif
         r->cbs.data(r->ud, fd, r->buf, (size_t)n);
         unsignaled += (size_t)n;
         if (unsignaled >= PTY_WAKE_BYTES) {

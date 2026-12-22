@@ -153,6 +153,51 @@ static void scroll_lines(struct terminal *t, int lines)
     terminal_show_scrollbar(t);
 }
 
+/* The time between two steps of a drag that scrolls the text. */
+#define AUTOSCROLL_STEP_NS (UINT64_C(50) * 1000000)
+
+static uint64_t autoscroll_step(void *userdata, uint64_t id, uint64_t delay_ns)
+{
+    (void)id;
+    struct terminal *t = userdata;
+    struct terminal_view *view = &t->view;
+    struct wsap_vtcore *term = t->session.term;
+    if (t->selection.pressed && view->autoscroll_lines && term && t->window) {
+        int offset = wsap_vtcore_scrollback(term).offset;
+        scroll_lines(t, view->autoscroll_lines);
+        if (wsap_vtcore_scrollback(term).offset != offset) {
+            changed(view);
+            wui_tk_yasl_window_redraw(t->window);
+            return delay_ns;
+        }
+    }
+    /* At the end of the history, the next pointer motion starts the timer
+     * again. */
+    view->autoscroll_timer = 0;
+    return 0;
+}
+
+static void autoscroll_update(struct terminal *t, const wui_tk_pointer_event *p,
+                              wui_tk_vec2i local)
+{
+    struct terminal_view *view = &t->view;
+    view->autoscroll_lines = p->kind == WUI_TK_POINTER_MOTION && t->selection.pressed
+        ? selection_autoscroll_lines(local.y, view->widget.bounds.height,
+                                     terminal_font_metrics(t)->cell_h)
+        : 0;
+    if (view->autoscroll_lines && !view->autoscroll_timer && t->loop)
+        view->autoscroll_timer = yasl_loop_add_timer(
+            t->loop, AUTOSCROLL_STEP_NS, autoscroll_step, t);
+}
+
+void terminal_view_stop_autoscroll(struct terminal *t)
+{
+    t->view.autoscroll_lines = 0;
+    if (t->view.autoscroll_timer && t->loop)
+        yasl_loop_del_timer(t->loop, t->view.autoscroll_timer);
+    t->view.autoscroll_timer = 0;
+}
+
 static void select_text(struct terminal *t, const wui_tk_pointer_event *p,
                         wui_tk_vec2i local, uint64_t now_ms)
 {
@@ -380,6 +425,7 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
         else if (p->kind == WUI_TK_POINTER_RELEASE)
             wui_tk_widget_release_pointer(widget);
         select_text(t, p, local, event->time_ms);
+        autoscroll_update(t, p, local);
         changed(view);
         return true;
     }

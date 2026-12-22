@@ -18,9 +18,8 @@ static bool mode_in_range(const wui_tk_opt *o, int v)
     return !v || (v >= o->min && v <= o->max);
 }
 
-/* The raster mode table of `o`: hinting for the hinting option, antialiasing
- * for every other option that this file wraps. */
-static const wui_tk_enum_name *mode_table(const wui_tk_opt *o, bool hinting)
+/* The raster mode table: hinting or antialiasing. */
+static const wui_tk_enum_name *mode_table(bool hinting)
 {
     wui_tk_font_raster_modes modes;
     if (wui_tk_font_get_raster_modes(&modes) != WUI_TK_OK)
@@ -33,7 +32,7 @@ static bool parse_mode_field(const wui_tk_opt *o, const char *val, void *field,
 {
     if (!val)
         return false;
-    const wui_tk_enum_name *names = mode_table(o, hinting);
+    const wui_tk_enum_name *names = mode_table(hinting);
     if (!names)
         return false;
     for (const wui_tk_enum_name *e = names; e->name; e++) {
@@ -57,11 +56,9 @@ static bool parse_aa_mode_field(const wui_tk_opt *o, const char *val, void *fiel
     return parse_mode_field(o, val, field, false);
 }
 
-static void format_mode(const wui_tk_opt *o, const void *field, char *buf, size_t n,
-                        bool hinting)
+static void format_mode(const void *field, char *buf, size_t n, bool hinting)
 {
-    (void)o;
-    const wui_tk_enum_name *names = mode_table(o, hinting);
+    const wui_tk_enum_name *names = mode_table(hinting);
     int v = *(const int *)field;
     if (names) {
         for (const wui_tk_enum_name *e = names; e->name; e++) {
@@ -78,19 +75,21 @@ static void format_mode(const wui_tk_opt *o, const void *field, char *buf, size_
 
 static void format_hint_style(const wui_tk_opt *o, const void *field, char *buf, size_t n)
 {
-    format_mode(o, field, buf, n, true);
+    (void)o;
+    format_mode(field, buf, n, true);
 }
 
 static void format_aa_mode(const wui_tk_opt *o, const void *field, char *buf, size_t n)
 {
-    format_mode(o, field, buf, n, false);
+    (void)o;
+    format_mode(field, buf, n, false);
 }
 
 /* The choice at `index`, skipping the alias names of values that an earlier
  * entry already reported, like the enum options of wui_tk do. */
-static const char *mode_choice(const wui_tk_opt *o, size_t index, bool hinting)
+static const char *mode_choice(size_t index, bool hinting)
 {
-    const wui_tk_enum_name *names = mode_table(o, hinting);
+    const wui_tk_enum_name *names = mode_table(hinting);
     if (!names)
         return NULL;
     for (const wui_tk_enum_name *e = names; e->name; e++) {
@@ -105,12 +104,14 @@ static const char *mode_choice(const wui_tk_opt *o, size_t index, bool hinting)
 
 static const char *hint_style_choice(const wui_tk_opt *o, size_t index)
 {
-    return mode_choice(o, index, true);
+    (void)o;
+    return mode_choice(index, true);
 }
 
 static const char *aa_mode_choice(const wui_tk_opt *o, size_t index)
 {
-    return mode_choice(o, index, false);
+    (void)o;
+    return mode_choice(index, false);
 }
 
 static bool parse_color(const wui_tk_opt *o, const char *val, void *field)

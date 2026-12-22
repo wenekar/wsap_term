@@ -8,6 +8,7 @@
 
 #include "app/app.h"
 #include "app/config/settings.h"
+#include "app/menubar.h"
 #include "app/style.h"
 #include "app/thumbnail.h"
 #include "session/latency_probe.h"
@@ -399,10 +400,13 @@ static bool settings_save(void *ud, const struct app_config *draft,
     return app_save_config(ud, draft, keys, count);
 }
 
-static void open_settings(struct app *a)
+void app_open_settings(struct app *a)
 {
     wui_tk_yasl_window *w = settings_find(&a->host);
     if (w) {
+#ifdef __APPLE__
+        app_menubar_raise(w);
+#endif
         wui_tk_yasl_window_redraw(w);
         return;
     }
@@ -430,7 +434,7 @@ static bool host_command(void *ud, wui_tk_yasl_window *w, wui_tk_command_id acti
     (void)w;
     switch (action) {
     case WUI_TK_COMMAND_SETTINGS:
-        open_settings(ud);
+        app_open_settings(ud);
         return true;
     default:
         return false;
@@ -741,6 +745,9 @@ void app_destroy(struct app *a)
     if (!a)
         return;
     wui_tk_yasl_debug_set_hooks(NULL);
+#ifdef __APPLE__
+    app_menubar_remove();
+#endif
     app_stop(a);
     wui_tk_yasl_host_reap(&a->host);
     if (a->renderer) {
@@ -808,6 +815,9 @@ int app_run(struct app *a)
     if (!app_watch_signals(a) ||
         !app_open_terminal(a, 0, NULL, (wui_tk_vec2i){0}))
         return 1;
+#ifdef __APPLE__
+    app_menubar_install(a);
+#endif
     wui_tk_yasl_debug_set_hooks(&(wui_tk_yasl_debug_hooks){
         .option_set = host_option_set, .ud = a,
     });

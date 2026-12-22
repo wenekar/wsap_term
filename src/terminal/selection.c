@@ -17,6 +17,18 @@ void selection_extend_to_pointer(const struct text_selection *s, struct wsap_vtc
     wsap_vtcore_select_extend(t, term_vec_from_geom(clamp_cell(t, s->pointer)), s->right_half);
 }
 
+int selection_autoscroll_lines(int y, int height, int cell_height)
+{
+    if (height <= 0 || cell_height <= 0 || (y > 0 && y < height - 1))
+        return 0;
+    int64_t distance = y <= 0 ? -(int64_t)y : (int64_t)y - (height - 1);
+    int64_t lines = 1 + distance / cell_height;
+    int page = height / cell_height;
+    if (lines > page)
+        lines = page > 0 ? page : 1;
+    return y <= 0 ? (int)lines : -(int)lines;
+}
+
 void selection_handle_pointer(struct text_selection *s, struct wsap_vtcore *t, wui_tk_vec2i cell,
                        bool right_half, wui_tk_ptr_kind kind, uint64_t time_ms)
 {

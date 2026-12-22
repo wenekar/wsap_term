@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,25 @@ static void selection_scroll_test(void)
     selected_text(t, "ccc\ndddd\ne");
     assert(tt_selected(t, 0, 1) && !tt_selected(t, 1, 1));
     wsap_vtcore_free(t);
+}
+
+static void autoscroll_lines_test(void)
+{
+    enum { HEIGHT = 480, CELL = 16, PAGE = HEIGHT / CELL };
+    assert(selection_autoscroll_lines(1, HEIGHT, CELL) == 0);
+    assert(selection_autoscroll_lines(HEIGHT / 2, HEIGHT, CELL) == 0);
+    assert(selection_autoscroll_lines(HEIGHT - 2, HEIGHT, CELL) == 0);
+    /* The pointer cannot pass the edge of a view that touches the edge of
+     * the screen, so the outermost pixel rows scroll too. */
+    assert(selection_autoscroll_lines(0, HEIGHT, CELL) == 1);
+    assert(selection_autoscroll_lines(HEIGHT - 1, HEIGHT, CELL) == -1);
+    assert(selection_autoscroll_lines(-CELL, HEIGHT, CELL) == 2);
+    assert(selection_autoscroll_lines(HEIGHT - 1 + 3 * CELL, HEIGHT, CELL) == -4);
+    assert(selection_autoscroll_lines(INT_MIN, HEIGHT, CELL) == PAGE);
+    assert(selection_autoscroll_lines(INT_MAX, HEIGHT, CELL) == -PAGE);
+    assert(selection_autoscroll_lines(-5, 0, CELL) == 0);
+    assert(selection_autoscroll_lines(-5, HEIGHT, 0) == 0);
+    assert(selection_autoscroll_lines(-5, CELL / 2, CELL) == 1);
 }
 
 static void selection_scrollback_test(void)
@@ -247,6 +267,7 @@ int main(void)
     selection_test(t);
     double_click_interval_test(t);
     selection_scroll_test();
+    autoscroll_lines_test();
     selection_scrollback_test();
     selection_cluster_test();
     selection_wide_line_columns();

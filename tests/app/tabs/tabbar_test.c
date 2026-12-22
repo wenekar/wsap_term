@@ -23,7 +23,6 @@
 #else
 #define TAB_BADGE "^"
 #endif
-#define CLOSE_MARK "\xc3\x97"
 
 #define MAX_ACTIONS 256
 #define MAX_TABS 64
@@ -289,6 +288,28 @@ static uint32_t first_rect_color(const wui_tk_scene *scene)
     return 0;
 }
 
+/* Returns the first icon stroke that the scene draws inside `box`, or NULL. */
+static const wui_tk_scene_op *find_icon(const wui_tk_scene *scene,
+                                        wui_tk_rect2i box)
+{
+    for (uint32_t i = 0; i < scene->op_count; i++)
+        if (scene->ops[i].kind == WUI_TK_OP_PATH &&
+            wui_tk_rect2i_contains(box, center(scene->ops[i].bounds_px)))
+            return &scene->ops[i];
+    return NULL;
+}
+
+/* Returns the fill that covers exactly `box`, or NULL. */
+static const wui_tk_scene_op *find_fill(const wui_tk_scene *scene,
+                                        wui_tk_rect2i box)
+{
+    for (uint32_t i = 0; i < scene->op_count; i++)
+        if (is_fill(&scene->ops[i]) &&
+            wui_tk_rect2i_eq(scene->ops[i].bounds_px, box))
+            return &scene->ops[i];
+    return NULL;
+}
+
 static bool scene_has_color(const wui_tk_scene *scene, uint32_t color)
 {
     for (uint32_t i = 0; i < scene->op_count; i++)
@@ -534,17 +555,18 @@ static void close_hover_crossfade_is_visible(void)
     setup(&f, 2, 220);
     show(&f, 2, 0);
     const wui_tk_scene *scene = build(&f);
+    wui_tk_rect2i close = close_rect(&f, 0);
     assert(find_text(scene, TAB_BADGE "1"));
-    assert(!find_text(scene, CLOSE_MARK));
+    assert(!find_icon(scene, close));
 
-    motion(&f, center(close_rect(&f, 0)), 1000);
+    motion(&f, center(close), 1000);
     assert(last(&f, WUI_TK_ACTION_HIGHLIGHT)->index == 0);
     assert(tick(&f, 1075));
     /* The close mark crossfades and the tab background fades. */
     assert(tick(&f, 1200));
     assert(!tick(&f, 1300));
     scene = build(&f);
-    assert(find_text(scene, CLOSE_MARK));
+    assert(find_icon(scene, close));
     assert(!find_text(scene, TAB_BADGE "1"));
     assert(scene_has_color(scene, 0xFFF38BA8u));
 
@@ -555,7 +577,7 @@ static void close_hover_crossfade_is_visible(void)
     assert(!tick(&f, 2300));
     scene = build(&f);
     assert(find_text(scene, TAB_BADGE "1"));
-    assert(!find_text(scene, CLOSE_MARK));
+    assert(!find_icon(scene, close));
     teardown(&f);
 }
 
@@ -1226,27 +1248,22 @@ static void new_tab_hover_animates(void)
     setup(&f, 2, 400);
     wui_tk_rect2i nr = new_tab_rect(&f);
     assert(nr.width > 0 && nr.height > 0);
-    int idle_circles = count_ops(build(&f), WUI_TK_OP_CIRCLE);
+    assert(find_icon(build(&f), nr) && !find_fill(build(&f), nr));
 
     motion(&f, center(nr), 1000);
     assert(wui_tk_surface_cursor(&f.surface) == WUI_TK_CURSOR_ARROW);
     assert(tick(&f, 1050));
-    const wui_tk_scene *scene = build(&f);
-    bool partial = false;
-    for (uint32_t i = 0; i < scene->op_count; i++) {
-        const wui_tk_scene_op *op = &scene->ops[i];
-        if (op->kind == WUI_TK_OP_CIRCLE && op->opacity > 0 && op->opacity < 255)
-            partial = true;
-    }
-    assert(partial);
+    const wui_tk_scene_op *fill = find_fill(build(&f), nr);
+    assert(fill && fill->opacity > 0 && fill->opacity < 255);
 
     assert(!tick(&f, 1200));
-    assert(count_ops(build(&f), WUI_TK_OP_CIRCLE) > idle_circles);
+    fill = find_fill(build(&f), nr);
+    assert(fill && fill->opacity == 255);
 
     motion(&f, (wui_tk_vec2i){ .x = 200, .y = 200 }, 2000);
     assert(tick(&f, 2050));
     assert(!tick(&f, 2200));
-    assert(count_ops(build(&f), WUI_TK_OP_CIRCLE) == idle_circles);
+    assert(!find_fill(build(&f), nr));
     teardown(&f);
 }
 
@@ -1461,7 +1478,7 @@ static void vertical_padding_is_clamped(void)
     wui_tk_css_sheet_destroy(&sheet);
 }
 
-static void chrome_glyphs_are_vertically_centered(void)
+static void tab_marks_are_vertically_centered(void)
 {
     struct fixture f;
     setup(&f, 2, 400);
@@ -1478,9 +1495,10 @@ static void chrome_glyphs_are_vertically_centered(void)
     motion(&f, center(close), 1000);
     assert(!tick(&f, 1300));
     scene = build(&f);
-    const wui_tk_scene_op *mark = find_text(scene, CLOSE_MARK);
+    const wui_tk_scene_op *mark = find_icon(scene, close);
     assert(mark);
-    assert(mark->bounds_px.y + mark->bounds_px.height / 2 == close_cy);
+    assert(center(mark->bounds_px).x == center(close).x &&
+           center(mark->bounds_px).y == close_cy);
     assert(lint(&f) == 0);
     teardown(&f);
 }
@@ -2308,7 +2326,7 @@ int main(void)
     close_tab_reflows_siblings();
     open_close_widths_are_continuous();
     vertical_padding_is_clamped();
-    chrome_glyphs_are_vertically_centered();
+    tab_marks_are_vertically_centered();
     separators_hide_next_to_hot_tabs();
     neighbor_slide_eases_on_drag();
     bar_reveal_animates_on_boundary();

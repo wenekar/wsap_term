@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -87,6 +88,111 @@ static void expect_arrows(char key, unsigned lines)
     expect_bytes(want, (size_t)lines * 3);
 }
 
+static void drag(wui_tk_pointer_kind kind, int x, int y)
+{
+    wui_tk_rect2i view = terminal_view_rect(app_tabs_active(test_window));
+    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(test_window);
+    wui_tk_surface_prepare(surface);
+    wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = kind, .pos = { .x = view.x + x, .y = view.y + y },
+    }, wui_tk_yasl_window_frame_time_ms(test_window));
+    wui_tk_surface_dispatch(surface, &event);
+}
+
+static int view_offset(const struct session *session)
+{
+    return wsap_vtcore_scrollback(session->term).offset;
+}
+
+/* Runs the loop until the view offset reaches `offset`. */
+static void wait_for_offset(struct session *session, int offset)
+{
+    uint64_t end = yasl_time_ns() + UINT64_C(10000000000);
+    while (view_offset(session) != offset) {
+        assert(yasl_time_ns() < end);
+        assert(yasl_loop_step(session->loop, 100) >= 0);
+    }
+}
+
+/* Runs the loop for `ms` milliseconds. */
+static void run_loop(struct session *session, unsigned ms)
+{
+    uint64_t end = yasl_time_ns() + ms * UINT64_C(1000000);
+    while (yasl_time_ns() < end)
+        assert(yasl_loop_step(session->loop, 10) >= 0);
+}
+
+/* A selection drag that holds the pointer outside the view keeps scrolling
+ * and selecting without more pointer events. */
+static void drag_outside_scrolls_test(struct session *session)
+{
+    char line[16];
+    for (int i = 0; i < 100; i++) {
+        snprintf(line, sizeof(line), "line%03d\r\n", i);
+        feed(session->term, line);
+    }
+    int total = wsap_vtcore_scrollback(session->term).total;
+    int height = terminal_view_rect(app_tabs_active(test_window)).height;
+    assert(total > 50 && view_offset(session) == 0);
+
+    drag(WUI_TK_POINTER_PRESS, 1, height / 2);
+    drag(WUI_TK_POINTER_MOTION, 1, height / 3);
+    run_loop(session, 120);
+    assert(view_offset(session) == 0);
+
+    drag(WUI_TK_POINTER_MOTION, 1, -100);
+    wait_for_offset(session, total);
+    char *text = wsap_vtcore_selection_text(session->term);
+    assert(text && !strncmp(text, "line000\nline001\n", 16));
+    wsap_vtcore_text_free(text);
+
+    /* The steps end at the oldest line, and a drag to the other side starts
+     * them again. */
+    run_loop(session, 120);
+    drag(WUI_TK_POINTER_MOTION, 1, height + 100);
+    wait_for_offset(session, 0);
+
+    /* A pointer that returns to the view stops the steps. */
+    drag(WUI_TK_POINTER_MOTION, 1, -1);
+    wait_for_offset(session, 1);
+    drag(WUI_TK_POINTER_MOTION, 1, height / 2);
+    int offset = view_offset(session);
+    run_loop(session, 120);
+    assert(view_offset(session) == offset);
+
+    /* A release outside the view stops the steps and keeps the selection. */
+    drag(WUI_TK_POINTER_MOTION, 1, -1);
+    wait_for_offset(session, offset + 1);
+    drag(WUI_TK_POINTER_RELEASE, 1, -1);
+    offset = view_offset(session);
+    run_loop(session, 120);
+    assert(view_offset(session) == offset);
+    assert(wsap_vtcore_has_selection(session->term));
+
+    /* A drag that loses the pointer capture stops too. */
+    drag(WUI_TK_POINTER_PRESS, 1, height / 2);
+    drag(WUI_TK_POINTER_MOTION, 1, -1);
+    wui_tk_surface_cancel_capture(wui_tk_yasl_ui_surface(test_window));
+    run_loop(session, 120);
+    assert(view_offset(session) == offset);
+    wsap_vtcore_select_clear(session->term);
+    wsap_vtcore_scroll_to(session->term, 0);
+}
+
+/* Select All takes the scrollback and the screen, and the view stays. */
+static void select_all_takes_the_scrollback_test(struct session *session)
+{
+    assert(wsap_vtcore_scrollback(session->term).total > 50);
+    wsap_vtcore_scroll_to(session->term, 7);
+    terminal_select_all(app_tabs_active(test_window));
+    assert(view_offset(session) == 7);
+    char *text = wsap_vtcore_selection_text(session->term);
+    assert(text && !strncmp(text, "line000\n", 8) && strstr(text, "line099"));
+    wsap_vtcore_text_free(text);
+    wsap_vtcore_select_clear(session->term);
+    wsap_vtcore_scroll_to(session->term, 0);
+}
+
 /* Mode 1007 sends a cursor key for each wheel line. A large line count is
  * split into chunks and is not truncated. */
 int main(void)
@@ -104,6 +210,9 @@ int main(void)
     assert(app_tabs_new(w));
     struct session *session = terminal_session(app_tabs_active(w));
     assert(session);
+
+    drag_outside_scrolls_test(session);
+    select_all_takes_the_scrollback_test(session);
 
     assert(pipe(scroll_pipe) == 0);
     for (int i = 0; i < 2; i++)

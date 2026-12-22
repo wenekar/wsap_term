@@ -15,6 +15,7 @@ test_cases = [
     ['session-exit-order-test', files('session/exit_order_test.c'), [session_lib], deps],
     ['session-drain-flood-test', files('session/drain_flood_test.c'), [session_lib], deps],
     ['app-reload-test', files('app/reload_test.c'), [app_lib], deps],
+    ['app-menubar-test', files('app/menubar_test.c'), [app_lib], deps],
     ['app-input-reload-test', files('app/input_reload_test.c'), [app_lib], deps],
     ['latency-probe-test', files('app/latency_probe_test.c'), [latency_probe_lib], [thread_dep]],
     ['drop-test', files('terminal/drop_test.c'), [app_lib], deps],
@@ -177,7 +178,9 @@ if system == 'darwin'
     test_cases += [['window-pacing-test', files('app/window_pacing_test.m'), [app_lib], deps]]
     test_cases += [['render-gpu-slot-test', files('render/gpu_slot_test.m'), [render_term_lib], deps]]
     test_cases += [['metal-render-test', files('render/metal_render_test.m'), [render_term_lib], deps]]
-    standalone_tests += ['window-pacing-test', 'render-gpu-slot-test', 'metal-render-test']
+    test_cases += [['app-menubar-cocoa-test', files('app/menubar_cocoa_test.m'), [app_lib], deps]]
+    standalone_tests += ['window-pacing-test', 'render-gpu-slot-test', 'metal-render-test',
+                         'app-menubar-cocoa-test']
 endif
 if has_vulkan
     test_cases += [['vulkan-render-test', files('render/vulkan_render_test.c'), [render_term_lib], deps]]
