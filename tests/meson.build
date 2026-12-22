@@ -53,7 +53,7 @@ test_cases = [
     ['resize-alloc-test', files('render/resize_alloc_test.c'), [render_term_lib], deps],
     ['window-compose-test', files('render/compose_test.c'), [render_term_lib], deps],
     font_backend == 'coretext'
-        ? ['font-coretext-test', files('render/coretext_test.m'), [render_term_lib], deps]
+        ? ['font-coretext-test', files('render/coretext_test.c'), [render_term_lib], deps]
         : ['font-test', files('render/font_test.c'), [render_term_lib], deps],
     ['unicode-parity-test', files('terminal/unicode_parity_test.c'), [terminal_lib], deps],
     ['window-debug-server-test', files('app/debug_server_test.c'), [app_lib], deps],
