@@ -7,7 +7,7 @@ source tools/ci/toolchain.sh
 
 if [[ "$(uname -s)" == Darwin ]]; then
     meson setup --wipe build-homebrew --buildtype=release -Doptimization=3 -Db_lto=true -Disa=native
-    meson compile -C build-homebrew install-targets
+    meson compile --ninja-args=-k0 -C build-homebrew install-targets
 fi
 
 # With LTO, each test binary gets a whole-program link. Test without LTO.
@@ -19,5 +19,5 @@ meson setup --wipe build/ci \
     -Dbenchmarks=false \
     -Dintegration_tests=false
 python3 tools/dev/dirgraph.py build
-meson compile -C build/ci
+meson compile --ninja-args=-k0 -C build/ci
 meson test -C build/ci --print-errorlogs
