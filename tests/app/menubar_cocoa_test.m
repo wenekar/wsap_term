@@ -39,7 +39,7 @@ int main(void)
         app_menubar_install(app.app);
 
         size_t count = 0;
-        app_menubar_menus(&count);
+        const struct app_menu *menus = app_menubar_menus(&count);
         assert(NSApp.mainMenu.numberOfItems == (NSInteger)count);
         assert(NSApp.windowsMenu == submenu(@"Window"));
         assert(NSApp.helpMenu == submenu(@"Help"));
@@ -63,7 +63,8 @@ int main(void)
         }
 
         test_app_fini(&app);
-        assert(!NSApp.mainMenu);
+        for (size_t i = 0; i < count; i++)
+            assert(!submenu(@(menus[i].title)));
     }
     puts("PASS: macOS menu bar tests");
     return 0;

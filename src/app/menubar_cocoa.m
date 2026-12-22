@@ -187,7 +187,8 @@ void app_menubar_remove(void)
     if (!menu_bar)
         return;
     @autoreleasepool {
-        NSApp.mainMenu = nil;
+        /* macOS 26 still reports a main menu after an assignment of nil. */
+        NSApp.mainMenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
         [menu_bar release];
         menu_bar = nil;
     }
