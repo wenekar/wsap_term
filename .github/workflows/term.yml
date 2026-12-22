@@ -43,7 +43,7 @@ jobs:
             cxx: g++
             kitty: enabled
           - name: macOS Clang
-            os: macos-14
+            os: macos-15
             cc: clang
             cxx: clang++
             kitty: disabled

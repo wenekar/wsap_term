@@ -26,10 +26,12 @@ Linux builds require these additional packages:
 
 For Vulkan GPU rendering, Linux builds also require:
 
-- Vulkan 1.3 headers and loader (`libvulkan-dev`)
+- Vulkan headers 1.4.353 or later
+- The Vulkan loader (`libvulkan-dev`)
 - The `glslc` shader compiler
 
-If Vulkan 1.3 or `glslc` is missing, the build falls back to the CPU renderer.
+The headers of some distributions are older, such as those of Ubuntu 24.04. Install [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) from source there.
+If the headers or `glslc` are missing, the build falls back to the CPU renderer. At run time, the GPU renderer requires a Vulkan 1.3 driver.
 
 ### macOS prerequisites
 

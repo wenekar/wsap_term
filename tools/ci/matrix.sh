@@ -4,8 +4,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-unset LD_PRELOAD DYLD_INSERT_LIBRARIES
-export WSAP_NO_PRELOAD=1
+source tools/ci/toolchain.sh
 
 meson setup --wipe build/ci-x11 \
     --buildtype=release \

@@ -19,6 +19,7 @@ The script configures a release build in `build/ci`.
 It uses the default CPU target of the compiler.
 It disables LTO to avoid whole-program links for each test binary.
 The script checks the include graph, builds the app, and runs regular tests.
+Both scripts load the compiler selection from `tools/ci/toolchain.sh`.
 The Linux run includes the Kitty parser tests.
 CI does not run benchmarks, but the Linux job runs `bash tools/ci/matrix.sh` after `tools/ci/build.sh`.
 The script compiles a `benchmarks=true` configuration in `build/ci-bench`.
@@ -31,7 +32,7 @@ The workflow also runs a ten-minute `libFuzzer` run on Linux.
 
 ## macOS runner
 
-The macOS job runs on `macos-14` (Apple Silicon).
+The macOS job runs on `macos-15` (Apple Silicon).
 It installs these Homebrew packages:
 
 ```sh
@@ -53,7 +54,7 @@ It installs GCC 14, Wayland libraries, HarfBuzz, ICU, FreeType, and fonts.
 It also installs `libvulkan-dev` and `glslc` to build and test the Vulkan renderer.
 The fonts are JetBrains Mono, DejaVu, Noto, Noto CJK, and Noto Color Emoji.
 It uses the CMake and Ninja tools of the runner image.
-It installs Meson with pip and compiles yyjson from source.
+It installs Meson with pip, and yyjson and the Vulkan headers from source.
 It updates the stable Rust toolchain for the AccessKit source fallback.
 Both jobs build the pinned AccessKit C library with Meson.
 The runner keeps the default fontconfig settings of the image.

@@ -48,7 +48,7 @@ defaults:
 jobs:
   macos:
     name: macOS build and tests
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -124,6 +124,11 @@ jobs:
           cmake --build /tmp/yyjson/build
           sudo cmake --install /tmp/yyjson/build
           sudo ldconfig
+      - name: Install Vulkan headers
+        run: |
+          git clone --depth 1 --branch v1.4.353 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vulkan-headers
+          cmake -S /tmp/vulkan-headers -B /tmp/vulkan-headers/build
+          sudo cmake --install /tmp/vulkan-headers/build
       - name: Build and test
         run: bash tools/ci/build.sh
       - name: Build the app configure matrix
