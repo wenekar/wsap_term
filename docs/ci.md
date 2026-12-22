@@ -27,6 +27,7 @@ Both scripts load the compiler selection from `tools/ci/toolchain.sh`.
 A compile error does not stop the remaining compile steps, so one run reports every compile error.
 CI does not run display integration tests.
 Each job uploads Meson logs and keeps them for seven days.
+The macOS job also uploads crash reports.
 
 `.github/workflows/term.yml` builds and tests the standalone terminal core in `subprojects/term` on Linux and macOS runners.
 The workflow also runs a ten-minute `libFuzzer` run on Linux.
