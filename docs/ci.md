@@ -33,7 +33,7 @@ The workflow also runs a ten-minute `libFuzzer` run on Linux.
 
 ## macOS runner
 
-The macOS job runs on `macos-15` (Apple Silicon).
+The macOS job runs on `macos-26` (Apple Silicon).
 It installs these Homebrew packages:
 
 ```sh
