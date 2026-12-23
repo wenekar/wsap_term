@@ -727,6 +727,9 @@ static struct app *app_new(int argc, char **argv, bool gpu_first, int *status)
                           });
     wui_tk_yasl_host_set_fonts(&a->host, a->fonts);
     wui_tk_look_set_listener(&a->look, look_changed, a);
+    /* A quit ends the running shells without a question, so a refusal would
+     * cancel a macOS logout and still save nothing. */
+    yasl_set_quit_ready(true);
     return a;
 }
 

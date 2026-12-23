@@ -54,6 +54,8 @@ struct app_tab_content_ops {
     /* Tells the content that the UI removed it from the display. */
     void (*unmount)(void *content);
     void (*paste)(void *content, const char *text, size_t len);
+    /* Pastes copied files. `paths` lists absolute paths, one per line. */
+    void (*paste_files)(void *content, const char *paths, size_t len);
     /* Pastes the file list of a drop event. */
     void (*drop_files)(void *content, const char *data, size_t len);
     /* Shows or hides the file drop highlight of the content. */

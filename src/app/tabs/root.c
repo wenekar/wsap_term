@@ -196,9 +196,13 @@ static bool root_event(wui_tk_widget *widget, const wui_tk_ui_event *event)
     switch (event->kind) {
     case WUI_TK_EVENT_PASTE: {
         const struct app_tab *entry = app_tabs_entry(tabs, tabs->active);
-        if (entry && entry->content && entry->ops->paste)
-            entry->ops->paste(entry->content, event->data.text.data,
-                              event->data.text.len);
+        if (!entry || !entry->content)
+            return true;
+        void (*paste)(void *, const char *, size_t) =
+            event->flags & WUI_TK_PASTE_FILE_PATHS ? entry->ops->paste_files
+                                                   : entry->ops->paste;
+        if (paste)
+            paste(entry->content, event->data.text.data, event->data.text.len);
         return true;
     }
     case WUI_TK_EVENT_DROP_FILES: {

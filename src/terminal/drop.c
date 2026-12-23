@@ -272,6 +272,42 @@ static int hex(char c)
     return -1;
 }
 
+/* Appends the quoted `path` to `out` at *used, after a space when `out` holds a
+ * path already. Skips a path that cannot be quoted. */
+static void append_quoted(char *out, size_t *used, const char *path)
+{
+    char *quoted = terminal_quote_path(path);
+    if (!quoted)
+        return;
+    size_t len = strlen(quoted);
+    if (*used)
+        out[(*used)++] = ' ';
+    memcpy(out + *used, quoted, len);
+    *used += len;
+    free(quoted);
+}
+
+char *terminal_quote_path_lines(const char *data, size_t len)
+{
+    if (!data || len > WUI_TK_TEXT_LIMIT_INPUT) return NULL;
+    /* A path of n bytes takes at most 4n + 3 bytes with its quotes and space. */
+    char *out = calloc(len * 7 + 1, 1);
+    char *line = malloc(len + 1);
+    size_t used = 0;
+    for (size_t start = 0; out && line && start < len;) {
+        const char *end = memchr(data + start, '\n', len - start);
+        size_t n = end ? (size_t)(end - data) - start : len - start;
+        memcpy(line, data + start, n);
+        line[n] = 0;
+        if (strlen(line) == n)
+            append_quoted(out, &used, line);
+        start += n + 1;
+    }
+    free(line);
+    if (!used) { free(out); return NULL; }
+    return out;
+}
+
 char *terminal_quote_uri_list(const char *data, size_t len)
 {
     if (!data || len > WUI_TK_TEXT_LIMIT_INPUT) return NULL;
@@ -297,16 +333,8 @@ char *terminal_quote_uri_list(const char *data, size_t len)
                     decoded[n++] = (char)c;
                 }
                 decoded[n] = 0;
-                if (strlen(decoded) == n) {
-                    char *quoted = terminal_quote_path(decoded);
-                    if (quoted) {
-                        size_t qlen = strlen(quoted);
-                        if (used) out[used++] = ' ';
-                        memcpy(out + used, quoted, qlen);
-                        used += qlen;
-                        free(quoted);
-                    }
-                }
+                if (strlen(decoded) == n)
+                    append_quoted(out, &used, decoded);
                 free(decoded);
             }
         }

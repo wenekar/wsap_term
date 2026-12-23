@@ -18,6 +18,11 @@ char *terminal_quote_path(const char *path);
  * path. The caller frees the result. */
 char *terminal_quote_uri_list(const char *data, size_t len);
 
+/* Turns a list of paths, one per line, into quoted paths separated by spaces.
+ * A path that terminal_quote_path() refuses is skipped. Returns NULL when no
+ * path remains. The caller frees the result. */
+char *terminal_quote_path_lines(const char *data, size_t len);
+
 /* Joins the lines of a URI list with one space. It skips comment lines and
  * blank lines, and it trims the spaces and tabs at the end of a line. Returns
  * NULL when no line holds text. The caller frees the result. */

@@ -49,6 +49,15 @@ static void wrap_paste(void *content, const char *text, size_t len)
     app_terminal_content_ops.paste(content, text, len);
 }
 
+static int file_pastes;
+
+static void wrap_paste_files(void *content, const char *paths, size_t len)
+{
+    file_pastes++;
+    snprintf(last_paste, sizeof last_paste, "%.*s", (int)len, paths);
+    app_terminal_content_ops.paste_files(content, paths, len);
+}
+
 static int file_drops;
 static bool hover_on;
 
@@ -89,6 +98,7 @@ static wui_tk_yasl_window *open_window(struct app *app)
 {
     ops = app_terminal_content_ops;
     ops.paste = wrap_paste;
+    ops.paste_files = wrap_paste_files;
     ops.drop_files = wrap_drop_files;
     ops.drop_hover = wrap_drop_hover;
     wui_tk_yasl_window *w = wui_tk_yasl_window_create(
@@ -108,6 +118,7 @@ static wui_tk_yasl_window *open_window(struct app *app)
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
     pastes = 0;
     last_paste[0] = 0;
+    file_pastes = 0;
     file_drops = 0;
     hover_on = false;
     memset(highlights, 0, sizeof highlights);
@@ -198,13 +209,19 @@ static void focus_state(wui_tk_yasl_window *w, int state)
     assert(wui_tk_surface_focused(s) == widget);
 }
 
-static void clipboard(wui_tk_yasl_window *w, const char *text)
+static void clipboard_content(wui_tk_yasl_window *w, const char *text,
+                              enum yasl_clipboard_content content)
 {
     wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = YASL_EVENT_CLIPBOARD, .action = YASL_TRANSFER_OK,
-        .text = text, .length = strlen(text),
+        .text = text, .length = strlen(text), .clipboard.content = content,
     });
     drain(w);
+}
+
+static void clipboard(wui_tk_yasl_window *w, const char *text)
+{
+    clipboard_content(w, text, YASL_CLIPBOARD_TEXT);
 }
 
 /* A file drag over the terminal loses its LEAVE, as when its source dies.
@@ -241,6 +258,21 @@ static void plain_paste_reaches_the_terminal_test(void)
 
     clipboard(w, "p1");
     assert(pastes == 1 && !strcmp(last_paste, "p1"));
+
+    wui_tk_yasl_window_close(w);
+    test_app_fini(&a);
+}
+
+/* Copied files take the path that quotes them, and never the plain paste,
+ * which would send each line break as Return. */
+static void file_paste_is_quoted_test(void)
+{
+    struct test_app a;
+    test_app_init(&a, "/bin/cat", viewport);
+    wui_tk_yasl_window *w = open_window(a.app);
+
+    clipboard_content(w, "/tmp/a b\n/tmp/c", YASL_CLIPBOARD_FILE_PATHS);
+    assert(file_pastes == 1 && !pastes && !strcmp(last_paste, "/tmp/a b\n/tmp/c"));
 
     wui_tk_yasl_window_close(w);
     test_app_fini(&a);
@@ -452,6 +484,7 @@ int main(void)
 {
     palette_paste_after_a_lost_drag_test();
     plain_paste_reaches_the_terminal_test();
+    file_paste_is_quoted_test();
     text_drop_on_the_terminal_reaches_it_test();
     text_drop_on_the_tab_bar_pastes_into_the_terminal_test();
     drop_on_the_scroll_bar_reaches_the_terminal_test();

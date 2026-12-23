@@ -177,13 +177,22 @@ static void content_paste(void *content, const char *text, size_t len)
     terminal_paste(content, text, len);
 }
 
+/* Pastes `text` and frees it. NULL pastes nothing. */
+static void paste_owned(void *content, char *text)
+{
+    if (text)
+        terminal_paste(content, text, strlen(text));
+    free(text);
+}
+
+static void content_paste_files(void *content, const char *paths, size_t len)
+{
+    paste_owned(content, terminal_quote_path_lines(paths, len));
+}
+
 static void content_drop_files(void *content, const char *data, size_t len)
 {
-    char *text = terminal_quote_uri_list(data, len);
-    if (text) {
-        terminal_paste(content, text, strlen(text));
-        free(text);
-    }
+    paste_owned(content, terminal_quote_uri_list(data, len));
 }
 
 static void content_drop_hover(void *content, bool over)
@@ -286,6 +295,7 @@ const struct app_tab_content_ops app_terminal_content_ops = {
     .focus = content_focus,
     .unmount = content_unmount,
     .paste = content_paste,
+    .paste_files = content_paste_files,
     .drop_files = content_drop_files,
     .drop_hover = content_drop_hover,
     .shortcut = content_shortcut,

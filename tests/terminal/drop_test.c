@@ -17,5 +17,16 @@ int main(void)
     path = terminal_quote_uri_list(uris, strlen(uris));
     assert(path && strcmp(path, "'/tmp/a b.txt' '/tmp/b'\\''s.txt'") == 0);
     free(path);
+
+    const char *lines = "/tmp/a b\n\n/tmp/it's\n/tmp/tab\there\n/tmp/$(id);rm";
+    path = terminal_quote_path_lines(lines, strlen(lines));
+    assert(path && strcmp(path, "'/tmp/a b' '/tmp/it'\\''s' '/tmp/$(id);rm'") == 0);
+    free(path);
+    /* Paths of quotes only need the most space. */
+    path = terminal_quote_path_lines("'\n'\n'", 5);
+    assert(path && strcmp(path, "''\\''' ''\\''' ''\\'''") == 0);
+    free(path);
+    assert(!terminal_quote_path_lines("\n\n", 2));
+    assert(!terminal_quote_path_lines("/tmp/a\0b", 8));
     return 0;
 }
