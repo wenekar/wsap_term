@@ -26,10 +26,19 @@
 #include <assert.h>
 #include <dirent.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#if defined(__SANITIZE_THREAD__)
+#define RENDER_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define RENDER_TEST_TSAN 1
+#endif
+#endif
 
 static wui_tk_renderer *test_renderer(void)
 {
@@ -164,6 +173,13 @@ static void renderer_lifecycle_test(void)
 }
 
 #ifdef __linux__
+#ifdef RENDER_TEST_TSAN
+static void *tsan_warmup_thread(void *arg)
+{
+    return arg;
+}
+#endif
+
 static int live_thread_count(void)
 {
     DIR *d = opendir("/proc/self/task");
@@ -244,6 +260,12 @@ static void worker_pool_lifecycle_test(void)
     assert(want && got);
     test_render_paint_full(want, w, h, true, t);
 #ifdef __linux__
+#ifdef RENDER_TEST_TSAN
+    /* ThreadSanitizer spawns a persistent runtime thread on the first pthread_create call. */
+    pthread_t warmup;
+    assert(pthread_create(&warmup, NULL, tsan_warmup_thread, NULL) == 0);
+    assert(pthread_join(warmup, NULL) == 0);
+#endif
     int before = settled_thread_count();
 #endif
     for (int round = 0; round < 3; round++) {
