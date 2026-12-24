@@ -275,6 +275,23 @@ if window_system == 'wayland' and get_option('fastpty')
 endif
 
 if get_option('integration_tests')
+    foreach compositor : ['weston', 'sway']
+        test(
+            compositor == 'weston' ? 'headless-debug-test' : 'headless-debug-sway-test',
+            python,
+            args: [
+                files('app/integration/headless_debug_test.py'),
+                files('../scripts/wsap-headless-debug'),
+                program,
+                compositor,
+            ],
+            depends: [program],
+            env: test_env,
+            workdir: meson.project_build_root(),
+            suite: 'integration',
+            timeout: 90,
+        )
+    endforeach
     wayland_scanner = find_program('wayland-scanner', native: true)
     protocol_src = {}
     foreach protocol : ['virtual-keyboard-unstable-v1', 'wlr-virtual-pointer-unstable-v1']
@@ -316,7 +333,10 @@ if get_option('integration_tests')
     # timeout.
     integration_cases = [
         ['tab-drag-test', bash, files('app/integration/tab_drag_test.sh'), [preload, vptr],
-            {'VPTR': vptr.full_path()} + use_preload_env, 120],
+            {
+                'VPTR': vptr.full_path(),
+                'WSAP_HEADLESS_RUNTIME_BASE': meson.project_build_root(),
+            } + use_preload_env, 120],
         ['key-repeat-test', python, [display_wake_test, 'repeat'], [vkbd], vkbd_env, 60],
         ['clipboard-paste-test', python, [display_wake_test, 'paste'], [vkbd], vkbd_env, 60],
         ['frame-pacing-test', python, files('app/integration/frame_pacing_test.py'), [], {}, 60],

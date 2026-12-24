@@ -156,7 +156,8 @@ Reports go in `benchmarks/`.
 | Tool | Purpose |
 | --- | --- |
 | `benchmarks/run-termbench.sh [size] [test]` | Run termbench in the terminal. |
-| `benchmarks/run-termbench-headless.sh` | Compare builds on one headless Linux host. |
+| `benchmarks/run-termbench-headless.sh` | Run the live benchmark under private headless Sway. Set `WSAP_BUILD_DIR` to select a build directory other than `build/`. |
+| `python3 tools/dev/with_sway.py -- COMMAND [ARGS]` | Run a command with private Wayland and Sway IPC sockets. Pass `--config PATH` before `--` to use a custom Sway configuration. |
 | `tools/ab.sh CASE N BIN_A BIN_B` | Alternate benchmark runs and report medians. |
 | `tools/analyze.sh` | Run static checks. |
 | `python3 tools/dev/dirgraph.py build` | Check library dependencies. |

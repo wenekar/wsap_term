@@ -8,6 +8,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/dev'))
+from headless_wayland import headless_env, stop_process, sway_command, wait_for_socket, wlroots_env
+
 
 def wait_for(predicate, timeout):
     deadline = time.monotonic() + timeout
@@ -55,29 +58,17 @@ class HeadlessSway:
     def _start(self):
         self.directory = tempfile.TemporaryDirectory(prefix='wsap-sway-')
         self.work = Path(self.directory.name)
-        self.env = dict(os.environ, XDG_RUNTIME_DIR=self.directory.name,
-                        WLR_BACKENDS='headless', WLR_LIBINPUT_NO_DEVICES='1',
-                        WLR_RENDERER='pixman', WSAP_CONFIG='NONE')
+        self.env = headless_env(self.work)
+        self.env['WSAP_CONFIG'] = 'NONE'
         self.env.pop('LD_PRELOAD', None)
-        self.env.pop('WAYLAND_DISPLAY', None)
         self.log = (self.work / 'test.log').open('w+')
-        sway = self.spawn(['sway', '--unsupported-gpu', '-c', '/dev/null'])
-        sockets = []
-        found = lambda: sockets.extend(p for p in self.work.glob('wayland-*') if p.is_socket()) or sockets
-        if not wait_for(lambda: bool(found()) or sway.poll() is not None, 5) or not sockets:
-            raise RuntimeError('headless Sway failed')
-        self.env['WAYLAND_DISPLAY'] = sockets[0].name
+        sway = self.spawn(sway_command(), env=wlroots_env(self.env))
+        self.env['WAYLAND_DISPLAY'] = wait_for_socket(sway, self.work).name
         return self
 
     def __exit__(self, kind, value, trace):
         for process in reversed(self.processes):
-            if process.poll() is None:
-                process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            stop_process(process)
         if self.log:
             if kind is not None:
                 self.log.flush()

@@ -54,7 +54,7 @@ option(
     'integration_tests',
     type: 'boolean',
     value: false,
-    description: 'Register tests requiring headless Sway and external tools',
+    description: 'Register tests requiring headless Wayland compositors or other external tools',
 )
 option(
     'kitty_tests',

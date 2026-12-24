@@ -5,24 +5,27 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 BIN="${BIN:-$ROOT/build/bin/wsap_term}"
 VPTR="${VPTR:-$ROOT/build/tests/virtual-pointer}"
 
-command -v sway >/dev/null || { echo "SKIP: sway is not installed"; exit 77; }
-command -v python3 >/dev/null || { echo "SKIP: python3 is not installed"; exit 77; }
+if [[ "${1:-}" != --under-sway ]]; then
+	command -v python3 >/dev/null || { echo "SKIP: python3 is not installed"; exit 77; }
+	unset LD_PRELOAD
+	exec python3 "$ROOT/tools/dev/with_sway.py" \
+		--config "$ROOT/tests/app/integration/tab_drag_sway.conf" \
+		--runtime-base "${WSAP_HEADLESS_RUNTIME_BASE:-$ROOT/build}" \
+		-- bash "$0" --under-sway
+fi
 
-TMP="$(mktemp -d)"
-export XDG_RUNTIME_DIR="$TMP"
-unset WAYLAND_DISPLAY SWAYSOCK LD_PRELOAD
-SWAY_PID=""
+TMP="${XDG_RUNTIME_DIR:?}"
 PI_PID=""
 VP_PID=""
 
 cleanup() {
 	[[ -n "${VP_PID:-}" ]] && kill -TERM "$VP_PID" 2>/dev/null
 	[[ -n "${PI_PID:-}" ]] && kill -TERM "$PI_PID" 2>/dev/null
-	[[ -n "${SWAY_PID:-}" ]] && kill -TERM "$SWAY_PID" 2>/dev/null
 	wait 2>/dev/null
-	rm -rf "$TMP"
 }
 trap cleanup EXIT
+
+dbg() { WSAP_DEBUG_SOCKET="$TMP/dbg.sock" python3 "$ROOT/scripts/wsap-debug" "$@"; }
 
 fail() {
 	echo "FAIL: $1"
@@ -32,30 +35,6 @@ fail() {
 	cat "$TMP/pi.log"
 	exit 1
 }
-
-cat >"$TMP/sway.conf" <<'EOF'
-output * resolution 1600x1000 position 0 0
-default_border none
-default_floating_border none
-for_window [app_id=".*"] floating enable
-focus_follows_mouse no
-EOF
-
-BEFORE="$(ls "$XDG_RUNTIME_DIR" | sort)"
-WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
-	sway --unsupported-gpu -c "$TMP/sway.conf" >"$TMP/sway.log" 2>&1 &
-SWAY_PID=$!
-SOCK=""
-for _ in $(seq 1 50); do
-	SOCK="$(ls "$XDG_RUNTIME_DIR" | sort | comm -13 <(printf '%s\n' "$BEFORE") \
-		- | grep -oE '^wayland-[0-9]+$' | tail -1)"
-	[[ -n "$SOCK" ]] && break
-	sleep 0.1
-done
-[[ -n "$SOCK" ]] || fail "headless sway did not start"
-export WAYLAND_DISPLAY="$SOCK"
-export SWAYSOCK="$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$SWAY_PID.sock"
-for _ in $(seq 1 50); do [[ -S "$SWAYSOCK" ]] && break; sleep 0.1; done
 
 coproc VP { exec "$VPTR" 1600 1000 2>"$TMP/vp.log"; }
 VP_PID=$VP_PID
@@ -68,7 +47,6 @@ PI_PID=$!
 for _ in $(seq 1 50); do [[ -S "$TMP/dbg.sock" ]] && break; sleep 0.1; done
 [[ -S "$TMP/dbg.sock" ]] || fail "the terminal did not open its inspector socket"
 
-dbg() { WSAP_DEBUG_SOCKET="$TMP/dbg.sock" python3 "$ROOT/scripts/wsap-debug" "$@"; }
 tabs() {
 	dbg windows | python3 -c 'import json,sys; print(" ".join(str(w["tabs"]) for w in json.load(sys.stdin)))'
 }

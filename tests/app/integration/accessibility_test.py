@@ -131,6 +131,8 @@ def run_session_with_bus():
     Atspi.set_timeout(1000, 1000)
     try:
         with HeadlessSway() as sway:
+            # The shared launcher strips session endpoints; use the private bus started by this test.
+            sway.env['DBUS_SESSION_BUS_ADDRESS'] = os.environ['DBUS_SESSION_BUS_ADDRESS']
             sway.env['WSAP_RENDER_GPU'] = '0'
             debug = sway.work / 'accessibility.sock'
             terminal = sway.terminal(
@@ -211,7 +213,7 @@ def write_dbus_config(directory):
         '<busconfig>\n'
         '  <type>session</type>\n'
         '  <keep_umask/>\n'
-        '  <listen>unix:tmpdir=/tmp</listen>\n'
+        f'  <listen>unix:tmpdir={escape(str(directory))}</listen>\n'
         '  <auth>EXTERNAL</auth>\n'
         f'{servicedir_xml}\n'
         '  <policy context="default">\n'

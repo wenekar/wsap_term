@@ -46,20 +46,47 @@ Enter one command per line.
 
 ### Headless runs
 
-The inspector does not need a desktop session.
-The headless backend of Weston is sufficient.
-Injected input does not need an input seat:
+`scripts/wsap-headless-debug` starts a private Wayland compositor and terminal, reads inspector commands from standard input, and stops both processes when the input ends. Run it after building `wsap_term`:
 
 ```sh
-weston --backend=headless --renderer=pixman --width=1400 --height=900 \
-       --socket=wsap-headless --idle-time=0 &
-WAYLAND_DISPLAY=wsap-headless build/bin/wsap_term --debug-socket /tmp/wsap.sock &
-scripts/wsap-debug shortcut new_tab ";" frame ";" screenshot /tmp/tabs.png
+scripts/wsap-headless-debug --out-dir build/tab-probe -- --renderer cpu <<'EOF'
+frame
+shortcut new_tab
+frame
+screenshot tabs.png
+EOF
 ```
 
-Native popups require an input seat.
-For this reason, menus open inline on a headless compositor.
-Use a desktop session to inspect native popups with `-p LEVEL`.
+| Option | Behavior |
+|---|---|
+| `--out-dir DIR` | Creates a new directory for logs and screenshots. Relative paths in terminal arguments and inspector commands resolve from this directory. |
+| `--compositor weston\|sway\|wlroots` | Selects the compositor. Defaults to Weston. Use `wlroots` with a custom command. |
+| `--weston-renderer pixman\|gl` | Selects the Weston renderer. Defaults to Pixman. |
+| `--wlroots-command COMMAND` | Supplies the compositor and its arguments in custom `wlroots` mode. The runner splits quoted arguments without invoking a shell. |
+| `--wlroots-renderer pixman\|gles2\|vulkan` | Selects the renderer for Sway or a custom wlroots compositor. Defaults to Pixman. |
+| `--wlroots-socket GLOB` | Selects the Wayland socket inside the private runtime directory. Defaults to `wayland-*`. |
+| `--bin PATH` | Selects the terminal executable. Defaults to `build/bin/wsap_term` in this checkout. |
+| `-- ARGS` | Passes arguments to the terminal. The runner disables the user's terminal configuration unless the arguments select a configuration. |
+
+Pass one inspector command per line. The runner ignores blank lines and `#` comments. `sleep SECONDS` pauses replay for up to 60 seconds. Other lines go directly to the inspector, without shell evaluation. Successful command results appear as JSON on standard output. If a command fails, the runner exits nonzero and leaves the compositor log, `app.out`, `app.err`, and `debug.log` in the output directory.
+
+Injected input does not require an input seat. Native popups do: without a seat, menus open inline. Use a desktop session to inspect native popups with `-p LEVEL`.
+
+Custom wlroots mode supplies the headless backend, renderer, and input-device environment settings. The compositor must support headless startup and create its socket in the private runtime directory. Supply any compositor-specific startup flags or configuration in `--wlroots-command`. For example, Gamescope uses different startup flags and a different socket name:
+
+```sh
+printf '%s\n' frame 'screenshot window.png' |
+  scripts/wsap-headless-debug --out-dir build/gamescope-probe \
+    --compositor wlroots --wlroots-command 'gamescope --backend headless --expose-wayland' \
+    --wlroots-socket 'gamescope-*' -- --renderer cpu
+```
+
+The optional Meson smoke tests use the same replay to check that the inspector can open a second tab and capture a PNG on Weston and Sway. Each test skips when its compositor is unavailable. In an existing Wayland build, enable and run them with:
+
+```sh
+meson configure build -Dintegration_tests=true
+meson test -C build headless-debug-test headless-debug-sway-test --print-errorlogs
+```
 
 ## Window movement trace
 

@@ -10,6 +10,11 @@ import threading
 import time
 import tty
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/dev'))
+from headless_wayland import headless_env, stop_process, sway_command, wait_for_socket, wlroots_env
+
+
 def write_all(fd, data):
     while data:
         n = os.write(fd, data)
@@ -63,34 +68,25 @@ def links_asan(binary):
 def run():
     if not shutil.which('sway'):
         raise SystemExit('sway is required for the PTY ordering test')
-    root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix='clernen-pty-order-') as directory:
         work = Path(directory)
-        env = dict(os.environ, XDG_RUNTIME_DIR=directory, WLR_BACKENDS='headless',
-                   WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman',
-                   WSAP_FAST_PIPE='1', WSAP_CONFIG='NONE')
+        env = dict(headless_env(work), WSAP_FAST_PIPE='1', WSAP_CONFIG='NONE')
         env.pop('LD_PRELOAD', None)
         delay = work / 'read-delay.so'
-        subprocess.run(['cc', '-shared', '-fPIC', str(root / 'tests/pty/pty_read_delay.c'),
+        subprocess.run(['cc', '-shared', '-fPIC', str(ROOT / 'tests/pty/pty_read_delay.c'),
                         '-ldl', '-o', str(delay)], check=True)
         processes = []
         with (work / 'sway.log').open('w+') as sway_log, (work / 'term.log').open('w+') as term_log:
             try:
-                sway = subprocess.Popen(['sway', '--unsupported-gpu', '-c', '/dev/null'],
-                                        env=env, stdout=sway_log, stderr=sway_log)
+                sway = subprocess.Popen(sway_command(), env=wlroots_env(env), stdout=sway_log, stderr=sway_log)
                 processes.append(sway)
-                deadline = time.monotonic() + 5
-                sockets = []
-                while time.monotonic() < deadline and sway.poll() is None:
-                    sockets = [p for p in work.glob('wayland-*') if p.is_socket()]
-                    if sockets:
-                        break
-                    time.sleep(0.05)
-                if not sockets:
+                try:
+                    env['WAYLAND_DISPLAY'] = wait_for_socket(sway, work).name
+                except RuntimeError:
                     sway_log.seek(0)
-                    raise RuntimeError('headless Sway failed: ' + sway_log.read())
-                env['WAYLAND_DISPLAY'] = sockets[0].name
-                binary = os.environ.get('BIN', str(root / 'build/bin/wsap_term'))
+                    sys.stderr.write(sway_log.read())
+                    raise
+                binary = os.environ.get('BIN', str(ROOT / 'build/bin/wsap_term'))
                 env['LD_PRELOAD'] = str(delay)
                 if links_asan(binary):
                     # The read-delay shim loads before the ASan runtime. It
@@ -113,13 +109,7 @@ def run():
                 print(result, end='')
             finally:
                 for process in reversed(processes):
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait()
+                    stop_process(process)
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--child':

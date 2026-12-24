@@ -138,7 +138,7 @@ Use explicit SIMD in throughput-critical input and rendering loops, such as thos
 
 **Buffer inspection:** `gdb -ex "source scripts/gdb_buffer_inspector.py" -ex "run" build/bin/wsap_term`
 
-Use `scripts/wayland-compositors --env NAME` to print `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` for the first matching compositor. This helps run live tests from a shell without `WAYLAND_DISPLAY`, such as an SSH session. Headless Weston and sway tests do not need this lookup.
+Use `scripts/wayland-compositors --env NAME` to print `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` for the first matching compositor. This helps run live tests from a shell without `WAYLAND_DISPLAY`, such as an SSH session. Headless Weston and Sway tests do not need this lookup. Python tools and tests share wlroots startup settings and socket discovery in `tools/dev/headless_wayland.py`; keep compositor-specific configuration in the caller.
 
 **Live KWin example:** `env $(scripts/wayland-compositors --env kwin) build/bin/wsap_term`
 
@@ -159,7 +159,7 @@ Use the [UI debugging guide](docs/ui-debugging.md) for the full reference. For e
 |---|---|
 | Start the inspector | `--debug-socket PATH` or `WSAP_DEBUG_SOCKET=PATH` |
 | Query or exercise the UI | `scripts/wsap-debug`: widget tree, hit tests, scene operations, alignment lint, overlays, PNG screenshots, and input injection |
-| Run without a display | Start `weston --backend=headless` and point `WAYLAND_DISPLAY` at it; injected input does not need a seat |
+| Run without a display | `scripts/wsap-headless-debug` runs inspector commands under Weston, Sway, or a caller-supplied headless wlroots compositor |
 | Toggle the overlay in any build | `Ctrl+Shift+F12` (`debug_overlay`) |
 | Inspect in GDB | `scripts/gdb_ui_inspector.py`: `ui-cmd` runs socket commands in process; `ui-tree` and `ui-widget` also work on core dumps |
 

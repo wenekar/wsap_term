@@ -52,6 +52,9 @@ from bisect import bisect_left
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / 'tools/dev'))
+from headless_wayland import headless_env, sway_command, wait_for_socket, wlroots_env
+
 DAY_NS = 86_400 * 10**9
 IPC_MAGIC = b'i3-ipc'
 IPC_RUN_COMMAND, IPC_GET_TREE = 0, 4
@@ -160,23 +163,18 @@ def run(args, out):
             'floating_minimum_size 50 x 50\n'
             'for_window [app_id=".*"] floating enable\n'
             'output HEADLESS-1 mode --custom 2560x1600@60Hz position 0 0\n')
-        env = {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME'], 'XDG_RUNTIME_DIR': rt}
-        sway_env = dict(env, WLR_BACKENDS='headless', WLR_LIBINPUT_NO_DEVICES='1',
-                        WAYLAND_DEBUG='server')
-        if args.gpu == 'vulkan':
-            sway_env.update(WLR_RENDERER='gles2', WLR_RENDER_DRM_DEVICE=node)
-        else:
-            sway_env.update(WLR_RENDERER='pixman')
+        env = headless_env(rt, {'PATH': os.environ['PATH'], 'HOME': os.environ['HOME']})
+        sway_env = wlroots_env(dict(env, WAYLAND_DEBUG='server'),
+                              'gles2' if args.gpu == 'vulkan' else 'pixman',
+                              render_node=node if args.gpu == 'vulkan' else None)
         with open(out / 'sway.log', 'w') as log:
-            procs.append(subprocess.Popen(['sway', '--unsupported-gpu', '-c', str(conf)],
-                                          env=sway_env, stdout=log, stderr=subprocess.STDOUT))
-
-        def sockets():
-            names = os.listdir(rt)
-            way = [n for n in names if n.startswith('wayland-') and not n.endswith('.lock')]
-            ipc = [n for n in names if n.startswith('sway-ipc.')]
-            return (way[0], ipc[0]) if way and ipc else None
-        display, ipc_name = wait_for(sockets, 5, 'sway did not start; see sway.log')
+            sway = subprocess.Popen(sway_command(conf), env=sway_env, stdout=log, stderr=subprocess.STDOUT)
+            procs.append(sway)
+        try:
+            display = wait_for_socket(sway, Path(rt)).name
+            ipc_path = wait_for_socket(sway, Path(rt), 'sway-ipc.*.sock')
+        except RuntimeError as exc:
+            sys.exit(f'wsap-resize-latency: {exc}; see sway.log')
 
         app_env = dict(env, WAYLAND_DISPLAY=display)
         if args.gpu == 'cpu':
@@ -186,7 +184,7 @@ def run(args, out):
             procs.append(subprocess.Popen([str(binary), '--debug-socket', dbg_sock],
                                           env=app_env, stdout=log, stderr=subprocess.STDOUT))
 
-        ipc = Ipc(os.path.join(rt, ipc_name))
+        ipc = Ipc(str(ipc_path))
         wait_for(lambda: (find_view(ipc.call(IPC_GET_TREE)) or {}).get('visible'), 10,
                  'wsap_term did not map a window; see app.log')
         dbg = [str(REPO / 'scripts/wsap-debug'), '-s', dbg_sock]

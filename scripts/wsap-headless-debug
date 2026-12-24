@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Run the terminal inspector under headless Weston, Sway, or a custom wlroots compositor."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import math
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / 'tools/dev'))
+from headless_wayland import (
+    WAYLAND_SOCKET_PATTERN, headless_env, stop_process, sway_command, wait_for_socket, wlroots_env,
+)
+
+TIMEOUT = 10
+
+
+def start_compositor(stack, args, out, runtime, env):
+    """Start the selected compositor and return its display socket name."""
+    if args.compositor == 'weston':
+        command = ['weston', '--no-config', '--backend=headless', '--idle-time=0',
+                   f'--renderer={args.weston_renderer}', '--width=1400', '--height=900', '--socket=w']
+        compositor_env = env
+        pattern = 'w'
+    else:
+        command = args.wlroots_command
+        if args.compositor == 'sway':
+            config = runtime / 'sway.conf'
+            config.write_text('output HEADLESS-1 resolution 1400x900\n', encoding='utf-8')
+            command = sway_command(config)
+        compositor_env = wlroots_env(env, args.wlroots_renderer)
+        pattern = args.wlroots_socket
+    log_path = out / f'{args.compositor}.log'
+    log = stack.enter_context(log_path.open('w'))
+    child = subprocess.Popen(command, env=compositor_env, stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=subprocess.STDOUT)
+    stack.callback(stop_process, child)
+    try:
+        return wait_for_socket(child, runtime, pattern, timeout=TIMEOUT).name
+    except RuntimeError as exc:
+        raise RuntimeError(f'{exc}; see {log_path}') from exc
+
+
+def run_commands(path, log, commands):
+    """Send inspector commands without shell parsing and return on the first error."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(TIMEOUT)
+        connection.connect(str(path))
+        with connection.makefile('rb') as reader:
+            for number, raw in enumerate(commands, 1):
+                line = raw.strip()
+                if not line or line.startswith('#'):
+                    continue
+                print(f'>>> {line}', file=log, flush=True)
+                words = line.split()
+                if words[0] == 'sleep':
+                    try:
+                        seconds = float(words[1]) if len(words) == 2 else -1
+                    except ValueError:
+                        seconds = -1
+                    if not math.isfinite(seconds) or not 0 <= seconds <= 60:
+                        raise RuntimeError(f'line {number}: sleep requires 0 to 60 seconds')
+                    time.sleep(seconds)
+                    continue
+                connection.sendall(line.encode() + b'\n')
+                reply = reader.readline()
+                if not reply:
+                    raise RuntimeError(f'line {number}: inspector closed the connection')
+                print(reply.decode().rstrip('\n'), file=log, flush=True)
+                answer = json.loads(reply)
+                if not isinstance(answer, dict):
+                    raise RuntimeError(f'line {number}: invalid inspector reply')
+                if not answer.get('ok'):
+                    raise RuntimeError(f'line {number}: {answer.get("error", "inspector rejected the command")}')
+                print(json.dumps(answer.get('result')), flush=True)
+
+
+def main(argv):
+    """Parse options, replay standard input, and clean up the private session."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out-dir', type=Path, required=True, help='new directory for logs and screenshots')
+    parser.add_argument('--compositor', choices=('weston', 'sway', 'wlroots'), default='weston')
+    parser.add_argument('--weston-renderer', choices=('pixman', 'gl'), default='pixman')
+    parser.add_argument('--wlroots-command', type=shlex.split, help='command and arguments for custom wlroots mode')
+    parser.add_argument('--wlroots-renderer', choices=('pixman', 'gles2', 'vulkan'), default='pixman')
+    parser.add_argument('--wlroots-socket', default=WAYLAND_SOCKET_PATTERN, help='socket name or glob within the private runtime')
+    parser.add_argument('--bin', type=Path, default=REPO / 'build/bin/wsap_term', help='terminal executable')
+    parser.add_argument('app_args', nargs=argparse.REMAINDER, help='terminal arguments after --')
+    args = parser.parse_args(argv)
+    binary = args.bin.resolve()
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        parser.error(f'not an executable: {binary}')
+    if args.compositor == 'wlroots' and not args.wlroots_command:
+        parser.error('--compositor wlroots requires --wlroots-command')
+    if args.compositor != 'wlroots' and args.wlroots_command is not None:
+        parser.error('--wlroots-command requires --compositor wlroots')
+    compositor_bin = args.wlroots_command[0] if args.wlroots_command else args.compositor
+    if not shutil.which(compositor_bin):
+        parser.error(f'{compositor_bin} is not executable or not on PATH')
+    app_args = args.app_args[1:] if args.app_args[:1] == ['--'] else args.app_args
+    out = args.out_dir.resolve()
+    out.mkdir(mode=0o700, parents=True)
+    with ExitStack() as stack:
+        runtime = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='r-', dir=out)))
+        path = runtime / 'debug'
+        env = headless_env(runtime)
+        env['WAYLAND_DISPLAY'] = start_compositor(stack, args, out, runtime, env)
+        stdout = stack.enter_context((out / 'app.out').open('w'))
+        stderr = stack.enter_context((out / 'app.err').open('w'))
+        command = [str(binary), '--config', 'NONE', *app_args, '--debug-socket', str(path)]
+        app = subprocess.Popen(command, env=env, cwd=out, stdin=subprocess.DEVNULL,
+                               stdout=stdout, stderr=stderr)
+        stack.callback(stop_process, app)
+        try:
+            wait_for_socket(app, runtime, path.name, timeout=TIMEOUT)
+        except RuntimeError as exc:
+            raise RuntimeError(f'{exc}; see {out / "app.err"}') from exc
+        with (out / 'debug.log').open('w') as log:
+            run_commands(path, log, sys.stdin)
+    return 0
+
+
+def terminate(signum, _frame):
+    """Unwind the session when a caller sends SIGTERM."""
+    raise SystemExit(128 + signum)
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, RuntimeError, ValueError) as exc:
+        sys.exit(f'wsap-headless-debug: {exc}')
+    except KeyboardInterrupt:
+        sys.exit(130)

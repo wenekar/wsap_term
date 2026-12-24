@@ -7,7 +7,7 @@ FILTER="${2:-}"
 RUNS="${RUNS:-5}"
 WARMUP="${WARMUP:-1}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="$ROOT_DIR/build"
+BUILD_DIR="${WSAP_BUILD_DIR:-$ROOT_DIR/build}"
 TERM_BIN="$BUILD_DIR/bin/wsap_term"
 BENCH_BIN="$BUILD_DIR/benchmarks/termbench"
 

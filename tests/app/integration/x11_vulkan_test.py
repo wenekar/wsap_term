@@ -11,6 +11,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'tools/dev'))
+from headless_wayland import headless_env, sway_command, wait_for_socket, wlroots_env
 
 
 def wait_for(predicate, timeout):
@@ -55,20 +57,11 @@ def main():
             f'exec echo "$DISPLAY" > {display_file}\n'
         )
 
-        sway_env = dict(
-            os.environ,
-            XDG_RUNTIME_DIR=directory,
-            WLR_BACKENDS='headless',
-            WLR_LIBINPUT_NO_DEVICES='1',
-            WLR_RENDERER='gles2',
-        )
-        sway_env.pop('WAYLAND_DISPLAY', None)
-        sway_env.pop('DISPLAY', None)
-
+        env = headless_env(work)
         sway_log = (work / 'sway.log').open('w+')
         sway_proc = subprocess.Popen(
-            ['sway', '--unsupported-gpu', '-c', str(sway_conf)],
-            env=sway_env,
+            sway_command(sway_conf),
+            env=wlroots_env(env, 'gles2'),
             stdout=sway_log,
             stderr=sway_log,
         )
@@ -79,23 +72,9 @@ def main():
                 raise RuntimeError('Sway Xwayland did not start')
             x11_display = display_file.read_text().strip()
 
-            ipc_names = [n for n in os.listdir(directory) if n.startswith('sway-ipc.')]
-            if not ipc_names:
-                raise RuntimeError('Sway IPC socket not found')
-            ipc_path = os.path.join(directory, ipc_names[0])
-
-            wayland_displays = [n for n in os.listdir(directory) if n.startswith('wayland-') and not n.endswith('.lock')]
-            if not wayland_displays:
-                raise RuntimeError('Sway Wayland display not found')
-            wayland_display = wayland_displays[0]
-
-            app_env = dict(
-                os.environ,
-                XDG_RUNTIME_DIR=directory,
-                DISPLAY=x11_display,
-                WSAP_CONFIG='NONE',
-            )
-            app_env.pop('WAYLAND_DISPLAY', None)
+            ipc_path = str(wait_for_socket(sway_proc, work, 'sway-ipc.*.sock'))
+            wayland_display = wait_for_socket(sway_proc, work).name
+            app_env = dict(env, DISPLAY=x11_display, XDG_SESSION_TYPE='x11', WSAP_CONFIG='NONE')
 
             # Enable validation layer when available
             app_env['VK_INSTANCE_LAYERS'] = 'VK_LAYER_KHRONOS_validation'
@@ -139,7 +118,7 @@ def main():
             if not win_node:
                 raise RuntimeError('Window not found in Sway tree as xwayland shell')
 
-            grim_env = dict(os.environ, XDG_RUNTIME_DIR=directory, WAYLAND_DISPLAY=wayland_display)
+            grim_env = dict(env, WAYLAND_DISPLAY=wayland_display)
 
             # Test multiple resizes
             sizes = [(800, 600), (1024, 768), (640, 480), (1280, 720), (500, 350)]
