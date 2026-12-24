@@ -1,4 +1,4 @@
-"""The Linux package payload holds the bundled fonts and all license texts."""
+"""The Linux package payload holds the fonts, themes, terminfo files, and license texts."""
 
 from __future__ import annotations
 
@@ -26,6 +26,16 @@ def main() -> None:
         (repo / "LICENSE").write_text("license\n")
         (fonts / "FiraCodeNerdFontMono-Regular.ttf").write_bytes(b"font")
         (fonts / "LICENSE").write_text("OFL\n")
+        themes = repo / "assets" / "themes"
+        themes.mkdir()
+        (themes / "sample.css").write_text("")
+        (themes / "sample.theme").write_text("{}\n")
+        terminfo = repo / "assets" / "terminfo"
+        terminfo.mkdir()
+        (terminfo / "wsap_term.terminfo").write_text("source\n")
+        # The stub stands in for tic, which a build machine can lack.
+        (terminfo / "install-terminfo.sh").write_text(
+            'mkdir -p "$WSAP_TERMINFO_DEST" && : > "$WSAP_TERMINFO_DEST/compiled"\n')
         third_party = repo / "LICENSES"
         third_party.mkdir(parents=True)
         (third_party / "NOTICE.md").write_text("notices\n")
@@ -46,6 +56,12 @@ def main() -> None:
         assert (staged / "FiraCodeNerdFontMono-Regular.ttf").is_file(), \
             "the payload has no bundled font"
         assert (staged / "LICENSE").is_file(), "the payload has no font licence"
+        for name in ("sample.css", "sample.theme"):
+            assert (stage / "share" / "wsap_term" / "themes" / name).is_file(), \
+                f"the payload has no {name}"
+        for name in ("bin/install-terminfo.sh", "share/terminfo/compiled",
+                     "share/wsap_term/terminfo/wsap_term.terminfo"):
+            assert (stage / name).is_file(), f"the payload has no {name}"
         licenses = stage / "share" / "licenses" / "wsap_term"
         for name in ("LICENSE", "NOTICE.md", "accesskit-c-MIT.txt"):
             assert (licenses / name).is_file(), f"the payload has no {name}"

@@ -10,7 +10,7 @@ option(
     type: 'combo',
     choices: ['auto', 'enabled', 'disabled'],
     value: 'auto',
-    description: 'Vulkan GPU rendering backend (Linux default when Vulkan 1.3 and glslc are available)',
+    description: 'Vulkan GPU rendering backend (Linux default when the Vulkan headers and glslc are available)',
 )
 option(
     'font_backend',
@@ -23,7 +23,7 @@ option(
     'isa',
     type: 'string',
     value: 'auto',
-    description: 'Compiler -march target. auto uses native for an app build and the compiler default for a framework-only build; empty uses the compiler default; native forces the native target. The term core picks its SIMD level at run time, at or above this target',
+    description: 'Compiler -march target. auto uses native, or the compiler default for a cross build; empty uses the compiler default; native forces the native target. The term core picks its SIMD level at run time, at or above this target',
 )
 option(
     'tests',
@@ -86,13 +86,13 @@ option(
     'dev_paths',
     type: 'boolean',
     value: true,
-    description: 'Read themes and terminfo from the source tree in a development build',
+    description: 'Search the source tree for themes and fonts and the build tree for terminfo before the installed data',
 )
 option(
     'install_desktop',
     type: 'boolean',
     value: true,
-    description: 'Install the application icon and the desktop entry',
+    description: 'Install the application icon and the desktop entry on Linux',
 )
 option(
     'install_shell',

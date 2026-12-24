@@ -11,15 +11,15 @@ from pathlib import Path
 LOCAL_IDENTITY = "wsap_term local development"
 
 
-def _tool(name: str) -> str:
+def find_tool(name: str) -> str:
     path = shutil.which(name)
     if not path:
-        raise RuntimeError(f"{name} not found; cannot sign the macOS app")
+        raise RuntimeError(f"{name} not found; it is required to package or sign the macOS app")
     return path
 
 
 def _local_identity(keychain: Path, codesign: str) -> str:
-    security = _tool("security")
+    security = find_tool("security")
     output = subprocess.check_output(
         [security, "find-identity", "-p", "codesigning", str(keychain)], text=True
     )
@@ -51,7 +51,7 @@ def _local_identity(keychain: Path, codesign: str) -> str:
     if certificate.returncode != 44:  # errSecItemNotFound
         raise RuntimeError(f"Cannot read the signing keychain: {certificate.stderr.strip()}")
 
-    openssl = _tool("openssl")
+    openssl = find_tool("openssl")
     config = Path(__file__).resolve().parents[2] / "assets/macos/local-signing.cnf"
     with tempfile.TemporaryDirectory(prefix="wsap-signing-") as tmp:
         work = Path(tmp)
@@ -102,7 +102,7 @@ def sign_bundle(
     keychain: Path | None = None,
 ) -> None:
     """Sign nested libraries first. Verify the complete app after signing."""
-    codesign = _tool("codesign")
+    codesign = find_tool("codesign")
     if identity is None:
         identity = os.environ.get("MACOS_SIGN_IDENTITY", "")
     automatic = not identity and local
@@ -113,7 +113,7 @@ def sign_bundle(
                     "Run a local macOS install without sudo, or set MACOS_SIGN_IDENTITY."
                 )
             keychain = Path(subprocess.check_output(
-                [_tool("security"), "default-keychain", "-d", "user"], text=True
+                [find_tool("security"), "default-keychain", "-d", "user"], text=True
             ).strip().strip('"'))
         identity = _local_identity(keychain, codesign)
     elif not identity:

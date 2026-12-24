@@ -32,7 +32,7 @@ WAYLAND_DISPLAY=wayland-1 WSAP_LATENCY_INJECTOR=wayland \
 
 This path skips evdev and libinput, so its injection stage is shorter than
 with uinput. Compare builds with the same injector only. The protocol XML is
-vendored in `benchmarks/protocols/`, and meson runs `wayland-scanner` on it.
+vendored in `tests/helpers/`, and meson runs `wayland-scanner` on it.
 
 ## Measurements
 

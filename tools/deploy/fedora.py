@@ -18,14 +18,12 @@ def build_package(
 
     with tempfile.TemporaryDirectory(prefix="wsap-rpm-") as tmp:
         rpm_top = Path(tmp)
-        for d in ["BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "BUILDROOT"]:
+        for d in ["BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS"]:
             (rpm_top / d).mkdir()
 
-        buildroot = (
-            rpm_top
-            / "BUILDROOT"
-            / f"{meta.name}-{meta.version}-{meta.release}.{meta.arch}"
-        )
+        # The default build root depends on the rpm version. rpm 4.20 and later
+        # also clear their own build directory first, so stage outside it.
+        buildroot = rpm_top / "stage"
         stage_linux_payload(repo_root, buildroot / "usr")
 
         spec_path = rpm_top / "SPECS" / "wsap_term.spec"
@@ -41,23 +39,25 @@ AutoReqProv:    yes
 {meta.description}
 
 %files
-/usr/bin/wsap_term
+/usr/bin/*
 %license /usr/share/licenses/wsap_term/
-%ghost /usr/bin/libfastpty.so
-/usr/bin/wsap-ssh
 /usr/share/applications/wsap_term.desktop
 /usr/share/icons/hicolor/scalable/apps/wsap-term.svg
 /usr/share/wsap_term/
 /usr/share/terminfo/
-
-%changelog
-* Sat Sep 19 2026 {meta.maintainer} - {meta.version}-{meta.release}
-- Initial release
 """
         spec_path.write_text(spec_content, encoding="utf-8")
 
         subprocess.check_call(
-            [rpmbuild, "--define", f"_topdir {rpm_top}", "-bb", str(spec_path)],
+            [
+                rpmbuild,
+                "--define",
+                f"_topdir {rpm_top}",
+                "--buildroot",
+                str(buildroot),
+                "-bb",
+                str(spec_path),
+            ],
             stdout=subprocess.DEVNULL,
         )
 

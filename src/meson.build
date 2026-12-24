@@ -4,7 +4,8 @@ subdir('terminal')
 subdir('runtime')
 subdir('app')
 
-# The six libraries of the terminal tree. They link against the shared `wui_tk`
+# The six libraries of the terminal tree, and the latency probe that the input
+# latency benchmark links on its own. They link against the shared `wui_tk`
 # toolkit libraries, `yasl`, and `wsap_vtcore`.
 
 pty_lib = static_library(

@@ -7,6 +7,11 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+# Without these tar options, a package records the user who built it as the owner
+# of its files.
+ROOT_OWNER = ("--owner=0", "--group=0", "--numeric-owner")
+
+
 @dataclass(frozen=True)
 class PackageMetadata:
 
@@ -43,15 +48,17 @@ class PackageMetadata:
 def get_repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
-def find_built_binary(repo_root: Path, name: str) -> Path:
-    meson_build = os.environ.get("MESON_BUILD_ROOT")
-    build_dir = Path(meson_build) if meson_build else repo_root / "build"
-    binary = build_dir / "bin" / name
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    raise FileNotFoundError(
-        f"Required binary '{name}' not found at {binary}. Run 'make' or 'meson compile' first."
-    )
+def find_built_file(name: str) -> Path:
+    """Returns a file of the build directory that runs the dist script."""
+    build_root = os.environ.get("MESON_BUILD_ROOT")
+    if not build_root:
+        raise RuntimeError("MESON_BUILD_ROOT is not set. Run this tool through 'meson dist'.")
+    path = Path(build_root) / name
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} not found. Run 'meson compile -C {build_root} install-targets' first."
+        )
+    return path
 
 def compile_terminfo(repo_root: Path, dest: Path) -> None:
     env = dict(
@@ -60,14 +67,12 @@ def compile_terminfo(repo_root: Path, dest: Path) -> None:
         WSAP_TERMINFO_DEST=str(dest),
         WSAP_TERMINFO_STALE="",
     )
-    with contextlib.suppress(OSError):
-        subprocess.run(
-            ["sh", str(repo_root / "assets" / "terminfo" / "install-terminfo.sh")],
-            env=env,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    subprocess.run(
+        ["sh", str(repo_root / "assets" / "terminfo" / "install-terminfo.sh")],
+        env=env,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 
 # The license texts of the third-party code and data in the binary.
 THIRD_PARTY_LICENSES = Path("LICENSES")
@@ -93,16 +98,24 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
 
     copy_licenses(repo_root, share_dir / "licenses" / "wsap_term")
 
-    wsap_term_bin = find_built_binary(repo_root, "wsap_term")
-    shutil.copy2(wsap_term_bin, bin_dir / "wsap_term")
+    shutil.copy2(find_built_file("bin/wsap_term"), bin_dir / "wsap_term")
 
+    # A build with -Dfastpty=false has no preload library.
     with contextlib.suppress(FileNotFoundError):
-        libfastpty = find_built_binary(repo_root, "libfastpty.so")
-        shutil.copy2(libfastpty, bin_dir / "libfastpty.so")
+        shutil.copy2(find_built_file("bin/libfastpty.so"), bin_dir / "libfastpty.so")
 
     wsap_ssh = repo_root / "assets" / "shell" / "wsap-ssh"
     if wsap_ssh.is_file():
         shutil.copy2(wsap_ssh, bin_dir / "wsap-ssh")
+
+    # install-terminfo.sh and wsap-ssh read the terminfo source at run time.
+    terminfo = repo_root / "assets" / "terminfo"
+    installer = bin_dir / "install-terminfo.sh"
+    shutil.copy2(terminfo / "install-terminfo.sh", installer)
+    installer.chmod(0o755)
+    terminfo_dest = share_dir / "wsap_term" / "terminfo"
+    terminfo_dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(terminfo / "wsap_term.terminfo", terminfo_dest / "wsap_term.terminfo")
 
     apps_dir = share_dir / "applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
@@ -121,7 +134,7 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
         themes_dest = share_dir / "wsap_term" / "themes"
         themes_dest.mkdir(parents=True, exist_ok=True)
         for f in themes_src.iterdir():
-            if f.is_file() and f.name.endswith((".css", ".conf")):
+            if f.is_file() and f.name.endswith((".css", ".theme")):
                 shutil.copy2(f, themes_dest / f.name)
 
     fonts_src = repo_root / "assets" / "fonts"

@@ -12,6 +12,9 @@ MESON_ENV ?= CC=$(LLVM_BIN)/clang CXX=$(LLVM_BIN)/clang++ \
 TOOLCHAIN_CHECK = @test -x "$(LLVM_BIN)/clang" || { \
 	echo "Homebrew LLVM not found at $(LLVM_BIN). Run 'brew install llvm', or set LLVM_BIN."; \
 	exit 1; }
+DIST_PREFIX ?= /usr/local
+# MemorySanitizer does not support macOS.
+HOST_SANITIZERS = asan tsan
 else
 BUILD_DIR ?= build
 MESON_ENV ?=
@@ -19,6 +22,8 @@ TOOLCHAIN_CHECK = @:
 # GCC has no MemorySanitizer. Clang links the sanitizer runtime only into
 # executables, so the MSan build allows undefined symbols in shared libraries.
 MSAN_ENV ?= CC=clang CXX=clang++
+DIST_PREFIX ?= /usr
+HOST_SANITIZERS = asan msan tsan
 endif
 MESON_SETUP = $(MESON_ENV) meson setup
 PREFIX ?= $(HOME)/.local
@@ -27,15 +32,23 @@ TEST_BUILD_DIR ?= $(BUILD_DIR)-test
 TEST_SETUP_FLAGS ?= $(MESON_SETUP_FLAGS) -Dtests=true -Dbenchmarks=false -Db_sanitize=none
 DIST_BUILD_DIR ?= $(BUILD_DIR)-dist
 DIST_ISA ?= $(if $(filter x86_64 amd64,$(shell uname -m)),x86-64-v2,)
-DIST_SETUP_FLAGS ?= $(filter-out -Disa=%,$(MESON_SETUP_FLAGS)) \
+# A packaged app must not look for themes, fonts, or terminfo in the source tree,
+# the build tree, or the home directory of the build machine.
+DIST_SETUP_FLAGS ?= $(filter-out -Disa=% --prefix=%,$(MESON_SETUP_FLAGS)) \
+	--prefix=$(DIST_PREFIX) -Ddev_paths=false --force-fallback-for=accesskit-c \
 	-Dtests=true -Dbenchmarks=false -Disa=$(DIST_ISA)
 ifeq ($(shell uname -s),Linux)
 TEST_SETUP_FLAGS += -Dintegration_tests=true -Dkitty_tests=true
 endif
 
 SAN_SETUP_FLAGS ?= --buildtype=debugoptimized -Db_lto=false -Disa=native
+SANITIZERS = asan tsan msan
+SANITIZE_asan = address,undefined
+SANITIZE_tsan = thread
+SANITIZE_msan = memory -Db_lundef=false
+SANITIZE_ENV_msan = $(MSAN_ENV)
 
-.PHONY: all release test test-fuzz install dist dist-local clean test-asan test-tsan test-msan test-sanitizers analyze analyze-deep
+.PHONY: all release test test-fuzz install dist dist-local clean $(SANITIZERS:%=test-%) test-sanitizers analyze analyze-deep
 
 all: $(BUILD_DIR)/build.ninja
 	meson compile -C $(BUILD_DIR)
@@ -49,7 +62,7 @@ test: $(TEST_BUILD_DIR)/build.ninja
 
 test-fuzz: $(TEST_BUILD_DIR)/build.ninja
 	meson compile -C "$(TEST_BUILD_DIR)" write-fuzz-test
-	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES WSAP_NO_PRELOAD=1 "$(TEST_BUILD_DIR)/tests/write-fuzz-test" 50000
+	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES WSAP_NO_PRELOAD=1 "$(TEST_BUILD_DIR)/subprojects/term/tests/write-fuzz-test" 50000
 
 $(TEST_BUILD_DIR)/build.ninja:
 	$(TOOLCHAIN_CHECK)
@@ -79,9 +92,10 @@ install: $(BUILD_DIR)/build.ninja
 		*) echo "Installation cancelled."; exit 1 ;; \
 	esac
 
+# meson dist configures the archive again, so it needs the compilers too.
 dist: $(DIST_BUILD_DIR)/build.ninja
 	meson compile -C "$(DIST_BUILD_DIR)" install-targets
-	meson dist -C "$(DIST_BUILD_DIR)"
+	$(MESON_ENV) meson dist -C "$(DIST_BUILD_DIR)"
 
 $(DIST_BUILD_DIR)/build.ninja:
 	$(TOOLCHAIN_CHECK)
@@ -91,28 +105,14 @@ dist-local: $(DIST_BUILD_DIR)/build.ninja
 	meson compile -C "$(DIST_BUILD_DIR)" install-targets
 	meson dist -C "$(DIST_BUILD_DIR)" --allow-dirty --no-tests
 
-test-asan: $(BUILD_DIR)-asan/build.ninja
-	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES meson test -C $(BUILD_DIR)-asan --setup=asan
+$(SANITIZERS:%=test-%): test-%: $(BUILD_DIR)-%/build.ninja
+	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES meson test -C $(BUILD_DIR)-$* --setup=$*
 
-$(BUILD_DIR)-asan/build.ninja:
+$(SANITIZERS:%=$(BUILD_DIR)-%/build.ninja): $(BUILD_DIR)-%/build.ninja:
 	$(TOOLCHAIN_CHECK)
-	$(MESON_SETUP) "$(BUILD_DIR)-asan" $(SAN_SETUP_FLAGS) -Db_sanitize=address,undefined
+	$(SANITIZE_ENV_$*) $(MESON_SETUP) "$(BUILD_DIR)-$*" $(SAN_SETUP_FLAGS) -Db_sanitize=$(SANITIZE_$*)
 
-test-tsan: $(BUILD_DIR)-tsan/build.ninja
-	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES meson test -C $(BUILD_DIR)-tsan --setup=tsan
-
-$(BUILD_DIR)-tsan/build.ninja:
-	$(TOOLCHAIN_CHECK)
-	$(MESON_SETUP) "$(BUILD_DIR)-tsan" $(SAN_SETUP_FLAGS) -Db_sanitize=thread
-
-test-msan: $(BUILD_DIR)-msan/build.ninja
-	env -u LD_PRELOAD -u DYLD_INSERT_LIBRARIES meson test -C $(BUILD_DIR)-msan --setup=msan
-
-$(BUILD_DIR)-msan/build.ninja:
-	$(TOOLCHAIN_CHECK)
-	$(MSAN_ENV) $(MESON_SETUP) "$(BUILD_DIR)-msan" $(SAN_SETUP_FLAGS) -Db_sanitize=memory -Db_lundef=false
-
-test-sanitizers: test-asan test-msan test-tsan
+test-sanitizers: $(HOST_SANITIZERS:%=test-%)
 
 analyze:
 	./tools/analyze.sh
@@ -121,5 +121,4 @@ analyze-deep:
 	./tools/analyze.sh --deep
 
 clean:
-	rm -rf $(BUILD_DIR) $(TEST_BUILD_DIR) $(DIST_BUILD_DIR) \
-		$(BUILD_DIR)-asan $(BUILD_DIR)-tsan $(BUILD_DIR)-msan dist
+	rm -rf $(BUILD_DIR) $(TEST_BUILD_DIR) $(DIST_BUILD_DIR) $(SANITIZERS:%=$(BUILD_DIR)-%) dist

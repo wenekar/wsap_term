@@ -4,7 +4,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import PackageMetadata, stage_linux_payload
+from common import ROOT_OWNER, PackageMetadata, stage_linux_payload
 
 def _calculate_size(path: Path) -> int:
     total = 0
@@ -52,6 +52,7 @@ depend = libxkbcommon
             str(pkg_root),
             "-c",
             "--zstd",
+            *ROOT_OWNER,
             "-f",
             str(output_path),
             ".PKGINFO",

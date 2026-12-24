@@ -31,9 +31,7 @@ static wui_tk_look open_look(const char *theme)
     wui_tk_look look = {0};
     assert(wui_tk_look_init_catalog(&look, (wui_tk_str){0}, NULL) == WUI_TK_OK);
     wui_tk_look_set_identity(&look, &identity);
-#ifdef WSAP_DEV_THEMES_DIR
-    wui_tk_look_set_dev_themes_dir(&look, wui_tk_cstr(WSAP_DEV_THEMES_DIR));
-#endif
+    wui_tk_look_set_dev_themes_dir(&look, wui_tk_cstr(WSAP_TEST_THEMES_DIR));
     if (theme && *theme) {
         wui_tk_str trimmed = wui_tk_str_trim(wui_tk_cstr(theme));
         if (!wui_tk_str_is_empty(trimmed))
@@ -119,7 +117,7 @@ static void test_theme_discover_and_labels(void)
 static wui_tk_look open_theme_file(const char *name)
 {
     char *css_path = NULL;
-    assert(asprintf(&css_path, "%s/%s.css", WSAP_DEV_THEMES_DIR, name) > 0);
+    assert(asprintf(&css_path, "%s/%s.css", WSAP_TEST_THEMES_DIR, name) > 0);
     wui_tk_look themed = open_look(css_path);
     free(css_path);
     return themed;

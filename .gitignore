@@ -1,17 +1,7 @@
-wsap_term
-wsap_term-debug
-termbench
 perf.data
-pi
-pi-debug
-libfastpty.so
-libfastpty.dylib
-out2.ppm
 *.o
 *.dSYM/
 /build/
-/build-test/
-tests/extern/kitty/libterm.so
 
 .cache/
 
@@ -25,10 +15,6 @@ benchmarks/term-live-bench.perf.annotated.txt
 benchmarks/term-live-bench.perf.data
 
 /compile_commands.json
-build-dbg/
-build-asan/
-build-tsan/
-build-msan/
 dist/
 /subprojects/.wraplock
 /subprojects/accesskit-c-0.23.2/

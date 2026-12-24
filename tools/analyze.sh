@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit
 
 status=0
 deep=0
@@ -39,15 +39,24 @@ available()
 	return 1
 }
 
+# macOS installs Apple clang as gcc.
+have_gcc()
+{
+	available gcc || return 1
+	if gcc --version | head -1 | grep -qi gcc; then
+		return 0
+	fi
+	printf 'warning: gcc is not GCC on this system; skipping this analysis\n' >&2
+	return 1
+}
+
 common_warnings='-Wall -Wextra -Wpedantic -Wformat=2'
 
 build_analysis()
 {
 	local name=$1 compiler=$2 flags=$3
 	local build="build/analysis-$name"
-	local reconfigure=()
-	[[ -f "$build/meson-private/coredata.dat" ]] && reconfigure=(--reconfigure)
-	if ! env CC="$compiler" meson setup "$build" "${reconfigure[@]}" \
+	if ! env CC="$compiler" OBJC="$compiler" meson setup "$build" --reconfigure \
 		--buildtype=debugoptimized -Doptimization=1 -Db_lto=false \
 		"-Dc_args=$flags"; then
 		status=1
@@ -57,7 +66,7 @@ build_analysis()
 }
 
 section 'GCC compiler diagnostics'
-if available gcc; then
+if have_gcc; then
 	build_analysis gcc gcc "$common_warnings"
 fi
 
@@ -74,10 +83,8 @@ if available cppcheck; then
 		--suppress=constParameterCallback \
 		--suppress=knownConditionTrueFalse \
 		--suppress='negativeIndex:subprojects/term/src/escape.c' \
-		--suppress='*:src/ui/extern/*' \
 		--suppress='assertWithSideEffect:tests/*' \
 		--suppress='assertWithSideEffect:subprojects/term/tests/*' \
-		--library=gtk \
 		-Isrc -Isubprojects/term/include -Isubprojects/term/include/wsap_vtcore \
 		-Isubprojects/term/src -Isubprojects/term/tests/helpers \
 		src tests benchmarks subprojects/term/src subprojects/term/tests \
@@ -101,7 +108,7 @@ if ((deep)); then
 	fi
 
 	section 'GCC -fanalyzer'
-	if available gcc && gcc --version | head -1 | grep -qi gcc; then
+	if have_gcc; then
 		build_analysis fanalyzer gcc '-Wall -Wextra -fanalyzer -Werror=analyzer-null-dereference -Werror=analyzer-possible-null-dereference -Werror=analyzer-use-after-free -Werror=analyzer-double-free -Werror=analyzer-malloc-leak'
 	fi
 fi

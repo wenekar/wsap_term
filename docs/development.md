@@ -98,15 +98,15 @@ Set `-Dtest_link_groups=false` to link all tests as separate binaries.
 This option keeps LTO enabled.
 
 Grouped tests must use `int main(void)` and return a status explicitly.
-Add tests with arguments or symbol overrides to `standalone_tests` in
-`tests/meson.build`.
+Give a test with arguments or symbol overrides the `standalone` tag in its
+`tests/meson.build` row.
 
 | Command | Scope |
 |---|---|
 | `meson test -C build --print-errorlogs` | Regular host tests (Make compatibility: `make test`) |
 | `meson setup build-asan -Db_sanitize=address,undefined && meson test -C build-asan --setup=asan --print-errorlogs` | Address, leak, and undefined behavior checks (`make test-asan`) |
 | `meson setup build-tsan -Db_sanitize=thread && meson test -C build-tsan --setup=tsan --print-errorlogs` | Thread checks (`make test-tsan`) |
-| `CC=clang meson setup build-msan -Db_sanitize=memory -Db_lundef=false && meson test -C build-msan --setup=msan --print-errorlogs` | Memory checks without the `extlib` suite (`make test-msan`) |
+| `CC=clang meson setup build-msan -Db_sanitize=memory -Db_lundef=false && meson test -C build-msan --setup=msan --print-errorlogs` | Memory checks without the `extlib` suite, Linux only (`make test-msan`) |
 | `meson setup build-fuzz -Dwrite_fuzz_seeds=50000 && meson test -C build-fuzz write-fuzz-test --timeout-multiplier=0 --print-errorlogs` | 50,000 parser fuzz seeds (`make test-fuzz`) |
 | `meson test -C build --suite isa --print-errorlogs` | ISA tests |
 
@@ -168,7 +168,7 @@ See [performance reports](../benchmarks/) for results and methods.
 
 ## Sanitizers
 
-Sanitizer targets use separate build directories and clear `LD_PRELOAD` and `DYLD_INSERT_LIBRARIES` before each run. The preload shim and its exec helper remain unsanitized. The `term` and `yasl` subprojects define the same `asan`, `tsan`, and `msan` setups, so `meson test --setup NAME` runs the whole tree. The MSan build uses Clang with `-Db_lundef=false` because Clang links the sanitizer runtime only into executables.
+Sanitizer targets use separate build directories and clear `LD_PRELOAD` and `DYLD_INSERT_LIBRARIES` before each run. The preload shim and its exec helper remain unsanitized. The `term` and `yasl` subprojects define the same `asan`, `tsan`, and `msan` setups, so `meson test --setup NAME` runs the whole tree. The MSan build uses Clang with `-Db_lundef=false` because Clang links the sanitizer runtime only into executables. MemorySanitizer does not support macOS, so `make test-sanitizers` skips it there.
 
 For a direct MemorySanitizer run:
 
@@ -176,7 +176,7 @@ For a direct MemorySanitizer run:
 meson test -C build-msan --setup=msan --print-errorlogs
 ```
 
-The `msan` test setup excludes the `extlib` suite. Tests that call uninstrumented system libraries, such as Fontconfig or `yyjson` (including `window-debug-server-test`), belong to `extlib` in `tests/meson.build` so MemorySanitizer runs avoid false positives from uninstrumented libraries.
+The `msan` test setup excludes the `extlib` suite. Tests that call uninstrumented system libraries, such as Fontconfig, need the `extlib` tag in `tests/meson.build` so MemorySanitizer runs avoid false positives from uninstrumented libraries.
 
 `tests/tsan.supp` suppresses GLib finalizers.
 `tests/asan.supp` suppresses the macOS CoreGraphics PDF lexer overread.

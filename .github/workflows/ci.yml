@@ -7,7 +7,6 @@ on:
       - '**.md'
       - 'docs/**'
       - 'scripts/**'
-      - 'tools/deploy/**'
       - 'tools/ab.sh'
       - 'tools/analyze.sh'
       - 'tools/build_macos_icon.py'
@@ -22,7 +21,6 @@ on:
       - '**.md'
       - 'docs/**'
       - 'scripts/**'
-      - 'tools/deploy/**'
       - 'tools/ab.sh'
       - 'tools/analyze.sh'
       - 'tools/build_macos_icon.py'
@@ -59,7 +57,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
+          brew install llvm meson ninja pkgconf harfbuzz libpng rust
       - name: Build and test
         run: bash tools/ci/build.sh
       - name: Upload build and test logs
@@ -68,7 +66,7 @@ jobs:
         with:
           name: macos-logs
           path: |
-            build-homebrew/meson-logs/
+            build/ci-app/meson-logs/
             build/ci/meson-logs/
             ~/Library/Logs/DiagnosticReports/
           if-no-files-found: ignore
@@ -95,12 +93,10 @@ jobs:
             wayland-protocols \
             libxkbcommon-dev \
             libharfbuzz-dev \
-            libicu-dev \
             libfreetype-dev \
             libpng-dev \
             zlib1g-dev \
             libfontconfig-dev \
-            libglib2.0-dev \
             libx11-dev \
             libxi-dev \
             libxext-dev \
@@ -118,13 +114,6 @@ jobs:
           python3 -m pip install --break-system-packages "meson>=1.12.0"
           rustup update stable --no-self-update
           rustup default stable
-      - name: Install yyjson
-        run: |
-          git clone --depth 1 --branch 0.13.0 https://github.com/ibireme/yyjson.git /tmp/yyjson
-          cmake -S /tmp/yyjson -B /tmp/yyjson/build -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/yyjson/build
-          sudo cmake --install /tmp/yyjson/build
-          sudo ldconfig
       - name: Install Vulkan headers
         run: |
           git clone --depth 1 --branch v1.4.353 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vulkan-headers

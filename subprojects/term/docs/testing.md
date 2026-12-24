@@ -63,7 +63,13 @@ macOS and Clang coverage builds skip this test because their linkers or runtimes
 
 ## Sanitizers and static analysis
 
-CI runs the `unit` suite with AddressSanitizer and UndefinedBehaviorSanitizer on GCC and Clang.
+CI runs AddressSanitizer and UndefinedBehaviorSanitizer only in the fuzz job.
+Run the `unit` suite with both locally:
+
+```sh
+meson setup build-asan -Dkitty=disabled -Db_sanitize=address,undefined -Db_lto=false
+meson test -C build-asan --suite unit --setup asan
+```
 
 To detect uninitialized reads with MemorySanitizer, configure with Clang:
 

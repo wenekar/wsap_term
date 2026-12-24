@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from common import PackageMetadata, stage_linux_payload
+from common import ROOT_OWNER, PackageMetadata, stage_linux_payload
 
 def _calculate_installed_size_kb(path: Path) -> int:
     total = 0
@@ -22,6 +22,7 @@ def _build_deb_fallback(pkg_root: Path, output_path: Path) -> None:
         subprocess.check_call(
             [
                 "tar",
+                *ROOT_OWNER,
                 "-czf",
                 str(control_tar),
                 "-C",
@@ -32,7 +33,7 @@ def _build_deb_fallback(pkg_root: Path, output_path: Path) -> None:
 
         data_tar = tmp_dir / "data.tar.xz"
         subprocess.check_call(
-            ["tar", "-cJf", str(data_tar), "-C", str(pkg_root), "usr"],
+            ["tar", *ROOT_OWNER, "-cJf", str(data_tar), "-C", str(pkg_root), "usr"],
         )
 
         ar = shutil.which("ar")
@@ -101,5 +102,5 @@ Depends: libc6, libfreetype6, libfontconfig1, libharfbuzz0b, libpng16-16t64 | li
 
     return (
         output_path,
-        f"sudo apt install ./{output_path}  # or sudo dpkg -i {output_path}",
+        f"sudo apt install {output_path}  # or sudo dpkg -i {output_path}",
     )

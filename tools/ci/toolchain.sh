@@ -1,4 +1,6 @@
-# Selects the compiler and archive tools of a CI build. Source this file from the repository root.
+# shellcheck shell=bash
+# Selects the compiler and archive tools of a CI build, and defines ci_build.
+# Source this file from the repository root.
 
 if [[ "$(uname -s)" == Darwin ]]; then
     llvm_bin="$(brew --prefix llvm)/bin"
@@ -22,3 +24,13 @@ fi
 
 unset LD_PRELOAD DYLD_INSERT_LIBRARIES
 export WSAP_NO_PRELOAD=1
+
+# ci_build DIR [SETUP_ARGS...]: configures and compiles a portable release
+# build. With LTO, each test binary would get a whole-program link. -k0 reports
+# every compile error in one run.
+ci_build() {
+    local dir=$1
+    shift
+    meson setup --wipe "$dir" --buildtype=release -Disa= -Db_lto=false "$@"
+    meson compile --ninja-args=-k0 -C "$dir"
+}

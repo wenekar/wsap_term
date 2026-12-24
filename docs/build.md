@@ -13,7 +13,6 @@ The build requires these tools and libraries:
 - HarfBuzz 7 or later
 - libpng 1.6 or later
 - zlib 1.2.9 or later
-- yyjson 0.12 or later
 
 ### Linux prerequisites
 
@@ -38,7 +37,7 @@ If the headers or `glslc` are missing, the build falls back to the CPU renderer.
 macOS builds require macOS 14 or later and Homebrew packages:
 
 ```sh
-brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
+brew install llvm meson ninja pkgconf harfbuzz libpng rust
 ```
 
 ## AccessKit
@@ -46,6 +45,7 @@ brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
 The build links AccessKit C statically for accessibility.
 Meson first checks for the `accesskit-c-0.23` pkg-config package.
 The build needs version 0.23.2 or a later 0.23 release.
+The package must contain the static library. Otherwise, Meson prints a warning and links the shared library.
 If the package is missing, Meson downloads the pinned 0.23.2 source archive.
 The fallback build needs Cargo and Rust 1.87 or later.
 The wrap file adds the dependency version to the upstream Meson metadata.
@@ -79,9 +79,27 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 | Build the install targets | `meson compile -C build install-targets` |
 | Install the built application | `meson install -C build --no-rebuild --skip-subprojects` |
 | Run the test suite | `meson test -C build --print-errorlogs` |
-| Verify and package a source release | `meson dist -C build-dist` |
 
-Use a separate `build-dist` directory and configure a portable CPU target such as `-Disa=x86-64-v2` on x86-64 or `-Disa=` elsewhere. `meson dist` packages the checked-out commit. The `--allow-dirty --no-tests` flags allow a dirty working tree and skip archive tests. The archive still contains the checked-out commit.
+### Release packages
+
+`make dist` configures `$(BUILD_DIR)-dist`, builds the install targets, and runs `meson dist`. Without Make, run the same steps:
+
+```sh
+meson setup build-dist --prefix=/usr --buildtype=release -Doptimization=3 -Db_lto=true -Ddev_paths=false --force-fallback-for=accesskit-c -Dbenchmarks=false -Disa=x86-64-v2
+meson compile -C build-dist install-targets
+meson dist -C build-dist
+```
+
+Use `-Disa=` on other CPU architectures, and `--prefix=/usr/local` on macOS. `-Ddev_paths=false` keeps the app from searching the source and build trees of the build machine for themes, fonts, and terminfo. `--force-fallback-for=accesskit-c` builds the pinned AccessKit, so the package does not depend on a system library.
+
+The macOS package contains the libraries of the build machine. Its minimum macOS version is the newest one that any of these libraries requires, and `make dist` prints it. Homebrew builds its libraries for the macOS version that it runs on, so a package for an older version needs libraries that are built for that version.
+
+| Output | Location | Content |
+|---|---|---|
+| Binary package | `dist/` in the source tree | The install targets that you built, in the format that `-Dpackage_format` selects |
+| Source archive | `build-dist/meson-dist/` | The checked-out commit, which `meson dist` also builds and tests |
+
+`meson dist` creates the binary package first, so it fails if the install targets are not built. The `--allow-dirty --no-tests` flags allow a dirty working tree and skip the archive tests. The source archive still contains the checked-out commit.
 
 ### Make compatibility
 
@@ -94,6 +112,7 @@ Use a separate `build-dist` directory and configure a portable CPU target such a
 | `LLVM_BIN` | Homebrew LLVM `bin` directory on macOS |
 | `TEST_BUILD_DIR` | `$(BUILD_DIR)-test` |
 | `DIST_BUILD_DIR` | `$(BUILD_DIR)-dist` |
+| `DIST_PREFIX` | `/usr` on Linux; `/usr/local` on macOS |
 | `DIST_ISA` | `x86-64-v2` on x86-64; compiler default elsewhere |
 
 The Make wrapper defaults to `-O3`, native CPU instructions, and LTO. `MESON_SETUP_FLAGS` replaces all default setup flags:
@@ -113,10 +132,11 @@ Pass Meson options to `meson setup` when creating a build directory, or update a
 | `-Db_lto=false` | Disable LTO |
 | `-Dtests=false` | Exclude tests |
 | `-Dbenchmarks=false` | Exclude benchmarks |
-| `-Dvulkan_render=auto` | Enable Vulkan on Linux when Vulkan 1.3 and `glslc` are available; fall back to CPU rendering if either is missing |
-| `-Dvulkan_render=enabled` | Require Vulkan 1.3 and `glslc` on Linux; fail the build if either is missing |
+| `-Dvulkan_render=auto` | Enable Vulkan on Linux when the Vulkan headers and `glslc` are available; fall back to CPU rendering if either is missing |
+| `-Dvulkan_render=enabled` | Require the Vulkan headers and `glslc` on Linux; fail the build if either is missing |
 | `-Dvulkan_render=disabled` | Disable Vulkan rendering and use the CPU renderer |
 | `-Dmacos_app_dir=DIR` | Set the macOS application directory |
+| `-Dpackage_format=FORMAT` | Set the binary package format of `meson dist`: `arch`, `deb`, `rpm`, `app`, or `tar`; `auto` selects `app` on macOS and `tar` on Linux |
 
 The term core selects its SIMD level at run time at or above the CPU target.
 
@@ -130,7 +150,7 @@ On macOS, start `wsap_term.app` or the installed `wsap_term` launcher.
 | Under `$HOME` | `~/Applications`. |
 | Other prefixes | `/Applications`. |
 
-To install terminfo for all users:
+To install terminfo for all users on Linux:
 
 ```sh
 sudo ~/.local/bin/install-terminfo.sh

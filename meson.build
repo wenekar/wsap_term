@@ -20,8 +20,10 @@ system = host_machine.system()
 if system not in ['linux', 'darwin']
     error('Supported operating systems are Linux and macOS')
 endif
+project_languages = ['c']
 if system == 'darwin'
     add_languages('objc', native: false)
+    project_languages += ['objc']
     objc = meson.get_compiler('objc')
     # Targets with Objective-C code link through the Objective-C compiler.
     # LTO then uses the LLVM of that compiler. Apple clang and upstream
@@ -34,10 +36,6 @@ if system == 'darwin'
     endif
     add_project_arguments('-fblocks', language: 'objc')
 endif
-project_languages = ['c']
-if system == 'darwin'
-    project_languages += ['objc']
-endif
 window_system = get_option('window_system')
 if window_system == 'auto'
     window_system = system == 'linux' ? 'wayland' : 'cocoa'
@@ -48,8 +46,9 @@ endif
 if window_system == 'cocoa' and system != 'darwin'
     error('Cocoa requires macOS; Linux builds use Wayland or X11')
 endif
-if get_option('integration_tests') and (window_system != 'wayland' or not get_option('tests'))
-    error('Integration tests require tests=true and Wayland')
+if get_option('integration_tests') and (
+    window_system != 'wayland' or not get_option('tests') or not get_option('fastpty'))
+    error('Integration tests require tests=true, fastpty=true, and Wayland')
 endif
 if get_option('kitty_tests') and not get_option('tests')
     error('Kitty tests require tests=true')
@@ -72,15 +71,9 @@ if isa != ''
             error('Compiler does not support ' + arch_arg)
         endif
     endif
-    if system == 'darwin' and not objc.has_argument(arch_arg)
-        error('Objective-C compiler does not support ' + arch_arg)
-    endif
     add_project_arguments(arch_arg, language: project_languages)
     if cc.has_link_argument(arch_arg)
-        add_project_link_arguments(arch_arg, language: 'c')
-    endif
-    if system == 'darwin' and objc.has_link_argument(arch_arg)
-        add_project_link_arguments(arch_arg, language: 'objc')
+        add_project_link_arguments(arch_arg, language: project_languages)
     endif
 endif
 
@@ -112,7 +105,6 @@ if dev_paths and tic.found()
             'WSAP_TERMINFO_STALE': '',
         },
         capture: true,
-        depend_files: files('assets/terminfo/install-terminfo.sh'),
         build_by_default: true,
     )
     add_project_arguments(
@@ -137,20 +129,12 @@ add_project_link_arguments(
 )
 
 # A release binary must not hold absolute source paths in __FILE__. The prefix
-# map is a global argument so that it also applies to the subprojects. The
-# system root mapping keeps the system headers readable.
+# map is a global argument so that it also applies to the subprojects.
 if get_option('buildtype') == 'release'
-    prefix_map_args = cc.get_supported_arguments(
-        '-fmacro-prefix-map=' + meson.project_source_root() + '=.',
+    add_global_arguments(
+        cc.get_supported_arguments('-fmacro-prefix-map=' + meson.project_source_root() + '=.'),
+        language: project_languages,
     )
-    if system == 'darwin'
-        prefix_map_args += objc.get_supported_arguments(
-            '-fmacro-prefix-map=' + meson.project_source_root() + '=.',
-        )
-    endif
-    if prefix_map_args.length() > 0
-        add_global_arguments(prefix_map_args, language: project_languages)
-    endif
 endif
 
 if get_option('b_lto')
@@ -196,30 +180,19 @@ if font_backend == 'coretext' and system != 'darwin'
     error('CoreText font backend is only supported on macOS')
 endif
 if font_backend == 'freetype' and system == 'darwin'
-    add_project_arguments('-DWSAP_USE_FREETYPE', language: ['c', 'objc'])
+    add_project_arguments('-DWSAP_USE_FREETYPE', language: project_languages)
 endif
 
-inc_dirs = ['src']
-inc = include_directories(inc_dirs)
-harfbuzz_dep = dependency('harfbuzz', version: '>=7.0.0')
-if font_backend == 'coretext'
-    font_deps = [harfbuzz_dep]
-else
-    font_deps = [
-        dependency('freetype2'),
-        dependency('fontconfig'),
-        harfbuzz_dep,
-    ]
-endif
+inc = include_directories('src')
 dl_dep = cc.find_library('dl', required: system == 'linux')
 m_dep = cc.find_library('m')
 thread_dep = dependency('threads')
-yyjson_dep = dependency('yyjson', version: '>=0.12.0')
+png_dep = dependency('libpng', version: '>=1.6')
+zlib_dep = dependency('zlib', version: '>=1.2.9')
 platform_deps = []
 if system == 'darwin'
     platform_deps += [dependency('appleframeworks', modules: ['AppKit', 'CoreFoundation', 'Foundation', 'QuartzCore', 'Metal', 'UserNotifications', 'CoreText', 'CoreGraphics'])]
 endif
-base_deps = [thread_dep, m_dep, yyjson_dep] + platform_deps
 
 # Shared toolkit (`wenekar/wui_tk`) providing base, platform, input, scene,
 # font, render, UI, theme, and the YASL window host.
@@ -231,7 +204,8 @@ wui_tk_options = [
     'vulkan_render=' + get_option('vulkan_render'),
     'json=enabled',
     'accessibility=enabled',
-    'accesskit-c:default_library=static',
+    # Linux loads AccessKit at run time by default, but no package ships it.
+    'accessibility_static=true',
     'cell_grid=enabled',
     'cpu_render=enabled',
     'yasl:default_library=static',
@@ -249,9 +223,8 @@ wui_tk_render_dep = dependency('wui_tk-render')
 wui_tk_ui_dep = dependency('wui_tk-ui')
 wui_tk_host_yasl_dep = dependency('wui_tk-host-yasl')
 yasl_dep = dependency('yasl')
-term_dep = dependency(
-    'wsap_vtcore',
-    fallback: 'term',
+term_sub = subproject(
+    'term',
     default_options: [
         'default_library=static',
         'arch_flag=' + (isa != '' ? arch_arg : ''),
@@ -261,25 +234,23 @@ term_dep = dependency(
         'write_fuzz_seeds=' + get_option('write_fuzz_seeds').to_string(),
     ],
 )
-term_test_dep = dependency('wsap_vtcore-test', fallback: 'term')
+term_dep = dependency('wsap_vtcore')
+term_test_dep = dependency('wsap_vtcore-test')
 
-graphics_deps = window_system == 'wayland' ? [dl_dep] : []
-
-# wui_tk detects Vulkan and glslc once. The terminal reads that result.
+# wui_tk decides whether to build its Vulkan renderer. yasl builds its Vulkan
+# surface code only when the loader package exists, so a build with Vulkan
+# requires that package here instead of failing at link time.
 has_vulkan = wui_tk_sub.get_variable('has_vulkan')
 if has_vulkan
     vulkan_dep = dependency('vulkan', version: '>=1.3.0')
-    graphics_deps += [vulkan_dep.partial_dependency(compile_args: true, includes: true), dl_dep]
 endif
-png_dep = dependency('libpng', version: '>=1.6')
-zlib_dep = dependency('zlib', version: '>=1.2.9')
-lib_deps = base_deps + font_deps + graphics_deps + [png_dep, zlib_dep]
-wui_tk_deps = [
+
+# The dependencies of a target that links the whole app.
+app_deps = [
     wui_tk_base_dep, wui_tk_scene_dep, wui_tk_font_dep,
     wui_tk_render_dep, wui_tk_ui_dep, wui_tk_host_yasl_dep,
+    yasl_dep, term_dep,
 ]
-core_deps = wui_tk_deps + lib_deps + [yasl_dep, term_dep]
-deps = core_deps
 
 sanitizer_common = 'halt_on_error=1:abort_on_error=1:print_summary=1'
 ubsan_strict = sanitizer_common + ':print_stacktrace=1'
@@ -297,64 +268,33 @@ if system == 'linux'
 endif
 msan_strict = sanitizer_common + ':print_stats=1'
 
+no_preload_env = {'LD_PRELOAD': '', 'DYLD_INSERT_LIBRARIES': ''}
+asan_env = no_preload_env + {
+    'ASAN_OPTIONS': asan_strict,
+    'UBSAN_OPTIONS': ubsan_strict,
+    'LSAN_OPTIONS': lsan_strict,
+}
+tsan_env = no_preload_env + {'TSAN_OPTIONS': tsan_strict}
+msan_env = no_preload_env + {'MSAN_OPTIONS': msan_strict}
+
 default_env = {}
 b_sanitize = get_option('b_sanitize')
 if b_sanitize.contains('address')
-    default_env += {
-        'ASAN_OPTIONS': asan_strict,
-        'UBSAN_OPTIONS': ubsan_strict,
-        'LSAN_OPTIONS': lsan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    }
+    default_env = asan_env
 elif b_sanitize.contains('thread')
-    default_env += {
-        'TSAN_OPTIONS': tsan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    }
+    default_env = tsan_env
 elif b_sanitize.contains('memory')
-    default_env += {
-        'MSAN_OPTIONS': msan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    }
+    default_env = msan_env
 elif b_sanitize.contains('undefined')
-    default_env += {'UBSAN_OPTIONS': ubsan_strict}
+    default_env = {'UBSAN_OPTIONS': ubsan_strict}
 endif
 
-add_test_setup(
-    'default',
-    is_default: true,
-    env: default_env,
-)
-add_test_setup(
-    'asan',
-    env: {
-        'ASAN_OPTIONS': asan_strict,
-        'UBSAN_OPTIONS': ubsan_strict,
-        'LSAN_OPTIONS': lsan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    },
-)
-add_test_setup(
-    'tsan',
-    env: {
-        'TSAN_OPTIONS': tsan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    },
-)
-add_test_setup(
-    'msan',
-    env: {
-        'MSAN_OPTIONS': msan_strict,
-        'LD_PRELOAD': '',
-        'DYLD_INSERT_LIBRARIES': '',
-    },
-    exclude_suites: ['extlib'],
-)
+add_test_setup('default', is_default: true, env: default_env)
+add_test_setup('asan', env: asan_env)
+# render-incremental-test takes about four minutes with this sanitizer on macOS,
+# and its time limit is three.
+add_test_setup('tsan', env: tsan_env, timeout_multiplier: 3)
+add_test_setup('msan', env: msan_env, exclude_suites: ['extlib'])
 
 exe_install_dir = get_option('bindir')
 if system == 'darwin'
@@ -401,11 +341,6 @@ if system == 'darwin'
         rename: 'AppIcon.icns',
         install_dir: app_contents / 'Resources',
     )
-    install_subdir(
-        'assets/fonts',
-        install_dir: app_contents / 'Resources' / 'fonts',
-        strip_directory: true,
-    )
     cli_launcher = configure_file(
         input: 'assets/macos/wsap_term.in',
         output: 'wsap_term-cli.sh',
@@ -422,11 +357,16 @@ install_data(
     'assets/terminfo/wsap_term.terminfo',
     install_dir: get_option('datadir') / 'wsap_term' / 'terminfo',
 )
-install_subdir(
-    'assets/fonts',
-    install_dir: get_option('datadir') / 'wsap_term' / 'fonts',
-    strip_directory: true,
-)
+# The app reads fonts and themes from its bundle on macOS and from datadir on
+# Linux.
+app_data_dir = system == 'darwin' ? app_contents / 'Resources' : get_option('datadir') / 'wsap_term'
+foreach data : ['fonts', 'themes']
+    install_subdir(
+        'assets' / data,
+        install_dir: app_data_dir / data,
+        strip_directory: true,
+    )
+endforeach
 if get_option('install_shell')
     install_data(
         'assets/shell/wsap-ssh',
@@ -440,47 +380,20 @@ if get_option('install_shell')
         install_dir: get_option('datadir') / 'wsap_term' / 'shell',
     )
 endif
-install_subdir(
-    'assets/themes',
-    install_dir: get_option('datadir') / 'wsap_term' / 'themes',
-    strip_directory: true,
-)
 # The binary links wui_tk, yasl, accesskit, and the embedded font data,
 # so their license texts go with the license of the terminal.
-install_data(
-    'LICENSE',
-    'LICENSES/OFL-1.1.txt',
-    'LICENSES/Unicode-3.0.txt',
-    'LICENSES/NOTICE.md',
-    'LICENSES/wui_tk-MIT.txt',
-    'LICENSES/yasl-MIT.txt',
-    'LICENSES/accesskit-c-MIT.txt',
-    'LICENSES/accesskit-c-APACHE-2.0.txt',
-    'LICENSES/accesskit-c-BSD-3-Clause-chromium.txt',
-    'LICENSES/accesskit-c-LGPL-2.1.txt',
-    install_dir: get_option('datadir') / 'licenses' / 'wsap_term',
+license_dir = get_option('datadir') / 'licenses' / 'wsap_term'
+install_data('LICENSE', install_dir: license_dir)
+install_subdir('LICENSES', install_dir: license_dir, strip_directory: true)
+meson.add_install_script(
+    python,
+    files('tools/install/main.py'),
+    '--datadir',
+    get_option('datadir'),
+    '--bindir',
+    get_option('bindir'),
+    system == 'darwin' ? ['--macos-app-dir', app_dir] : [],
 )
-if system == 'darwin'
-    meson.add_install_script(
-        python,
-        files('tools/install/main.py'),
-        '--datadir',
-        get_option('datadir'),
-        '--bindir',
-        get_option('bindir'),
-        '--macos-app-dir',
-        app_dir,
-    )
-else
-    meson.add_install_script(
-        python,
-        files('tools/install/main.py'),
-        '--datadir',
-        get_option('datadir'),
-        '--bindir',
-        get_option('bindir'),
-    )
-endif
 pkg_format = get_option('package_format')
 if pkg_format == 'auto'
     pkg_format = system == 'darwin' ? 'app' : 'tar'
@@ -507,7 +420,7 @@ summary(
         'Tests': get_option('tests'),
         'Benchmarks': get_option('benchmarks'),
         'Integration tests': get_option('integration_tests'),
-        'Kitty tests': subproject('term').get_variable('term_kitty_tests', false),
+        'Kitty tests': term_sub.get_variable('term_kitty_tests'),
         'Dev paths': dev_paths,
         'Package format': pkg_format,
     },

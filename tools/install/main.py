@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import os
 import shutil
 import subprocess
@@ -130,7 +131,10 @@ def install_terminfo(
 
     if ctx.destdir or _is_root():
         return 0
+    # The macOS system volume is read-only, so /usr/share/terminfo is Linux only.
     installer = ctx.prefix / bindir / "install-terminfo.sh"
+    if sys.platform == "darwin" or not installer.is_file():
+        return 0
     sys.stdout.write(
         "To also use wsap_term terminfo as root, run:\n"
         f"    sudo {installer}\n"
@@ -140,23 +144,59 @@ def install_terminfo(
 def _is_root() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
-def install_themes(ctx: InstallContext, source_dir: Path | None = None) -> int:
+# The start of the SHA-256 of each .css theme that an installer copied into the
+# config directory. The installer no longer copies themes, so the list is final.
+SEEDED_THEMES = frozenset("""
+    00466275bc6b 0a4d802ee8a0 17eae1fa8960 1a8ba0d239ec 1b349a7a3431 1c4d096c6b0a
+    1f40647a5925 2474e3708449 3473b92015b2 379a7736f794 39a0a71d8de2 3a6f908aa452
+    3a9c6cd18eec 492431e1f154 555efee0bfd4 569a2605e7c8 5700843deed5 638a4e3c3b60
+    645e56a0f858 6b9261ef8b8d 85d3d6aa1c2e 961cd65e590e 9acb39a0e19b 9ea1b9f0fdea
+    9ee4ff7ec47d a0737266a10f a202417efb14 a6e84954d3f7 ad150d119973 bae05d6d44cb
+    bc471ebb9c24 c16bc15877da c56539f2d276 c78431d7ce11 c7e4ed46103d c7eb640e6dba
+    d3aede79b78c da024971c86d da99d07aadff e3f097ce72c9 ed531a384216 fa6fed4b4bdb
+    fa97a6d21aa2 fc860093ad77
+""".split())
+
+def _is_seeded(theme: Path) -> bool:
+    return hashlib.sha256(theme.read_bytes()).hexdigest()[:12] in SEEDED_THEMES
+
+def retire_seeded_themes(ctx: InstallContext) -> int:
+    """Moves the theme copies of older installers out of the config directory.
+
+    The app reads that directory first, so an old copy hides the shipped theme.
+    A theme that the user wrote or edited stays in place.
+    """
     if ctx.destdir:
         return 0
-    source_dir = source_dir or ctx.root / "assets" / "themes"
-    if not source_dir.is_dir():
-        sys.stderr.write(f"Themes directory not found: {source_dir}\n")
-        return 0
-
-    dest = ctx.themes_dir()
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in source_dir.iterdir():
-        if f.is_file() and f.name.endswith((".css", ".conf")):
-            target = dest / f.name
-            if not target.exists():
-                shutil.copy2(f, target)
-    ctx.chown_tree(dest)
-    sys.stdout.write(f"Installed themes to {dest}\n")
+    # The backup goes next to the real directory, because a rename cannot leave
+    # its file system.
+    themes = ctx.themes_dir().resolve()
+    backup, moved = themes.with_name(f"{themes.name}.old"), 0
+    # An old copy affects only the look, so a failure must not stop the install.
+    try:
+        seeded = [f for f in sorted(themes.glob("*.css")) if f.is_file() and _is_seeded(f)]
+        if not seeded:
+            return 0
+        n = 1
+        while backup.exists():
+            n += 1
+            backup = themes.with_name(f"{themes.name}.old.{n}")
+        backup.mkdir()
+        for css in seeded:
+            css.rename(backup / css.name)
+            moved += 1
+            # The palette file of an old theme, which the app no longer reads.
+            palette = css.with_name(f"{css.stem}-term.conf")
+            if palette.is_file():
+                palette.rename(backup / palette.name)
+    except OSError as error:
+        sys.stderr.write(f"Cannot move the old themes out of {themes}: {error}\n")
+    if moved:
+        ctx.chown_tree(backup)
+        sys.stdout.write(f"Moved {moved} old theme copies from {themes} to {backup}\n")
+    else:
+        with contextlib.suppress(OSError):
+            backup.rmdir()
     return 0
 
 def sign_macos_bundle(ctx: InstallContext, app_dir: Path) -> int:
@@ -188,14 +228,14 @@ def main() -> int:
     ctx = InstallContext.detect()
     if args.subcommand == "all":
         status = install_terminfo(ctx, datadir=args.datadir, bindir=args.bindir)
-        status |= install_themes(ctx)
+        status |= retire_seeded_themes(ctx)
         if args.macos_app_dir is not None:
             status |= sign_macos_bundle(ctx, args.macos_app_dir)
         return status
     if args.subcommand == "terminfo":
         return install_terminfo(ctx, datadir=args.datadir, bindir=args.bindir)
     if args.subcommand == "themes":
-        return install_themes(ctx)
+        return retire_seeded_themes(ctx)
     return 0
 
 if __name__ == "__main__":

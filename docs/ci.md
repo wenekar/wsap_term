@@ -18,12 +18,13 @@ Each job runs `bash tools/ci/build.sh`.
 The script configures a release build in `build/ci`.
 It uses the default CPU target of the compiler.
 It disables LTO to avoid whole-program links for each test binary.
+On macOS, the script first builds the app with LTO in `build/ci-app`.
 The script checks the include graph, builds the app, and runs regular tests.
 The Linux run includes the Kitty parser tests.
 CI does not run benchmarks, but the Linux job runs `bash tools/ci/matrix.sh` after `tools/ci/build.sh`.
 The script compiles a `benchmarks=true` configuration in `build/ci-bench`.
 The script also compiles the X11 configuration in `build/ci-x11` and the CPU-only configuration in `build/ci-cpu`.
-Both scripts load the compiler selection from `tools/ci/toolchain.sh`.
+Both scripts load the compiler selection and the shared `ci_build` function from `tools/ci/toolchain.sh`.
 A compile error does not stop the remaining compile steps, so one run reports every compile error.
 CI does not run display integration tests.
 Each job uploads Meson logs and keeps them for seven days.
@@ -38,7 +39,7 @@ The macOS job runs on `macos-26` (Apple Silicon).
 It installs these Homebrew packages:
 
 ```sh
-brew install llvm meson ninja pkgconf yyjson harfbuzz icu4c libpng rust
+brew install llvm meson ninja pkgconf harfbuzz libpng rust
 ```
 
 The macOS job compiles the Meson `install-targets` target with LTO before the regular tests.
@@ -52,11 +53,11 @@ The test does not change certificate trust or the privacy database.
 ## Linux runner
 
 The Linux job runs on `ubuntu-24.04`.
-It installs GCC 14, Wayland libraries, HarfBuzz, ICU, FreeType, and fonts.
+It installs GCC 14, Wayland libraries, HarfBuzz, FreeType, and fonts.
 It also installs `libvulkan-dev` and `glslc` to build and test the Vulkan renderer.
 The fonts are JetBrains Mono, DejaVu, Noto, Noto CJK, and Noto Color Emoji.
 It uses the CMake and Ninja tools of the runner image.
-It installs Meson with pip, and yyjson and the Vulkan headers from source.
+It installs Meson with pip and the Vulkan headers from source.
 It updates the stable Rust toolchain for the AccessKit source fallback.
 Both jobs build the pinned AccessKit C library with Meson.
 The runner keeps the default fontconfig settings of the image.

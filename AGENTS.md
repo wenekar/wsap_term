@@ -19,7 +19,7 @@ Read `WRITING_RULES.md` at the `guistuff` workspace root before writing or revie
 
 - Do not add packaged data at the repository root. Source paths and install paths are independent.
 - Add a module to the directory that owns it. Do not create a sibling directory that splits a subsystem. Each source directory lists its sources and calls `subdir()` for its children. The top-level source build files assemble the libraries in dependency order.
-- Do not check in generated headers. The build embeds the stylesheets and the Vulkan and Metal shaders in headers.
+- Do not check in generated headers. The build embeds the app stylesheet in a header, and `wui_tk` embeds its own stylesheet and shaders.
 - Keep test names stable when moving test files.
 
 ## Library boundaries
