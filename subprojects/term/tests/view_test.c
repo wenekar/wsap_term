@@ -10,15 +10,7 @@
 
 static void view_row_text(struct wsap_vtcore *t, int row, char *buf, size_t cap)
 {
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(tt_snapshot_for(t), row);
-    size_t n = 0;
-    for (int c = 0; c < tt_cols(t) && n + 1 < cap; c++) {
-        uint32_t cp = tt_cell_cp(t, &cells[c]);
-        buf[n++] = !cp ? ' ' : cp < 0x80 ? (char)cp : '?';
-    }
-    while (n > 0 && buf[n - 1] == ' ')
-        n--;
-    buf[n] = 0;
+    tt_snapshot_row_text(tt_snapshot_for(t), row, buf, cap);
 }
 
 static bool view_row_is(struct wsap_vtcore *t, int row, const char *want)
@@ -434,7 +426,8 @@ static void snapshots_agree_after_eviction_and_rewrap(void)
 {
     struct wsap_vtcore *t = small_history_term(11, 5, 23);
     struct wsap_vtcore_snapshot *persistent = wsap_vtcore_snapshot_new();
-    assert(persistent);
+    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
+    assert(persistent && fresh);
     for (int n = 0; n < 120; n++) {
         char line[120];
         snprintf(line, sizeof(line), "%03d abcdefghijklmnop 日本語 café\r\n", n);
@@ -444,8 +437,7 @@ static void snapshots_agree_after_eviction_and_rewrap(void)
         int total = tt_history(t);
         wsap_vtcore_scroll_to(t, n % (total + 1));
         assert(wsap_vtcore_snapshot_update(persistent, t));
-        struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
-        assert(fresh && wsap_vtcore_snapshot_update(fresh, t));
+        assert(wsap_vtcore_snapshot_update(fresh, t));
         struct wsap_vtcore_vector2i size = wsap_vtcore_size(t);
         for (int y = 0; y < size.y; y++) {
             const struct wsap_vtcore_cell *a = wsap_vtcore_snapshot_row(persistent, y);
@@ -453,20 +445,13 @@ static void snapshots_agree_after_eviction_and_rewrap(void)
             for (int x = 0; x < size.x; x++) {
                 assert(a[x].fg == b[x].fg && a[x].bg == b[x].bg);
                 assert(a[x].width == b[x].width && a[x].attrs == b[x].attrs);
-                uint32_t acp[32], bcp[32];
-                int an = wsap_vtcore_snapshot_cluster(persistent, a[x].text, acp, 32);
-                int bn = wsap_vtcore_snapshot_cluster(fresh, b[x].text, bcp, 32);
-                assert(an == bn);
-                if (an)
-                    assert(!memcmp(acp, bcp, (size_t)an * sizeof(*acp)));
-                else
-                    assert(a[x].text == b[x].text);
+                assert(tt_same_cell_text(persistent, a[x].text, fresh, b[x].text));
             }
             assert(wsap_vtcore_snapshot_row_key(persistent, y) == wsap_vtcore_snapshot_row_key(fresh, y));
         }
         assert_offset_agrees(t);
-        wsap_vtcore_snapshot_free(fresh);
     }
+    wsap_vtcore_snapshot_free(fresh);
     wsap_vtcore_snapshot_free(persistent);
     wsap_vtcore_free(t);
 }
@@ -523,18 +508,21 @@ static void view_scrolls_a_line_that_needs_several_parts(void)
     assert(total == cells / cols - (rows - 1));
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     assert(snap);
-    for (int off = 1; off <= total; off += 5) {
-        wsap_vtcore_scroll_to(t, off);
-        assert(tt_view_offset(t) == off);
+    for (int off = 1; ; off += rows) {
+        int clamped = off < total ? off : total;
+        wsap_vtcore_scroll_to(t, clamped);
+        assert(tt_view_offset(t) == clamped);
         assert(wsap_vtcore_snapshot_update(snap, t));
         for (int y = 0; y < rows; y++) {
-            int row = total - off + y;
+            int row = total - clamped + y;
             if (row >= total)
                 continue;
             const struct wsap_vtcore_cell *line = wsap_vtcore_snapshot_row(snap, y);
             for (int x = 0; x < cols; x++)
                 assert(line[x].text == (uint32_t)('0' + (row * cols + x) % 10));
         }
+        if (clamped == total)
+            break;
     }
     wsap_vtcore_snapshot_free(snap);
     wsap_vtcore_free(t);
@@ -677,23 +665,6 @@ static void view_dynamic_sizing(void)
     wsap_vtcore_free(t);
 }
 
-/* Copy row y as ASCII text without trailing blanks. A non-ASCII code point
- * becomes '?'. */
-static void snapshot_row_text(const struct wsap_vtcore_snapshot *s, int y,
-                              char *buf, size_t cap)
-{
-    const struct wsap_vtcore_view *v = wsap_vtcore_snapshot_view(s);
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(s, y);
-    size_t n = 0;
-    for (int c = 0; cells && c < v->size.x && n + 1 < cap; c++) {
-        uint32_t cp = cells[c].text;
-        buf[n++] = !cp ? ' ' : cp < 0x80 ? (char)cp : '?';
-    }
-    while (n > 0 && buf[n - 1] == ' ')
-        n--;
-    buf[n] = 0;
-}
-
 /* A live snapshot holds the live screen while the view shows older rows. The
  * view keeps its offset. */
 static void live_snapshot_ignores_the_view_offset(void)
@@ -726,9 +697,9 @@ static void live_snapshot_ignores_the_view_offset(void)
     assert(l->cursor.pos.x == b->cursor.pos.x && l->cursor.pos.y == b->cursor.pos.y);
     for (int y = 0; y < b->size.y; y++) {
         char want[VIEW_TEXT_CAP], got[VIEW_TEXT_CAP], shown[VIEW_TEXT_CAP];
-        snapshot_row_text(bottom, y, want, sizeof(want));
-        snapshot_row_text(live, y, got, sizeof(got));
-        snapshot_row_text(view, y, shown, sizeof(shown));
+        tt_snapshot_row_text(bottom, y, want, sizeof(want));
+        tt_snapshot_row_text(live, y, got, sizeof(got));
+        tt_snapshot_row_text(view, y, shown, sizeof(shown));
         assert(!strcmp(got, want));
         assert(strcmp(shown, want) || !*want);
         struct wsap_vtcore_span bs = wsap_vtcore_snapshot_row_selection(bottom, y);

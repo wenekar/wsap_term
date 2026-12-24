@@ -345,10 +345,11 @@ int main(void)
     wui_tk_grid_cell_metrics fm = test_font_metrics(font);
     cw = fm.cell_w;
     ch = fm.cell_h;
-    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
+    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .disable_gpu = true, .fonts = test_fonts() });
     oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
-        .fonts = test_fonts() });
+        .disable_gpu = true, .cpu_threads = WUI_TK_RENDER_NONE,
+        .cache_bytes = WUI_TK_RENDER_NONE, .fonts = test_fonts() });
     TCHECK(rend && oracle, "renderers");
     test_first_and_idle();
     test_typing();

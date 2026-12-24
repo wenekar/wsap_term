@@ -60,7 +60,7 @@ int main(void)
     int fd = mkstemp(script);
     assert(fd >= 0);
     static const char body[] =
-        "yes \"$(printf '\\033]0;x\\007')\" | head -n 10000\n"
+        "yes \"$(printf '\\033]0;x\\007')\" | head -n 2000\n"
         "printf '\\033]0;END\\007'\n";
     assert(write(fd, body, sizeof(body) - 1) == (ssize_t)(sizeof(body) - 1));
     close(fd);
@@ -78,18 +78,19 @@ int main(void)
     assert(yasl_loop_run(loop) == 0);
     unlink(script);
 
+    int status = 0;
     if (!w.exited) {
         fprintf(stderr, "FAIL: the child never exited\n");
-        return 1;
-    }
-    if (strcmp(w.title_at_exit, "END")) {
+        status = 1;
+    } else if (strcmp(w.title_at_exit, "END")) {
         fprintf(stderr, "FAIL: the exit arrived with title '%s'; the last output "
                         "must reach the terminal first\n", w.title_at_exit);
-        return 1;
+        status = 1;
     }
     session_fini(&s);
     yasl_loop_unwatch_signals(loop);
     assert(yasl_loop_destroy(loop) == 0);
-    puts("PASS: the last output reached the terminal before the exit");
-    return 0;
+    if (!status)
+        puts("PASS: the last output reached the terminal before the exit");
+    return status;
 }

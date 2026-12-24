@@ -121,6 +121,7 @@ static unsigned long churn(const wui_tk_renderer_desc *opt, const struct termina
                            uint8_t *pool, unsigned *resizes_out)
 {
     wui_tk_renderer_desc d = opt ? *opt : (wui_tk_renderer_desc){0};
+    d.disable_gpu = true;
     d.fonts = test_fonts();
     wui_tk_renderer *r = wui_tk_renderer_create(&d);
     assert(r);
@@ -176,8 +177,8 @@ int main(void)
         const char *name;
         wui_tk_renderer_desc opt;
     } cases[] = {
-        { "default threads", {0} },
-        { "most workers", { .cpu_threads = 15 } },
+        { "default threads", { .disable_gpu = true } },
+        { "most workers", { .disable_gpu = true, .cpu_threads = 15 } },
     };
     int failed = 0;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {

@@ -1,9 +1,15 @@
 #ifndef TEST_TERMINAL_WINDOW_H
 #define TEST_TERMINAL_WINDOW_H
 
+#include <assert.h>
+#include <string.h>
+
+#include <wui_tk/audit.h>
+#include <wui_tk/css.h>
 #include <wui_tk/geom.h>
 #include <wui_tk/host_yasl.h>
 #include <wui_tk/look.h>
+#include <wui_tk/view.h>
 #include "app/app.h"
 #include "app/style.h"
 #include "app/tabs/tabs.h"
@@ -44,6 +50,53 @@ static inline wui_tk_yasl_window *test_terminal_window(struct app *app)
     wui_tk_yasl_ui_set_style(w, app_style_sheet(), wui_tk_look_sheet(&app->look),
                              app->palette.bg);
     return w;
+}
+
+static inline void test_window_set_scale(wui_tk_yasl_window *w,
+                                         wui_tk_vec2i viewport)
+{
+    wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+    wui_tk_surface_set_scale(surface, (wui_tk_css_scale_ctx){
+        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
+    });
+    wui_tk_surface_resize(surface, viewport);
+}
+
+static inline uint64_t test_window_settle(wui_tk_yasl_window *w)
+{
+    wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
+    uint64_t now = wui_tk_yasl_window_frame_time_ms(w);
+    for (uint64_t end = now + 2000; now < end;) {
+        wui_tk_surface_tick(surface, now);
+        wui_tk_surface_prepare(surface);
+        uint64_t next = wui_tk_surface_next_deadline(surface);
+        if (!next)
+            break;
+        now = next > now ? next : now + 16;
+    }
+    return now;
+}
+
+static inline wui_tk_rect2i test_tabbar_part_rect(wui_tk_yasl_window *w,
+                                                  const char *name, int index)
+{
+    const wui_tk_widget *bar = wui_tk_debug_find(
+        wui_tk_yasl_ui_root(w), "tabbar");
+    assert(bar);
+    wui_tk_debug_parts parts = {0};
+    wui_tk_debug_collect_parts(bar, &parts);
+    wui_tk_rect2i rect = {0};
+    bool found = false;
+    for (int i = 0; i < parts.n; i++) {
+        if (parts.items[i].index == index && !strcmp(parts.items[i].name, name)) {
+            rect = parts.items[i].rect;
+            found = true;
+            break;
+        }
+    }
+    wui_tk_debug_parts_free(&parts);
+    assert(found);
+    return rect;
 }
 
 #endif

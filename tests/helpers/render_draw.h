@@ -172,6 +172,8 @@ static inline void tcheck_same(const char *what, const uint32_t *got, const uint
                                wui_tk_vec2i size)
 {
     size_t n = (size_t)size.x * (size_t)size.y;
+    if (!memcmp(got, want, n * sizeof(*got)))
+        return;
     for (size_t i = 0; i < n; i++) {
         if (got[i] == want[i])
             continue;
@@ -196,27 +198,46 @@ static inline bool tdamage_has(const wui_tk_damage *d, wui_tk_vec2i p)
 static inline void tcheck_damage(const char *what, const uint32_t *before, const uint32_t *after,
                                  wui_tk_vec2i size, const wui_tk_damage *d)
 {
-    size_t n = (size_t)size.x * (size_t)size.y;
-    for (size_t i = 0; i < n; i++) {
-        if (before[i] == after[i])
+    if (wui_tk_damage_is_all(d))
+        return;
+    size_t w = (size_t)size.x;
+    size_t row_bytes = w * sizeof(*before);
+    for (int y = 0; y < size.y; y++) {
+        size_t off = (size_t)y * w;
+        /* Row-wise memcmp skips unchanged rows with one call under sanitizers. */
+        if (!memcmp(before + off, after + off, row_bytes))
             continue;
-        wui_tk_vec2i p = { .x = (int)(i % (size_t)size.x), .y = (int)(i / (size_t)size.x) };
-        if (tdamage_has(d, p))
-            continue;
-        fprintf(stderr, "%s: pixel (%d, %d) changed %08x -> %08x outside the damage "
-                        "(any %d all %d n %d)\n",
-                what, p.x, p.y, before[i], after[i],
-                !wui_tk_damage_is_empty(d), wui_tk_damage_is_all(d), d->count);
-        abort();
+        for (int x = 0; x < size.x; x++) {
+            size_t i = off + (size_t)x;
+            if (before[i] == after[i])
+                continue;
+            wui_tk_vec2i p = { .x = x, .y = y };
+            if (tdamage_has(d, p))
+                continue;
+            fprintf(stderr, "%s: pixel (%d, %d) changed %08x -> %08x outside the damage "
+                            "(any %d all %d n %d)\n",
+                    what, p.x, p.y, before[i], after[i],
+                    !wui_tk_damage_is_empty(d), wui_tk_damage_is_all(d), d->count);
+            abort();
+        }
     }
 }
 
 /* The number of damaged pixels, for size checks. */
 static inline long tdamage_area(const wui_tk_damage *d, wui_tk_vec2i size)
 {
+    if (wui_tk_damage_is_empty(d) || size.x <= 0 || size.y <= 0)
+        return 0;
+    if (wui_tk_damage_is_all(d))
+        return (long)size.x * (long)size.y;
+    wui_tk_rect2i b = wui_tk_damage_bounds(d);
+    if (!wui_tk_rect2i_clip(&b, size))
+        return 0;
+    if (d->count == 1)
+        return (long)b.width * (long)b.height;
     long n = 0;
-    for (int y = 0; y < size.y; y++)
-        for (int x = 0; x < size.x; x++)
+    for (int y = b.y; y < b.y + b.height; y++)
+        for (int x = b.x; x < b.x + b.width; x++)
             n += tdamage_has(d, (wui_tk_vec2i){ .x = x, .y = y });
     return n;
 }

@@ -9,6 +9,7 @@
 #include "app/tabs/terminal_content.h"
 #include "app/thumbnail.h"
 #include "helpers/app_fixture.h"
+#include "helpers/terminal_window.h"
 #include <wui_tk/audit.h>
 #include <wui_tk/css.h>
 #include <wui_tk/geom.h>
@@ -18,7 +19,7 @@
 #include <wui_tk/view.h>
 
 struct preview_fixture {
-    struct test_app app;
+    struct app *app;
     wui_tk_yasl_window *w;
     wui_tk_scene scene;
 };
@@ -53,22 +54,21 @@ static wui_tk_yasl_window *create_preview_window(struct app *app)
     return w;
 }
 
-static void setup_fixture(struct preview_fixture *f, wui_tk_vec2i size,
-                          int tabs)
+static void setup_fixture(struct preview_fixture *f, struct app *app,
+                          wui_tk_vec2i size, int tabs)
 {
-    *f = (struct preview_fixture){0};
-    test_app_init(&f->app, "/bin/cat", size);
-    f->w = create_preview_window(f->app.app);
+    *f = (struct preview_fixture){ .app = app };
+    f->w = create_preview_window(app);
     /* The tab preview is an app screen, so its rules come from the theme
        sheet, as in app.c. */
     wui_tk_yasl_ui_set_style(f->w, app_style_sheet(),
-                             wui_tk_look_sheet(&f->app.app->look),
-                             f->app.app->palette.bg);
-    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(f->w), (wui_tk_css_scale_ctx){
-        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-    });
+                             wui_tk_look_sheet(&app->look), app->palette.bg);
     if (size.x > 0 && size.y > 0)
-        wui_tk_surface_resize(wui_tk_yasl_ui_surface(f->w), size);
+        test_window_set_scale(f->w, size);
+    else
+        wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(f->w), (wui_tk_css_scale_ctx){
+            .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
+        });
     for (int i = 0; i < tabs; i++)
         assert(app_tabs_new(f->w));
     app_tabs_relayout(f->w);
@@ -78,47 +78,20 @@ static void teardown_fixture(struct preview_fixture *f)
 {
     wui_tk_scene_destroy(&f->scene);
     wui_tk_yasl_window_close(f->w);
-    test_app_fini(&f->app);
+    wui_tk_yasl_host_reap(&f->app->host);
 }
 
 static void settle_surface(struct preview_fixture *f)
 {
-    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(f->w);
-    uint64_t now = wui_tk_yasl_window_frame_time_ms(f->w);
-    uint64_t end = now + 2000;
-    while (now < end) {
-        wui_tk_surface_tick(ui, now);
-        wui_tk_surface_prepare(ui);
-        uint64_t next = wui_tk_surface_next_deadline(ui);
-        if (!next)
-            break;
-        now = next > now ? next : now + 16;
-    }
-    app_tabs_service(&f->app.app->tabs, now + APP_TABS_CLOSE_MS);
-    wui_tk_surface_prepare(ui);
+    uint64_t now = test_window_settle(f->w);
+    app_tabs_service(&f->app->tabs, now + APP_TABS_CLOSE_MS);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(f->w));
 }
 
 static wui_tk_rect2i bar_part_rect(wui_tk_yasl_window *w, const char *name,
                                    int index)
 {
-    const struct wui_tk_widget *bar = wui_tk_debug_find(
-        wui_tk_yasl_ui_root(w), "tabbar");
-    assert(bar);
-    wui_tk_debug_parts parts = {0};
-    wui_tk_debug_collect_parts(bar, &parts);
-    wui_tk_rect2i rect = {0};
-    bool found = false;
-    for (int i = 0; i < parts.n; i++) {
-        if (parts.items[i].index == index &&
-            !strcmp(parts.items[i].name, name)) {
-            rect = parts.items[i].rect;
-            found = true;
-            break;
-        }
-    }
-    wui_tk_debug_parts_free(&parts);
-    assert(found);
-    return rect;
+    return test_tabbar_part_rect(w, name, index);
 }
 
 static void pointer(wui_tk_yasl_window *w, wui_tk_pointer_kind kind,
@@ -211,10 +184,10 @@ static void show_hovered_preview(struct preview_fixture *f, int index)
     assert(preview_shown(f->w));
 }
 
-static void zero_width_window_shows_no_preview_test(void)
+static void zero_width_window_shows_no_preview_test(struct app *app)
 {
     struct preview_fixture f;
-    setup_fixture(&f, (wui_tk_vec2i){0}, 2);
+    setup_fixture(&f, app, (wui_tk_vec2i){0}, 2);
     struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(f.w);
     pointer(f.w, WUI_TK_POINTER_MOTION, (wui_tk_vec2i){0}, 0,
             wui_tk_yasl_window_frame_time_ms(f.w));
@@ -231,10 +204,10 @@ static void zero_width_window_shows_no_preview_test(void)
     teardown_fixture(&f);
 }
 
-static void height_budget_and_anchor_refresh_test(void)
+static void height_budget_and_anchor_refresh_test(struct app *app)
 {
     struct preview_fixture f;
-    setup_fixture(&f, (wui_tk_vec2i){ .x = 800, .y = 480 }, 2);
+    setup_fixture(&f, app, (wui_tk_vec2i){ .x = 800, .y = 480 }, 2);
     settle_surface(&f);
 
     struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(f.w);
@@ -322,10 +295,10 @@ static void height_budget_and_anchor_refresh_test(void)
     teardown_fixture(&f);
 }
 
-static void click_suppress_survives_resize_and_restyle_test(void)
+static void click_suppress_survives_resize_and_restyle_test(struct app *app)
 {
     struct preview_fixture f;
-    setup_fixture(&f, (wui_tk_vec2i){ .x = 800, .y = 480 }, 3);
+    setup_fixture(&f, app, (wui_tk_vec2i){ .x = 800, .y = 480 }, 3);
     app_tabs_select(f.w, 0);
     settle_surface(&f);
 
@@ -366,10 +339,10 @@ static void click_suppress_survives_resize_and_restyle_test(void)
     teardown_fixture(&f);
 }
 
-static void close_and_reorder_clear_stale_hover_test(void)
+static void close_and_reorder_clear_stale_hover_test(struct app *app)
 {
     struct preview_fixture f;
-    setup_fixture(&f, (wui_tk_vec2i){ .x = 800, .y = 480 }, 3);
+    setup_fixture(&f, app, (wui_tk_vec2i){ .x = 800, .y = 480 }, 3);
     app_tabs_select(f.w, 0);
     settle_surface(&f);
 
@@ -382,7 +355,7 @@ static void close_and_reorder_clear_stale_hover_test(void)
     assert(!preview_shown(f.w));
 
     wui_tk_surface_tick(ui, wui_tk_yasl_window_frame_time_ms(f.w) + APP_TABS_CLOSE_MS + 600);
-    app_tabs_service(&f.app.app->tabs,
+    app_tabs_service(&f.app->tabs,
                      wui_tk_yasl_window_frame_time_ms(f.w) + APP_TABS_CLOSE_MS + 600);
     wui_tk_surface_prepare(ui);
     render_and_lint(&f);
@@ -409,7 +382,7 @@ static void close_and_reorder_clear_stale_hover_test(void)
     render_and_lint(&f);
     assert(!preview_shown(f.w));
 
-    app_tabs_service(&f.app.app->tabs,
+    app_tabs_service(&f.app->tabs,
                      wui_tk_yasl_window_frame_time_ms(f.w) + APP_TABS_CLOSE_MS + 600);
     wui_tk_surface_prepare(ui);
     render_and_lint(&f);
@@ -427,10 +400,13 @@ static void close_and_reorder_clear_stale_hover_test(void)
 
 int main(void)
 {
-    zero_width_window_shows_no_preview_test();
-    height_budget_and_anchor_refresh_test();
-    click_suppress_survives_resize_and_restyle_test();
-    close_and_reorder_clear_stale_hover_test();
+    struct test_app a;
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
+    zero_width_window_shows_no_preview_test(a.app);
+    height_budget_and_anchor_refresh_test(a.app);
+    click_suppress_survives_resize_and_restyle_test(a.app);
+    close_and_reorder_clear_stale_hover_test(a.app);
+    test_app_fini(&a);
     puts("PASS: app tabs preview tests");
     return 0;
 }

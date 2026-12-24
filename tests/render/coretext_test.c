@@ -302,7 +302,7 @@ static void workers_test(void)
     struct shot want = shot(text, 10);
     for (int pass = 0; pass < 4; pass++) {
         wui_tk_renderer *r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-            .cpu_threads = 3, .fonts = test_fonts(),
+            .disable_gpu = true, .cpu_threads = 3, .fonts = test_fonts(),
         });
         assert(r);
         for (int frame = 0; frame < 3; frame++) {

@@ -21,16 +21,6 @@ static void feed(struct wsap_vtcore *term, const char *s)
     assert(wsap_vtcore_feed(term, s, strlen(s), 0));
 }
 
-static wui_tk_rect2i source_rect(struct terminal *terminal)
-{
-    struct terminal_frame_source source;
-    assert(terminal_frame_source(terminal, 0, &source));
-    return source.rect;
-}
-
-static wui_tk_rect2i paint_at(struct test_app *app, struct terminal *terminal,
-                               wui_tk_framebuffer *fb, uint64_t now_ms);
-
 static wui_tk_rect2i paint(struct test_app *app, struct terminal *terminal,
                             wui_tk_framebuffer *fb)
 {
@@ -194,11 +184,6 @@ int main(void)
     feed(term, "\033c\033_Ga=T,f=24,s=1,v=1,i=60,z=40,c=1,C=1,q=2;/wAA\033\\"
                "\033_Ga=f,f=24,i=60,s=1,v=1,z=40,q=2;AP8A\033\\"
                "\033_Ga=a,i=60,z=40,s=3,v=3,q=2\033\\");
-    terminal_prepare(terminal, 1000);
-    struct terminal_frame_source anim;
-    assert(terminal_frame_source(terminal, 1000, &anim));
-    grid = source_rect(terminal);
-    (void)anim;
     grid = paint_at(&app, terminal, &fb, 1000);
     assert(pixel(&fb, grid, 0, 0) == 0xFFFF0000u);
     grid = paint_at(&app, terminal, &fb, 1045);

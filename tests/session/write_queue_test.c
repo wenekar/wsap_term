@@ -71,31 +71,39 @@ static uint64_t timeout(void *data, uint64_t id, uint64_t interval_ns)
     return 0;
 }
 
+static void fill_pipe(int fd)
+{
+    char fill[4096];
+    memset(fill, 'f', sizeof(fill));
+    while (write(fd, fill, sizeof(fill)) > 0)
+        ;
+}
+
+static void run_receiver(struct yasl_loop *loop, int read_fd,
+                         struct receiver *receiver, uint64_t timeout_ms)
+{
+    assert(yasl_loop_add_fd(loop, read_fd, POLLIN, receive_bytes, receiver) > 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(timeout_ms), timeout, NULL) != 0);
+    assert(yasl_loop_run(loop) == 0);
+}
+
 static void check_paste(const char *text, size_t len, bool bracketed,
                         const char *suffix, const char *expected, size_t expected_len, bool raw)
 {
     int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++) {
-        assert(fcntl(fds[i], F_SETFD, FD_CLOEXEC) == 0);
-        assert(fcntl(fds[i], F_SETFL,
-                     fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    }
+    assert(pipe_nonblocking_cloexec(fds) == 0);
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
-    struct session_write_queue storage = {0};
-    struct session_write_queue *queue = &storage;
-    assert(session_write_queue_bind(queue, loop, fds[1]));
-    assert(raw ? session_write_queue_push_bytes(queue, text, len)
-               : session_write_queue_push_paste(queue, text, len, bracketed));
+    struct session_write_queue queue = {0};
+    assert(session_write_queue_bind(&queue, loop, fds[1]));
+    assert(raw ? session_write_queue_push_bytes(&queue, text, len)
+               : session_write_queue_push_paste(&queue, text, len, bracketed));
     if (suffix)
-        assert(session_write_queue_push_bytes(queue, suffix, strlen(suffix)));
+        assert(session_write_queue_push_bytes(&queue, suffix, strlen(suffix)));
     struct receiver receiver = { .loop = loop, .expected = expected, .length = expected_len };
-    assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(2000), timeout, NULL) != 0);
-    assert(yasl_loop_run(loop) == 0);
+    run_receiver(loop, fds[0], &receiver, 2000);
     assert(receiver.received == expected_len);
-    session_write_queue_destroy(queue);
+    session_write_queue_destroy(&queue);
     close(fds[0]);
     close(fds[1]);
     yasl_loop_destroy(loop);
@@ -104,20 +112,12 @@ static void check_paste(const char *text, size_t len, bool bracketed,
 static void check_queue_cap(void)
 {
     int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++) {
-        assert(fcntl(fds[i], F_SETFL,
-                     fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    }
-    char fill[4096];
-    memset(fill, 'f', sizeof(fill));
-    while (write(fds[1], fill, sizeof(fill)) > 0)
-        ;
+    assert(pipe_nonblocking_cloexec(fds) == 0);
+    fill_pipe(fds[1]);
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
-    struct session_write_queue storage = {0};
-    struct session_write_queue *queue = &storage;
-    assert(session_write_queue_bind(queue, loop, fds[1]));
+    struct session_write_queue queue = {0};
+    assert(session_write_queue_bind(&queue, loop, fds[1]));
 
     const size_t chunk = 1024 * 1024;
     char *buf = malloc(chunk);
@@ -127,7 +127,7 @@ static void check_queue_cap(void)
     size_t queued = 0;
     bool failed = false;
     for (int i = 0; i < 20; i++) {
-        if (!session_write_queue_push_bytes(queue, buf, chunk)) {
+        if (!session_write_queue_push_bytes(&queue, buf, chunk)) {
             failed = true;
             break;
         }
@@ -135,9 +135,9 @@ static void check_queue_cap(void)
     }
     assert(failed);
     assert(queued <= 16 * 1024 * 1024);
-    assert(!session_write_queue_push_bytes(queue, buf, chunk));
-    assert(!session_write_queue_push_paste(queue, buf, chunk, true));
-    session_write_queue_destroy(queue);
+    assert(!session_write_queue_push_bytes(&queue, buf, chunk));
+    assert(!session_write_queue_push_paste(&queue, buf, chunk, true));
+    session_write_queue_destroy(&queue);
     close(fds[0]);
     close(fds[1]);
     yasl_loop_destroy(loop);
@@ -167,9 +167,7 @@ static void check_reuse_and_atomic_rejection(void)
         .loop = loop, .expected = text, .length = len, .queue = &queue,
         .append_after = WUI_TK_TEXT_LIMIT_INPUT / 2, .suffix_len = suffix,
     };
-    assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000), timeout, NULL) != 0);
-    assert(yasl_loop_run(loop) == 0);
+    run_receiver(loop, fds[0], &receiver, 5000);
     assert(receiver.appended && receiver.received == len);
     session_write_queue_destroy(&queue);
     yasl_loop_destroy(loop);
@@ -270,10 +268,7 @@ static void check_push_from_another_thread(void)
     struct session_write_queue queue = {0};
     assert(session_write_queue_bind(&queue, loop, fds[1]));
 
-    char fill[4096];
-    memset(fill, 'f', sizeof(fill));
-    while (write(fds[1], fill, sizeof(fill)) > 0)
-        ;
+    fill_pipe(fds[1]);
 
     struct thread_push push = { .queue = &queue, .data = "hello", .len = 5 };
     pthread_t thread;
@@ -287,9 +282,7 @@ static void check_push_from_another_thread(void)
         ;
 
     struct receiver receiver = { .loop = loop, .expected = "hello", .length = 5 };
-    assert(yasl_loop_add_fd(loop, fds[0], POLLIN, receive_bytes, &receiver) > 0);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(2000), timeout, NULL) != 0);
-    assert(yasl_loop_run(loop) == 0);
+    run_receiver(loop, fds[0], &receiver, 2000);
     assert(receiver.received == 5);
 
     session_write_queue_destroy(&queue);

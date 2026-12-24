@@ -216,7 +216,10 @@ static void check_valid_plan(const struct fixture *f)
     assert(any_move == (o->shift != 0) && any_move == (o->n_moves > 0));
 
     /* Rule 4: maximal blocks, and memmove in plan order gives the target. */
-    int (*canvas)[CELLS] = calloc(rows > 0 ? (size_t)rows : 1, sizeof(*canvas));
+    int stack_canvas[64][CELLS];
+    int (*canvas)[CELLS] = rows <= 64
+        ? stack_canvas
+        : calloc((size_t)rows, sizeof(*canvas));
     assert(canvas);
     for (int r = 0; r < rows; r++)
         for (int c = 0; c < CELLS; c++)
@@ -240,7 +243,8 @@ static void check_valid_plan(const struct fixture *f)
             assert(canvas[r][c] == src * CELLS + c);
     }
     assert(moves_seen == moved);
-    free(canvas);
+    if (canvas != stack_canvas)
+        free(canvas);
 
     /* Rule 6: windows by row, then by x, inside the grid, on kept rows. */
     for (int i = 0; i < o->n_windows; i++) {
@@ -568,7 +572,7 @@ static void typing_paints_one_row_test(void)
     struct fixture *f = standard(10);
     keys_idle(f);
     f->new_keys[4] = 99;
-    plan_run(f);
+    model_check(f, &no_scene, &no_scene);
     for (int r = 0; r < 10; r++)
         assert(f->out.rows[r].op == (r == 4 ? WUI_TK_PLAN_PAINT : WUI_TK_PLAN_KEEP));
     assert(f->out.n_moves == 0 && f->out.shift == 0);
@@ -576,7 +580,6 @@ static void typing_paints_one_row_test(void)
            wui_tk_rect2i_eq(f->out.damage.rects[0], band(f, 4, 5)));
     assert(f->out.ui.count == 1 &&
            wui_tk_rect2i_eq(f->out.ui.rects[0], band(f, 4, 5)));
-    model_check(f, &no_scene, &no_scene);
     fixture_free(f);
 }
 
@@ -588,10 +591,9 @@ static void unknown_key_paints_test(void)
     keys_idle(f);
     f->old_keys[2] = f->new_keys[2] = 0;
     f->old_keys[3] = f->new_keys[3] = 0;
-    plan_run(f);
+    model_check(f, &no_scene, &no_scene);
     for (int r = 0; r < 10; r++)
         assert(f->out.rows[r].op == (r == 2 || r == 3 ? WUI_TK_PLAN_PAINT : WUI_TK_PLAN_KEEP));
-    model_check(f, &no_scene, &no_scene);
     fixture_free(f);
 
     f = standard(10);
@@ -600,10 +602,17 @@ static void unknown_key_paints_test(void)
         f->new_keys[r] = r + 1 < 10 ? f->old_keys[r + 1] : 0;
     f->old_keys[4] = 0;
     f->new_keys[3] = 0; /* shows old row 4, which was unknown */
-    plan_run(f);
-    assert(f->out.rows[3].op == WUI_TK_PLAN_PAINT && f->out.rows[9].op == WUI_TK_PLAN_PAINT);
     model_check(f, &no_scene, &no_scene);
+    assert(f->out.rows[3].op == WUI_TK_PLAN_PAINT && f->out.rows[9].op == WUI_TK_PLAN_PAINT);
     fixture_free(f);
+}
+
+static void shift_range(struct fixture *f, int r0, int r1, int shift, uint64_t fill, uint64_t stride)
+{
+    for (int r = r0; r < r1; r++) {
+        int src = r - shift;
+        f->new_keys[r] = src >= r0 && src < r1 ? f->old_keys[src] : fill + stride * (uint64_t)r;
+    }
 }
 
 static void scroll_test(int k)
@@ -613,11 +622,8 @@ static void scroll_test(int k)
         struct fixture *f = standard(rows);
         keys_idle(f);
         int shift = dir * k;
-        for (int r = 0; r < rows; r++) {
-            int src = r - shift;
-            f->new_keys[r] = src >= 0 && src < rows ? f->old_keys[src] : 100 + (uint64_t)r;
-        }
-        plan_run(f);
+        shift_range(f, 0, rows, shift, 100, 1);
+        model_check(f, &no_scene, &no_scene);
         assert(f->out.shift == shift);
         assert(f->out.n_moves == 1);
         wui_tk_plan_move m = f->out.moves[0];
@@ -629,7 +635,6 @@ static void scroll_test(int k)
         }
         assert(f->out.damage.count == 1 &&
                wui_tk_rect2i_eq(f->out.damage.rects[0], band(f, 0, rows)));
-        model_check(f, &no_scene, &no_scene);
         fixture_free(f);
     }
 }
@@ -647,11 +652,8 @@ static void scroll_region_test(void)
     for (int dir = -1; dir <= 1; dir += 2) {
         struct fixture *f = standard(10);
         keys_idle(f);
-        for (int r = 2; r < 8; r++) {
-            int src = r - dir;
-            f->new_keys[r] = src >= 2 && src < 8 ? f->old_keys[src] : 77;
-        }
-        plan_run(f);
+        shift_range(f, 2, 8, dir, 77, 0);
+        model_check(f, &no_scene, &no_scene);
         assert(f->out.shift == dir);
         for (int r = 0; r < 10; r++) {
             wui_tk_plan_row_op want = r < 2 || r >= 8 ? WUI_TK_PLAN_KEEP
@@ -662,7 +664,6 @@ static void scroll_region_test(void)
         assert(f->out.moves[0].dst == (dir < 0 ? 2 : 3));
         assert(f->out.damage.count == 1 &&
                wui_tk_rect2i_eq(f->out.damage.rects[0], band(f, 2, 8)));
-        model_check(f, &no_scene, &no_scene);
         fixture_free(f);
     }
 }
@@ -679,14 +680,11 @@ static void move_order_test(void)
         struct fixture *f = standard(rows);
         keys_idle(f);
         int shift = 2 * dir;
-        for (int r = 0; r < rows; r++) {
-            int src = r - shift;
-            f->new_keys[r] = src >= 0 && src < rows ? f->old_keys[src] : 200 + (uint64_t)r;
-        }
+        shift_range(f, 0, rows, shift, 200, 1);
         int a = dir < 0 ? 4 : 6, b = dir < 0 ? 9 : 11;
         f->new_keys[a] = 300;
         f->new_keys[b] = 301;
-        plan_run(f);
+        model_check(f, &no_scene, &no_scene);
         assert(f->out.shift == shift && f->out.n_moves == 3);
         for (int i = 1; i < 3; i++)
             assert(dir < 0 ? f->out.moves[i].dst > f->out.moves[i - 1].dst
@@ -709,7 +707,6 @@ static void move_order_test(void)
             }
         }
         assert(reverse_differs);
-        model_check(f, &no_scene, &no_scene);
         fixture_free(f);
     }
 }
@@ -733,45 +730,39 @@ static struct fixture *fresh_rows(int rows)
 
 static void competing_shifts_test(void)
 {
-    /* The majority wins: 5 votes for -1 against 3 votes for -2. */
-    struct fixture *f = fresh_rows(12);
-    shift_block(f, 0, 5, -1);
-    shift_block(f, 7, 3, -2);
-    plan_run(f);
-    assert(f->out.shift == -1);
-    for (int r = 0; r < 12; r++)
-        assert(f->out.rows[r].op == (r < 5 ? WUI_TK_PLAN_MOVE : WUI_TK_PLAN_PAINT));
-    model_check(f, &no_scene, &no_scene);
-    fixture_free(f);
-
-    /* A tie goes to the smaller |shift|: +1 beats -2. */
-    f = fresh_rows(12);
-    shift_block(f, 1, 3, -2);
-    shift_block(f, 8, 3, 1);
-    plan_run(f);
-    assert(f->out.shift == 1);
-    for (int r = 0; r < 12; r++)
-        assert(f->out.rows[r].op == (r >= 8 && r < 11 ? WUI_TK_PLAN_MOVE : WUI_TK_PLAN_PAINT));
-    fixture_free(f);
-
-    /* Then to the negative shift: -1 beats +1. */
-    f = fresh_rows(12);
-    shift_block(f, 8, 3, 1);
-    shift_block(f, 0, 3, -1);
-    plan_run(f);
-    assert(f->out.shift == -1);
-    for (int r = 0; r < 12; r++)
-        assert(f->out.rows[r].op == (r < 3 ? WUI_TK_PLAN_MOVE : WUI_TK_PLAN_PAINT));
-    model_check(f, &no_scene, &no_scene);
-    fixture_free(f);
-
-    /* One more vote beats the sign rule: +1 with 4 votes beats -1 with 3. */
-    f = fresh_rows(12);
-    shift_block(f, 0, 3, -1);
-    shift_block(f, 7, 4, 1);
-    plan_run(f);
-    assert(f->out.shift == 1);
-    fixture_free(f);
+    static const struct {
+        int r0_a, n_a, shift_a;
+        int r0_b, n_b, shift_b;
+        int want_shift;
+        int move_r0, move_r1; /* empty when move_r1 == 0 */
+        bool check_model;
+    } cases[] = {
+        /* Majority wins: 5 votes for -1 against 3 votes for -2. */
+        { 0, 5, -1, 7, 3, -2, -1, 0, 5, true },
+        /* Tie goes to smaller |shift|: +1 beats -2. */
+        { 1, 3, -2, 8, 3, 1, 1, 8, 11, false },
+        /* Equal |shift| tie goes to negative shift: -1 beats +1. */
+        { 8, 3, 1, 0, 3, -1, -1, 0, 3, true },
+        /* Extra vote beats the sign rule: +1 with 4 votes beats -1 with 3. */
+        { 0, 3, -1, 7, 4, 1, 1, 0, 0, false },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct fixture *f = fresh_rows(12);
+        shift_block(f, cases[i].r0_a, cases[i].n_a, cases[i].shift_a);
+        shift_block(f, cases[i].r0_b, cases[i].n_b, cases[i].shift_b);
+        if (cases[i].check_model)
+            model_check(f, &no_scene, &no_scene);
+        else
+            plan_run(f);
+        assert(f->out.shift == cases[i].want_shift);
+        if (cases[i].move_r1) {
+            for (int r = 0; r < 12; r++) {
+                bool is_move = r >= cases[i].move_r0 && r < cases[i].move_r1;
+                assert(f->out.rows[r].op == (is_move ? WUI_TK_PLAN_MOVE : WUI_TK_PLAN_PAINT));
+            }
+        }
+        fixture_free(f);
+    }
 }
 
 /* The terminal scrollbar: an overlay over every row that stays during a scroll. */
@@ -806,38 +797,17 @@ static void moved_row_under_overlay_test(void)
     fixture_free(f);
 }
 
-static void vanished_overlay_test(void)
+/* An image op has no tint color, so the planner must read the op itself or a
+ * retained CPU canvas keeps a ghost of the removed image. */
+static void vanished_op_test(bool image)
 {
     struct fixture *f = standard(10);
     keys_idle(f);
-    struct model_scene popup = { .n = 1, .ops = { { .rect = rect(30, 45, 20, 30), .id = 3 } } };
-    damage_scene_change(&f->ui_damage, &popup, &no_scene);
-    model_check(f, &popup, &no_scene);
-    for (int r = 0; r < 10; r++)
-        assert(f->out.rows[r].op == WUI_TK_PLAN_KEEP);
-    assert(f->out.ui.count == 1 &&
-           wui_tk_rect2i_eq(f->out.ui.rects[0], rect(30, 40, 20, 40)));
-    assert(f->out.n_windows == 4);
-    for (int i = 0; i < 4; i++)
-        assert(f->out.windows[i].row == 2 + i && f->out.windows[i].x.x0 == 20 &&
-               f->out.windows[i].x.x1 == 40);
-    assert(f->out.damage.count == 1 &&
-           wui_tk_rect2i_eq(f->out.damage.rects[0], rect(30, 45, 20, 30)));
-    fixture_free(f);
-}
-
-static void vanished_image_test(void)
-{
-    /* cpu image has no tint colour. The planner must read the image
-     * op, not the colour. If it does not, the rows under a removed image stay
-     * kept, and a retained CPU canvas keeps a ghost of the image. */
-    struct fixture *f = standard(10);
-    keys_idle(f);
-    struct model_scene image = { .n = 1, .ops = { { .rect = rect(30, 45, 20, 30),
-                                                    .image = true,
-                                                    .id = 3 } } };
-    damage_scene_change(&f->ui_damage, &image, &no_scene);
-    model_check(f, &image, &no_scene);
+    struct model_scene sc = { .n = 1, .ops = { { .rect = rect(30, 45, 20, 30),
+                                                 .image = image,
+                                                 .id = 3 } } };
+    damage_scene_change(&f->ui_damage, &sc, &no_scene);
+    model_check(f, &sc, &no_scene);
     for (int r = 0; r < 10; r++)
         assert(f->out.rows[r].op == WUI_TK_PLAN_KEEP);
     assert(f->out.ui.count == 1 &&
@@ -997,12 +967,11 @@ static void damage_overflow_test(void)
     keys_idle(f);
     for (int r = 1; r < rows; r += 2)
         f->new_keys[r] = 500 + (uint64_t)r;
-    plan_run(f);
+    model_check(f, &no_scene, &no_scene);
     assert(!wui_tk_damage_is_empty(&f->out.damage) && !wui_tk_damage_is_all(&f->out.damage));
     assert(f->out.damage.count == WUI_TK_DAMAGE_MAX_RECTS);
     assert(wui_tk_rect2i_eq(wui_tk_damage_bounds(&f->out.damage), band(f, 1, rows)));
     assert(f->out.ui.count == WUI_TK_DAMAGE_MAX_RECTS);
-    model_check(f, &no_scene, &no_scene);
     fixture_free(f);
 }
 
@@ -1477,8 +1446,8 @@ int main(void)
     move_order_test();
     competing_shifts_test();
     moved_row_under_overlay_test();
-    vanished_overlay_test();
-    vanished_image_test();
+    vanished_op_test(false);
+    vanished_op_test(true);
     new_overlay_needs_no_restore_test();
     bottom_margin_test();
     ui_regions_snap_to_rows_test();

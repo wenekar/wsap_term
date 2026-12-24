@@ -49,37 +49,35 @@ static void expect_no_reply(void)
     assert(read(reply_pipe[0], got, sizeof(got)) == -1 && errno == EAGAIN);
 }
 
+static void check_cell_metrics(wui_tk_font_session *fonts,
+                               struct terminal *content,
+                               struct wsap_vtcore *term)
+{
+    wui_tk_grid_cell_metrics fm;
+    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(content), &fm) == WUI_TK_OK);
+    struct wsap_vtcore_vector2i size = wsap_vtcore_size(term);
+    char want[64];
+
+    snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
+    feed(term, "\033[16t");
+    expect_reply(want);
+
+    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * fm.cell_h,
+             size.x * fm.cell_w);
+    feed(term, "\033[14t");
+    expect_reply(want);
+}
+
 /* CSI 14 t and CSI 16 t report the font cell size at each font change. */
 static void cell_pixels_test(wui_tk_yasl_window *w, struct session *session)
 {
     struct terminal *content = app_tabs_active(w);
     assert(content);
     wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(w));
-    wui_tk_grid_cell_metrics fm;
-    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(content), &fm) == WUI_TK_OK);
-    struct wsap_vtcore_vector2i size = wsap_vtcore_size(session->term);
-    char want[64];
-
-    snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
-    feed(session->term, "\033[16t");
-    expect_reply(want);
-
-    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * fm.cell_h,
-             size.x * fm.cell_w);
-    feed(session->term, "\033[14t");
-    expect_reply(want);
-
+    check_cell_metrics(fonts, content, session->term);
     terminal_adjust_font_size(content, 2);
     app_tabs_relayout(w);
-    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(content), &fm) == WUI_TK_OK);
-    size = wsap_vtcore_size(session->term);
-    snprintf(want, sizeof(want), "\033[6;%d;%dt", fm.cell_h, fm.cell_w);
-    feed(session->term, "\033[16t");
-    expect_reply(want);
-    snprintf(want, sizeof(want), "\033[4;%d;%dt", size.y * fm.cell_h,
-             size.x * fm.cell_w);
-    feed(session->term, "\033[14t");
-    expect_reply(want);
+    check_cell_metrics(fonts, content, session->term);
 }
 
 /* A theme change reports one color scheme. A host preference wins over the

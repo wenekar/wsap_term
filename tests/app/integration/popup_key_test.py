@@ -9,43 +9,17 @@ terminal must stay alive, and the menu must close, for each case:
     theme preview restyles the window;
   - a mnemonic activates a row that opens another window.
 """
-import json
 from pathlib import Path
-import socket
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'helpers'))
-from headless_sway import HeadlessSway, require, wait_for
+from headless_sway import HeadlessSway, debug_ask, require, wait_for, window_state
+from theme_menu import open_menu, start_terminal
 
-# The pointer extent equals the output size of headless Sway.
-OUTPUT = ('1280', '720')
-# Output pixels of the right click.
-CLICK = (202, 327)
-
-def ask(path, line):
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(3)
-            s.connect(str(path))
-            s.sendall(line.encode() + b'\n')
-            reply = s.makefile('rb').readline()
-    except OSError:
-        return None
-    return json.loads(reply) if reply else None
-
-def state(path):
-    reply = ask(path, 'windows')
-    return reply['result'][0] if reply and reply.get('ok') else None
 
 def popups(path):
-    return (state(path) or {}).get('menu_popups')
+    return (window_state(path) or {}).get('menu_popups')
 
-def open_menu(sway, pointer, debug):
-    pointer.send(f'{CLICK[0]} {CLICK[1]}', 'rpress', 'rrelease')
-    if not wait_for(lambda: popups(debug) == 1, 5):
-        raise RuntimeError('a right click opened no menu popup')
-    time.sleep(0.3)
 
 def expect_closed(terminal, debug, name):
     if not wait_for(lambda: popups(debug) == 0, 5):
@@ -53,34 +27,34 @@ def expect_closed(terminal, debug, name):
     if terminal.poll() is not None:
         raise AssertionError(f'FAIL: the terminal died with status '
                              f'{terminal.poll()} after {name}')
-    if state(debug) is None:
+    now = window_state(debug)
+    if now is None:
         raise AssertionError(f'FAIL: the terminal stopped answering after {name}')
-    now = state(debug)
     if now['menu_open'] or now['menu_levels']:
         raise AssertionError(f'FAIL: the menu stayed open after {name}: {now}')
 
-def press(debug, *chords):
-    for chord in chords:
-        reply = ask(debug, f'key {chord}')
-        if not reply or not reply.get('ok'):
-            raise RuntimeError(f'the terminal rejected the key {chord}')
-        time.sleep(0.25)
+
+def press(debug, chord):
+    reply = debug_ask(debug, f'key {chord}')
+    if not reply or not reply.get('ok'):
+        raise RuntimeError(f'the terminal rejected the key {chord}')
+
 
 def main():
     require('sway')
     with HeadlessSway() as sway:
-        pointer = sway.device('pointer', *OUTPUT)
-        debug = sway.work / 'debug.sock'
-        config = ['command = /bin/cat', 'width = 800', 'height = 600']
-        terminal = sway.terminal(config, '--debug-socket', str(debug))
-        if not wait_for(lambda: state(debug) is not None, 10):
-            raise RuntimeError('the terminal never answered on its debug socket')
-        time.sleep(0.5)
+        terminal, debug, pointer = start_terminal(sway)
 
         # A mnemonic opens the Themes submenu. A row then previews a theme,
         # which restyles the window, and Escape closes the level.
-        open_menu(sway, pointer, debug)
-        press(debug, 't', 'down', 'escape')
+        open_menu(pointer, debug)
+        press(debug, 't')
+        if not wait_for(lambda: popups(debug) == 2, 5):
+            raise RuntimeError('the t mnemonic did not open the submenu popup')
+        debug_ask(debug, 'frame -p 1')
+        press(debug, 'down')
+        debug_ask(debug, 'frame -p 1')
+        press(debug, 'escape')
         if not wait_for(lambda: popups(debug) <= 1, 5):
             raise AssertionError('FAIL: Escape kept the submenu popup')
         press(debug, 'escape')
@@ -88,16 +62,18 @@ def main():
         print('ok: keyboard rows and Escape close a previewed submenu')
 
         # A mnemonic activates a row that opens another window.
-        open_menu(sway, pointer, debug)
+        open_menu(pointer, debug)
         press(debug, 's')
         if not wait_for(lambda: popups(debug) == 0, 5):
             raise AssertionError('FAIL: a mnemonic left the menu open')
+        debug_ask(debug, 'frame')
         if terminal.poll() is not None:
             raise AssertionError(f'FAIL: the terminal died with status '
                                  f'{terminal.poll()} after a mnemonic row')
         print('ok: a mnemonic row closes the menu and the terminal stays')
 
     print('PASS: keyboard rows close the menu and the terminal stays')
+
 
 if __name__ == '__main__':
     main()

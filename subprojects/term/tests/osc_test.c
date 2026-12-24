@@ -9,7 +9,7 @@
 
 static void write_seq(struct wsap_vtcore *t, const char *s)
 {
-    for (; *s; s++) tt_write(t, s, 1);
+    tt_write_bytes(t, s);
 }
 
 static char reply[256];
@@ -546,30 +546,39 @@ static void test_osc_legacy_titles(void)
 
 static void test_palette_and_theme(void)
 {
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("#f00", &c) && c == 0xFFFF0000u);
-    assert(wsap_vtcore_color_parse("#00ff00", &c) && c == 0xFF00FF00u);
-    assert(wsap_vtcore_color_parse(" #0000ff \t", &c) && c == 0xFF0000FFu);
-    assert(wsap_vtcore_color_parse("123456", &c) && c == 0xFF123456u);
-    assert(wsap_vtcore_color_parse("abc", &c) && c == 0xFFAABBCCu);
-    assert(wsap_vtcore_color_parse("#123456789abc", &c) && c == 0xFF12569au);
-    assert(wsap_vtcore_color_parse("#123456789", &c) && c == 0xFF124578u);
-    assert(!wsap_vtcore_color_parse("#12g456789", &c));
-    assert(!wsap_vtcore_color_parse("#123456789abg", &c));
-
-    assert(wsap_vtcore_color_parse("rgb:ff/80/00", &c) && c == 0xFFFF8000u);
-    assert(wsap_vtcore_color_parse("rgb:f/123/4567", &c) && c == 0xFFFF1245u);
-    assert(!wsap_vtcore_color_parse("rgb:fffff/0/0", &c));
-    assert(wsap_vtcore_color_parse("rgbi:1.0/0.0/0.5", &c) && c == 0xFFFF0080u);
-    assert(wsap_vtcore_color_parse("rgbi:.25/.5/.75", &c));
-
-    assert(!wsap_vtcore_color_parse(NULL, &c));
-    assert(!wsap_vtcore_color_parse("#ff", &c));
-    assert(!wsap_vtcore_color_parse("", &c));
-    assert(!wsap_vtcore_color_parse("rgb:ff/80", &c));
-    assert(!wsap_vtcore_color_parse("rgb:ff/80/00/11", &c));
-    assert(!wsap_vtcore_color_parse("rgbi:2.0/0/0", &c));
-    assert(!wsap_vtcore_color_parse("rgbi:./0/0", &c));
+    static const struct {
+        const char *spec;
+        bool ok;
+        uint32_t expected;
+    } parse_cases[] = {
+        { "#f00", true, 0xFFFF0000u },
+        { "#00ff00", true, 0xFF00FF00u },
+        { " #0000ff \t", true, 0xFF0000FFu },
+        { "123456", true, 0xFF123456u },
+        { "abc", true, 0xFFAABBCCu },
+        { "#123456789abc", true, 0xFF12569au },
+        { "#123456789", true, 0xFF124578u },
+        { "#12g456789", false, 0 },
+        { "#123456789abg", false, 0 },
+        { "rgb:ff/80/00", true, 0xFFFF8000u },
+        { "rgb:f/123/4567", true, 0xFFFF1245u },
+        { "rgb:fffff/0/0", false, 0 },
+        { "rgbi:1.0/0.0/0.5", true, 0xFFFF0080u },
+        { "rgbi:.25/.5/.75", true, 0 },
+        { NULL, false, 0 },
+        { "#ff", false, 0 },
+        { "", false, 0 },
+        { "rgb:ff/80", false, 0 },
+        { "rgb:ff/80/00/11", false, 0 },
+        { "rgbi:2.0/0/0", false, 0 },
+        { "rgbi:./0/0", false, 0 },
+    };
+    for (size_t i = 0; i < sizeof(parse_cases) / sizeof(parse_cases[0]); i++) {
+        uint32_t c = 0;
+        assert(wsap_vtcore_color_parse(parse_cases[i].spec, &c) == parse_cases[i].ok);
+        if (parse_cases[i].expected)
+            assert(c == parse_cases[i].expected);
+    }
 
     struct wsap_vtcore_theme theme;
     wsap_vtcore_theme_default(&theme);
@@ -580,14 +589,12 @@ static void test_palette_and_theme(void)
     assert(wsap_vtcore_theme_set_key(&theme, "color0", "#010203") && theme.ansi[0] == 0xFF010203u);
     assert(wsap_vtcore_theme_set_key(&theme, "color15", "#fafbfc") && theme.ansi[15] == 0xFFFAFBFCu);
     assert(wsap_vtcore_theme_set_key(&theme, "color0", "") && theme.ansi[0] == 0xFF585B70u);
-    assert(!wsap_vtcore_theme_set_key(&theme, "color16", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, "color01", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, "color", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, "color1x", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, "color100000000000000000000", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, "invalid", "#000000"));
+    static const char *const bad_keys[] = {
+        "color16", "color01", "color", "color1x", "color100000000000000000000", "invalid", NULL,
+    };
+    for (size_t i = 0; i < sizeof(bad_keys) / sizeof(bad_keys[0]); i++)
+        assert(!wsap_vtcore_theme_set_key(&theme, bad_keys[i], "#000000"));
     assert(!wsap_vtcore_theme_set_key(NULL, "foreground", "#000000"));
-    assert(!wsap_vtcore_theme_set_key(&theme, NULL, "#000000"));
     assert(!wsap_vtcore_theme_set_key(&theme, "foreground", NULL));
 
     struct wsap_vtcore_theme hc;
@@ -760,14 +767,7 @@ static void assert_status(struct wsap_vtcore *t, int row, bool finished, bool ha
 static const char *view_text(struct wsap_vtcore *t, int y)
 {
     static char text[256];
-    int n = 0;
-    for (int x = 0; x < tt_cols(t) && n < 255; x++) {
-        uint32_t cp = tt_cell_cp(t, tt_view_cell(t, x, y));
-        text[n++] = cp >= 0x20 && cp < 0x7f ? (char)cp : '?';
-    }
-    while (n && text[n - 1] == ' ')
-        n--;
-    text[n] = '\0';
+    tt_snapshot_row_text(tt_snapshot_for(t), y, text, sizeof(text));
     return text;
 }
 

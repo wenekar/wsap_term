@@ -7,12 +7,14 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'helpers'))
 from headless_sway import HeadlessSway, require, wait_for
 
+
 def ask(sock, reader, line):
     sock.sendall(line.encode() + b'\n')
     reply = json.loads(reader.readline())
     if not reply.get('ok'):
         raise RuntimeError(f'{line!r} failed: {reply}')
     return reply['result']
+
 
 def find(node, kind):
     if node['type'] == kind:
@@ -23,8 +25,10 @@ def find(node, kind):
             return found
     return None
 
+
 def view_height(sock, reader):
     return find(ask(sock, reader, 'tree'), 'terminal-view')['bounds'][3]
+
 
 def shell_rows(sock, reader, out, name):
     path = out / name
@@ -34,26 +38,30 @@ def shell_rows(sock, reader, out, name):
         raise AssertionError(f'FAIL: the shell never wrote {name}')
     return int(path.read_text().split()[0])
 
+
 def expect_view(sock, reader, bar):
-    # Wait until the bar animation ends and the view keeps its height.
-    last = []
-    def settled():
+    # Wait until the bar animation ends and the view keeps its bounds for 0.15 s.
+    deadline = time.monotonic() + 5
+    last = None
+    stable_since = None
+    while time.monotonic() < deadline:
+        ask(sock, reader, 'frame')
         view = find(ask(sock, reader, 'tree'), 'terminal-view')['bounds']
-        last.append(view)
-        time.sleep(0.15)
-        return (view[1] > 0) == bar and len(last) > 1 and last[-2] == view
-    if not wait_for(settled, 5):
-        raise AssertionError(f'FAIL: the tab bar should be {"shown" if bar else "hidden"}')
-    return last[-1][3]
+        now = time.monotonic()
+        if (view[1] > 0) == bar and view == last:
+            if stable_since is not None and now - stable_since >= 0.15:
+                return view[3]
+        else:
+            last = view
+            stable_since = now if (view[1] > 0) == bar else None
+        time.sleep(0.02)
+    raise AssertionError(f'FAIL: the tab bar should be {"shown" if bar else "hidden"}')
+
 
 def main():
     require('sway')
     with HeadlessSway() as sway:
-        debug = sway.work / 'debug.sock'
-        terminal = sway.terminal(['command = /bin/sh', 'width = 800', 'height = 600'],
-                                 '--debug-socket', str(debug))
-        if not wait_for(lambda: debug.exists(), 10):
-            raise RuntimeError('the terminal never opened its debug socket')
+        _, debug = sway.open_debug(['command = /bin/sh', 'width = 800', 'height = 600'])
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(5)
             sock.connect(str(debug))
@@ -77,7 +85,7 @@ def main():
                 f'FAIL: the shell shows {rows1}, {rows2}, {rows3} rows for views '
                 f'{h1}, {h2}, {h3} px high; no cell height fits')
         print(f'PASS: the shell rows follow the view ({rows1}, {rows2}, {rows3})')
-        terminal.terminate()
+
 
 if __name__ == '__main__':
     main()

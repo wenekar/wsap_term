@@ -93,8 +93,18 @@ static void wrap_drop_hover(void *content, bool over)
 static const wui_tk_vec2i viewport = { .x = 640, .y = 400 };
 static const wui_tk_vec2i over_terminal = { .x = 320, .y = 300 };
 
-/* Opens an app window with one terminal tab. */
-static wui_tk_yasl_window *open_window(struct app *app)
+static void reset_counters(void)
+{
+    pastes = 0;
+    last_paste[0] = 0;
+    file_pastes = 0;
+    file_drops = 0;
+    hover_on = false;
+    memset(highlights, 0, sizeof highlights);
+}
+
+/* Opens an app window with `tab_count` terminal tabs. */
+static wui_tk_yasl_window *open_window(struct app *app, int tab_count)
 {
     ops = app_terminal_content_ops;
     ops.paste = wrap_paste;
@@ -110,43 +120,15 @@ static wui_tk_yasl_window *open_window(struct app *app)
     app_tabs_set_theme(w, &app->palette);
     wui_tk_yasl_ui_set_style(w, app_style_sheet(), wui_tk_look_sheet(&app->look),
                              app->palette.bg);
-    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
-        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-    });
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), viewport);
-    assert(app_tabs_new(w));
-    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
-    pastes = 0;
-    last_paste[0] = 0;
-    file_pastes = 0;
-    file_drops = 0;
-    hover_on = false;
-    memset(highlights, 0, sizeof highlights);
-    return w;
-}
-
-/* Runs the animations of the window to their end. */
-static void settle(wui_tk_yasl_window *w)
-{
-    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
-    uint64_t now = wui_tk_yasl_window_frame_time_ms(w);
-    for (uint64_t end = now + 2000; now < end;) {
-        wui_tk_surface_tick(surface, now);
-        wui_tk_surface_prepare(surface);
-        uint64_t next = wui_tk_surface_next_deadline(surface);
-        if (!next)
-            break;
-        now = next > now ? next : now + 16;
+    test_window_set_scale(w, viewport);
+    for (int i = 0; i < tab_count; i++)
+        assert(app_tabs_new(w));
+    if (tab_count > 1) {
+        test_window_settle(w);
+        assert(app_tabs_bar_height(w) > 0);
     }
-}
-
-/* Opens an app window with two terminal tabs, so the tab bar shows. */
-static wui_tk_yasl_window *open_two_tabs(struct app *app)
-{
-    wui_tk_yasl_window *w = open_window(app);
-    assert(app_tabs_new(w));
-    settle(w);
-    assert(app_tabs_bar_height(w) > 0);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    reset_counters();
     return w;
 }
 
@@ -224,14 +206,20 @@ static void clipboard(wui_tk_yasl_window *w, const char *text)
     clipboard_content(w, text, YASL_CLIPBOARD_TEXT);
 }
 
+static void reset_window(wui_tk_yasl_window *w)
+{
+    wui_tk_cmd_palette_close(app_tabs_of(w)->palette);
+    wui_tk_surface_focus(wui_tk_yasl_ui_surface(w), NULL);
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
+    reset_counters();
+}
+
 /* A file drag over the terminal loses its LEAVE, as when its source dies.
  * Then the palette opens. A paste goes to the palette, which has the focus,
  * and not to the terminal under the old drag. */
-static void palette_paste_after_a_lost_drag_test(void)
+static void palette_paste_after_a_lost_drag_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
+    reset_window(w);
     struct app_tabs *tabs = app_tabs_of(w);
 
     drop_event(w, YASL_DROP_OVER, "text/uri-list", NULL, over_terminal);
@@ -244,86 +232,57 @@ static void palette_paste_after_a_lost_drag_test(void)
     clipboard(w, "zz");
     assert(!strcmp(wui_tk_cmd_palette_query(tabs->palette), "zz"));
     assert(pastes == 0);
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* With no drag, a paste reaches the terminal. */
-static void plain_paste_reaches_the_terminal_test(void)
+static void plain_paste_reaches_the_terminal_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
-
+    reset_window(w);
     clipboard(w, "p1");
     assert(pastes == 1 && !strcmp(last_paste, "p1"));
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* Copied files take the path that quotes them, and never the plain paste,
  * which would send each line break as Return. */
-static void file_paste_is_quoted_test(void)
+static void file_paste_is_quoted_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
-
+    reset_window(w);
     clipboard_content(w, "/tmp/a b\n/tmp/c", YASL_CLIPBOARD_FILE_PATHS);
     assert(file_pastes == 1 && !pastes && !strcmp(last_paste, "/tmp/a b\n/tmp/c"));
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* A text drop on the terminal bubbles up to the tabs root, which pastes it
  * into the active tab. The focus does not change this: no focus, the tab
  * bar, or the terminal. */
-static void text_drop_on_the_terminal_reaches_it_test(void)
+static void text_drop_on_the_terminal_reaches_it_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_two_tabs(a.app);
-
+    reset_window(w);
     for (int state = 0; state < 3; state++) {
         focus_state(w, state);
         pastes = 0;
         text_drop(w, "td", over_terminal);
         assert(pastes == 1 && !strcmp(last_paste, "td"));
     }
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* A text drop on the tab bar bubbles up to the tabs root, which pastes it
  * into the active tab, with any focus. */
-static void text_drop_on_the_tab_bar_pastes_into_the_terminal_test(void)
+static void text_drop_on_the_tab_bar_pastes_into_the_terminal_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_two_tabs(a.app);
-
+    reset_window(w);
     for (int state = 0; state < 3; state++) {
         focus_state(w, state);
         pastes = 0;
         text_drop(w, "tb", over_tab_bar(w));
         assert(pastes == 1 && !strcmp(last_paste, "tb"));
     }
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* The terminal has scrollback, so its scroll bar shows on the right edge. A
  * text drop or a file drop on the bar reaches the active terminal. */
-static void drop_on_the_scroll_bar_reaches_the_terminal_test(void)
+static void drop_on_the_scroll_bar_reaches_the_terminal_test(struct app *app)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
+    wui_tk_yasl_window *w = open_window(app, 1);
     struct wui_tk_surface *s = wui_tk_yasl_ui_surface(w);
     struct terminal *term = app_tabs_active(w);
     for (int i = 0; i < 200; i++)
@@ -351,17 +310,15 @@ static void drop_on_the_scroll_bar_reaches_the_terminal_test(void)
     assert(file_drops == 1);
 
     wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
+    wui_tk_yasl_host_reap(&app->host);
 }
 
 /* The palette is open. A text drop on its input goes to the query. A drop
  * outside the palette reaches nothing: no paste and no file drop reach the
  * terminal under it. */
-static void drop_with_the_palette_open_test(void)
+static void drop_with_the_palette_open_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
+    reset_window(w);
     struct app_tabs *tabs = app_tabs_of(w);
     wui_tk_palette_cmd cmds[2] = {
         { .label = "Alpha", .action = 1 }, { .label = "Beta", .action = 2 },
@@ -384,38 +341,28 @@ static void drop_with_the_palette_open_test(void)
     assert(pastes == 0 && file_drops == 0);
 
     wui_tk_cmd_palette_close(tabs->palette);
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* A file drag over the terminal turns on its drop highlight. The release
  * comes with no LEAVE, as when the LEAVE is lost. The release ends the drag,
  * so the highlight turns off. */
-static void release_with_no_leave_clears_the_highlight_test(void)
+static void release_with_no_leave_clears_the_highlight_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
-
+    reset_window(w);
     drop_event(w, YASL_DROP_OVER, "text/uri-list", NULL, over_terminal);
     assert(hover_on);
     drop_event(w, YASL_DROP_RELEASE, "text/uri-list", "file:///tmp/a\r\n",
                over_terminal);
     assert(file_drops == 1);
     assert(!hover_on);
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* A file drag over the first tab highlights it. The active tab changes
  * during the drag, and the release comes with no LEAVE. No tab keeps its
  * highlight. */
-static void tab_switch_during_a_drag_clears_every_highlight_test(void)
+static void tab_switch_during_a_drag_clears_every_highlight_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_two_tabs(a.app);
+    reset_window(w);
     struct app_tabs *tabs = app_tabs_of(w);
     int first = tabs->active;
     void *first_content = app_tabs_active(w);
@@ -429,9 +376,6 @@ static void tab_switch_during_a_drag_clears_every_highlight_test(void)
                over_terminal);
     assert(!highlighted(first_content));
     assert(!highlighted(second_content));
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 /* Two stand-ins for native surfaces: the window surface and a menu popup.
@@ -462,12 +406,9 @@ static void popup_drop_event(wui_tk_yasl_window *w, enum yasl_drop_action action
 /* A file drag over the terminal moves onto a menu popup and lands there, as
  * X11 and Cocoa report it. The highlight turns off, and no file drop
  * reaches the terminal. */
-static void drop_on_a_popup_clears_the_highlight_test(void)
+static void drop_on_a_popup_clears_the_highlight_test(wui_tk_yasl_window *w)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", viewport);
-    wui_tk_yasl_window *w = open_window(a.app);
-
+    reset_window(w);
     drop_event(w, YASL_DROP_OVER, "text/uri-list", NULL, over_terminal);
     assert(hover_on);
     popup_drop_event(w, YASL_DROP_OVER, NULL);
@@ -475,22 +416,31 @@ static void drop_on_a_popup_clears_the_highlight_test(void)
     popup_drop_event(w, YASL_DROP_RELEASE, "file:///tmp/a\r\n");
     assert(!hover_on);
     assert(file_drops == 0);
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
 }
 
 int main(void)
 {
-    palette_paste_after_a_lost_drag_test();
-    plain_paste_reaches_the_terminal_test();
-    file_paste_is_quoted_test();
-    text_drop_on_the_terminal_reaches_it_test();
-    text_drop_on_the_tab_bar_pastes_into_the_terminal_test();
-    drop_on_the_scroll_bar_reaches_the_terminal_test();
-    drop_with_the_palette_open_test();
-    release_with_no_leave_clears_the_highlight_test();
-    tab_switch_during_a_drag_clears_every_highlight_test();
-    drop_on_a_popup_clears_the_highlight_test();
+    struct test_app a;
+    test_app_init(&a, "/bin/cat", viewport);
+
+    wui_tk_yasl_window *one = open_window(a.app, 1);
+    plain_paste_reaches_the_terminal_test(one);
+    file_paste_is_quoted_test(one);
+    drop_with_the_palette_open_test(one);
+    release_with_no_leave_clears_the_highlight_test(one);
+    drop_on_a_popup_clears_the_highlight_test(one);
+    palette_paste_after_a_lost_drag_test(one);
+    wui_tk_yasl_window_close(one);
+    wui_tk_yasl_host_reap(&a.app->host);
+
+    drop_on_the_scroll_bar_reaches_the_terminal_test(a.app);
+
+    wui_tk_yasl_window *two = open_window(a.app, 2);
+    text_drop_on_the_terminal_reaches_it_test(two);
+    text_drop_on_the_tab_bar_pastes_into_the_terminal_test(two);
+    tab_switch_during_a_drag_clears_every_highlight_test(two);
+    wui_tk_yasl_window_close(two);
+
+    test_app_fini(&a);
     return 0;
 }

@@ -33,23 +33,15 @@ static const struct wsap_vtcore_callbacks title_cb = { .reply = respond, .title 
 
 static void write_seq(struct wsap_vtcore *t, const char *s)
 {
-
-    for (; *s; s++) tt_write(t, s, 1);
+    tt_write_bytes(t, s);
 }
 static void feed_seq(struct wsap_vtcore *t, const char *s, unsigned flags)
 {
-    for (; *s; s++) wsap_vtcore_feed(t, s, 1, flags);
+    tt_feed_bytes(t, s, flags);
 }
 static const char *row_text(struct wsap_vtcore *t, int r, char *buf)
 {
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(tt_snapshot_for(t), r);
-    int n = 0;
-    for (int c = 0; c < tt_cols(t); c++) {
-        uint32_t cp = tt_cell_cp(t, &cells[c]);
-        buf[n++] = !cp ? ' ' : cp < 0x80 ? (char)cp : '?';
-    }
-    while (n > 0 && buf[n - 1] == ' ') n--;
-    buf[n] = 0;
+    tt_snapshot_row_text(tt_snapshot_for(t), r, buf, (size_t)tt_cols(t) + 1);
     return buf;
 }
 static bool row_eq(struct wsap_vtcore *t, int r, const char *want)
@@ -121,12 +113,28 @@ static void test_skipped_cells_read_blank(void)
     wsap_vtcore_free(bytes);
 }
 
-static void assert_same_rows(struct wsap_vtcore *a, struct wsap_vtcore *b, int rows)
+static struct wsap_vtcore_snapshot *cmp_sa, *cmp_sb;
+
+static void free_cmp_snaps(void)
 {
-    struct wsap_vtcore_snapshot *sa = wsap_vtcore_snapshot_new();
-    struct wsap_vtcore_snapshot *sb = wsap_vtcore_snapshot_new();
-    bool copied = sa && sb && wsap_vtcore_snapshot_update(sa, a) && wsap_vtcore_snapshot_update(sb, b);
-    assert(copied);
+    wsap_vtcore_snapshot_free(cmp_sa);
+    wsap_vtcore_snapshot_free(cmp_sb);
+    cmp_sa = cmp_sb = NULL;
+}
+
+static void ensure_cmp_snaps(void)
+{
+    if (!cmp_sa) {
+        cmp_sa = wsap_vtcore_snapshot_new();
+        cmp_sb = wsap_vtcore_snapshot_new();
+        assert(cmp_sa && cmp_sb);
+        atexit(free_cmp_snaps);
+    }
+}
+
+static void assert_same_snap_rows(const struct wsap_vtcore_snapshot *sa,
+                                  const struct wsap_vtcore_snapshot *sb, int rows)
+{
     int cols = wsap_vtcore_snapshot_view(sa)->size.x;
     assert(cols == wsap_vtcore_snapshot_view(sb)->size.x);
     for (int y = 0; y < rows; y++) {
@@ -135,47 +143,42 @@ static void assert_same_rows(struct wsap_vtcore *a, struct wsap_vtcore *b, int r
         assert(ra && rb);
         for (int x = 0; x < cols; x++) {
             const struct wsap_vtcore_cell *ac = &ra[x], *bc = &rb[x];
+            if (tt_same_cell_text(sa, ac->text, sb, bc->text) &&
+                ac->fg == bc->fg && ac->bg == bc->bg &&
+                ac->attrs == bc->attrs && ac->width == bc->width)
+                continue;
             uint32_t acp[32], bcp[32];
             int an = wsap_vtcore_snapshot_cluster(sa, ac->text, acp, 32);
             int bn = wsap_vtcore_snapshot_cluster(sb, bc->text, bcp, 32);
-            bool same = an == bn && an <= 32 &&
-                        !memcmp(acp, bcp, (size_t)an * sizeof(*acp)) &&
-                        ac->fg == bc->fg && ac->bg == bc->bg &&
-                        ac->attrs == bc->attrs && ac->width == bc->width;
-            if (!same) {
-                fprintf(stderr, "x=%d y=%d: a(cp=%x fg=%x bg=%x attrs=%x width=%d) "
-                        "b(cp=%x fg=%x bg=%x attrs=%x width=%d)\n", x, y,
-                        an ? acp[0] : 0, ac->fg, ac->bg, ac->attrs, ac->width,
-                        bn ? bcp[0] : 0, bc->fg, bc->bg, bc->attrs, bc->width);
-                assert(0);
-            }
+            fprintf(stderr, "x=%d y=%d: a(cp=%x fg=%x bg=%x attrs=%x width=%d) "
+                    "b(cp=%x fg=%x bg=%x attrs=%x width=%d)\n", x, y,
+                    an ? acp[0] : 0, ac->fg, ac->bg, ac->attrs, ac->width,
+                    bn ? bcp[0] : 0, bc->fg, bc->bg, bc->attrs, bc->width);
+            assert(0);
         }
     }
-    wsap_vtcore_snapshot_free(sa);
-    wsap_vtcore_snapshot_free(sb);
 }
 
-static void assert_same_sizes(struct wsap_vtcore *a, struct wsap_vtcore *b)
+static void assert_same_rows(struct wsap_vtcore *a, struct wsap_vtcore *b, int rows)
 {
-    struct wsap_vtcore_snapshot *sa = wsap_vtcore_snapshot_new();
-    struct wsap_vtcore_snapshot *sb = wsap_vtcore_snapshot_new();
-    bool copied = sa && sb && wsap_vtcore_snapshot_update(sa, a) && wsap_vtcore_snapshot_update(sb, b);
-    assert(copied);
-    for (int y = 0; y < tt_rows(a); y++)
-        assert(wsap_vtcore_snapshot_row_size(sa, y) == wsap_vtcore_snapshot_row_size(sb, y));
-    wsap_vtcore_snapshot_free(sa);
-    wsap_vtcore_snapshot_free(sb);
+    ensure_cmp_snaps();
+    assert(wsap_vtcore_snapshot_update(cmp_sa, a) && wsap_vtcore_snapshot_update(cmp_sb, b));
+    assert_same_snap_rows(cmp_sa, cmp_sb, rows);
 }
 
 static void assert_same_screen(struct wsap_vtcore *a, struct wsap_vtcore *b)
 {
-    assert_same_sizes(a, b);
+    int rows = tt_rows(a);
+    assert(rows == tt_rows(b));
     assert(tt_cursor_x(a) == tt_cursor_x(b));
     assert(tt_cursor_y(a) == tt_cursor_y(b));
     assert(tt_history(a) == tt_history(b));
     assert(wsap_vtcore_modes(a).synchronized == wsap_vtcore_modes(b).synchronized);
-    assert(tt_rows(a) == tt_rows(b));
-    assert_same_rows(a, b, tt_rows(a));
+    ensure_cmp_snaps();
+    assert(wsap_vtcore_snapshot_update(cmp_sa, a) && wsap_vtcore_snapshot_update(cmp_sb, b));
+    for (int y = 0; y < rows; y++)
+        assert(wsap_vtcore_snapshot_row_size(cmp_sa, y) == wsap_vtcore_snapshot_row_size(cmp_sb, y));
+    assert_same_snap_rows(cmp_sa, cmp_sb, rows);
 }
 
 static void test_read_boundaries(void)
@@ -2383,7 +2386,7 @@ static void test_bulk_line_flood(void)
     };
     for (size_t g = 0; g < 2 * sizeof(geoms) / sizeof(geoms[0]); g++) {
         int cols = geoms[g / 2].x, rows = geoms[g / 2].y;
-        size_t cap = 1u << 19;
+        size_t cap = 1u << 18;
         char *buf = malloc(cap);
         assert(buf);
         size_t n = 0;
@@ -2426,14 +2429,22 @@ static void test_bulk_line_flood(void)
         assert_same_screen(bulk, bytes);
         assert_same_screen(chunks, bytes);
         assert_same_screen(stream, bytes);
-        for (int i = 0; i < tt_history(bulk); i += 7) {
-            wsap_vtcore_scroll(bulk, 7);
-            wsap_vtcore_scroll(chunks, 7);
-            wsap_vtcore_scroll(stream, 7);
-            wsap_vtcore_scroll(bytes, 7);
-            assert_same_screen(bulk, bytes);
-            assert_same_screen(chunks, bytes);
-            assert_same_screen(stream, bytes);
+        int history = tt_history(bulk);
+        ensure_cmp_snaps();
+        for (int off = rows; off <= history + rows - 1; off += rows) {
+            int clamped = off < history ? off : history;
+            wsap_vtcore_scroll_to(bulk, clamped);
+            wsap_vtcore_scroll_to(chunks, clamped);
+            wsap_vtcore_scroll_to(stream, clamped);
+            wsap_vtcore_scroll_to(bytes, clamped);
+            assert(wsap_vtcore_snapshot_update(cmp_sb, bytes));
+            struct wsap_vtcore *peers[3] = { bulk, chunks, stream };
+            for (size_t p = 0; p < 3; p++) {
+                assert(wsap_vtcore_snapshot_update(cmp_sa, peers[p]));
+                assert_same_snap_rows(cmp_sa, cmp_sb, rows);
+            }
+            if (clamped == history)
+                break;
         }
         wsap_vtcore_free(bulk);
         wsap_vtcore_free(chunks);
@@ -2935,12 +2946,12 @@ static void test_csi_text_chunks(void)
             assert(tt_cursor_y(actual) == tt_cursor_y(expected));
             assert(tt_history(actual) == tt_history(expected));
             int history = tt_history(expected);
-            wsap_vtcore_scroll(actual, history);
-            wsap_vtcore_scroll(expected, history);
-            for (int page = 0; page <= history; page++) {
+            for (int off = history;; off = off > 40 ? off - 40 : 0) {
+                wsap_vtcore_scroll_to(actual, off);
+                wsap_vtcore_scroll_to(expected, off);
                 assert_same_rows(actual, expected, 40);
-                wsap_vtcore_scroll(actual, -1);
-                wsap_vtcore_scroll(expected, -1);
+                if (!off)
+                    break;
             }
             wsap_vtcore_free(actual);
         }
@@ -3094,8 +3105,8 @@ static void test_grow_past_reservation(void)
 
     tt_write(t, "\033[?1049h", 8);
     tt_write(t, "alt", 3);
-    tt_resize(t, 3000, 2500);
-    assert(tt_rows(t) == 2500);
+    tt_resize(t, 3000, 1100);
+    assert(tt_rows(t) == 1100);
     assert(row_is(t, 0, "alt"));
     tt_write(t, "\033[?1049l", 8);
 

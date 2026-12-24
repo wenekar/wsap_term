@@ -373,7 +373,8 @@ int main(void)
     wui_tk_srgb_build_luts();
     test_fonts_attach();
     test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
-    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){ .fonts = test_fonts() });
+    rend = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .disable_gpu = true, .fonts = test_fonts() });
     TCHECK(rend, "renderer");
     wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
     wui_tk_grid_font fonts[] = { (wui_tk_grid_font){0}, big };

@@ -117,10 +117,7 @@ static void capture_survives_next_build_test(void)
     test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
     wui_tk_yasl_window *w = test_terminal_window(ta.app);
     assert(w && app_tabs_new(w));
-    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
-        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-    });
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), (wui_tk_vec2i){ .x = 800, .y = 600 });
+    test_window_set_scale(w, (wui_tk_vec2i){ .x = 800, .y = 600 });
     wui_tk_yasl_debug_toggle_overlay(w);
 
     wui_tk_scene *scene = wui_tk_yasl_ui_scene_scratch(w);
@@ -144,7 +141,10 @@ static void capture_survives_next_build_test(void)
 
 int main(void)
 {
+    /* Keep this test on its own app: closing the only window triggers
+     * host_empty(), which quits that app's event loop. */
     capture_survives_next_build_test();
+
     char dir[] = "/tmp/wsap-debug-test-XXXXXX";
     assert(mkdtemp(dir));
     char path[128];
@@ -152,14 +152,12 @@ int main(void)
 
     struct test_app ta;
     test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
+
     struct yasl_loop *loop = ta.app->loop;
     wui_tk_yasl_host *windows = &ta.app->host;
     wui_tk_yasl_window *w = test_terminal_window(ta.app);
     assert(w && app_tabs_new(w) && app_tabs_new(w));
-    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
-        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-    });
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), (wui_tk_vec2i){ .x = 800, .y = 600 });
+    test_window_set_scale(w, (wui_tk_vec2i){ .x = 800, .y = 600 });
     wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), wui_tk_yasl_window_frame_time_ms(w) + 100000);
 
     wui_tk_yasl_debug_set_hooks(&(wui_tk_yasl_debug_hooks){ .option_set = record_option });

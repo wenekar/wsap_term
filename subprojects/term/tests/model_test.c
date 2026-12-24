@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -189,9 +190,18 @@ static const char *compare(struct model *m, struct wsap_vtcore *t, struct wsap_v
             const struct model_cell *want_row = model_row(m, retained);
             for (int x = 0; x < size.x; x++) {
                 const struct model_cell *e = &want_row[x];
-                uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN] = {0};
-                int n = row[x].text ? wsap_vtcore_snapshot_cluster(snap, row[x].text, cps,
-                                                            WSAP_VTCORE_GRAPHEME_MAX_LEN) : 0;
+                uint32_t text = row[x].text;
+                uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+                int n;
+                if (!text) {
+                    cps[0] = 0;
+                    n = 0;
+                } else if (text & WSAP_VTCORE_TEXT_CLUSTER) {
+                    n = wsap_vtcore_snapshot_cluster(snap, text, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+                } else {
+                    cps[0] = text;
+                    n = 1;
+                }
                 wsap_vtcore_color ul = uls ? uls[x] : WSAP_VTCORE_COLOR_NONE;
                 /* A model pad must be a term pad. The term marks more cells as
                  * wrap pads, so the test checks one direction only. */
@@ -199,7 +209,8 @@ static const char *compare(struct model *m, struct wsap_vtcore *t, struct wsap_v
                 bool pad = (row[x].attrs & WSAP_VTCORE_ATTR_WRAP_PAD) != 0;
                 if (n == e->n && row[x].width == e->width && attrs == e->attrs &&
                     (!e->pad || pad) && row[x].fg == e->fg && row[x].bg == e->bg &&
-                    ul == e->ul && !memcmp(cps, e->cp, (size_t)n * sizeof(*cps)))
+                    ul == e->ul && (n == 0 || (n == 1 ? cps[0] == e->cp[0]
+                                                      : !memcmp(cps, e->cp, (size_t)n * sizeof(*cps)))))
                     continue;
                 if (log) {
                     fprintf(log, "retained row %d (offset %d):\n  term:  ", retained, offset);
@@ -239,9 +250,36 @@ static const char *compare(struct model *m, struct wsap_vtcore *t, struct wsap_v
 
 enum chunking { CHUNK_RANDOM, CHUNK_WHOLE, CHUNK_BYTES };
 
+static pthread_once_t snap_key_once = PTHREAD_ONCE_INIT;
+static pthread_key_t snap_key;
+
+static void destroy_snap(void *p)
+{
+    wsap_vtcore_snapshot_free(p);
+}
+
+static void init_snap_key(void)
+{
+    if (pthread_key_create(&snap_key, destroy_snap) != 0)
+        abort();
+}
+
+static struct wsap_vtcore_snapshot *thread_snap(void)
+{
+    pthread_once(&snap_key_once, init_snap_key);
+    struct wsap_vtcore_snapshot *snap = pthread_getspecific(snap_key);
+    if (!snap) {
+        snap = wsap_vtcore_snapshot_new();
+        if (!snap || pthread_setspecific(snap_key, snap) != 0)
+            abort();
+    }
+    return snap;
+}
+
 static int run(const struct script *s, enum chunking chunks, uint64_t chunk_seed,
                char *why, size_t cap, bool verbose)
 {
+    struct wsap_vtcore_snapshot *snap = thread_snap();
     struct replies got = {0};
     struct wsap_vtcore_options opt = {
         .size = s->size, .scrollback = s->history,
@@ -249,7 +287,6 @@ static int run(const struct script *s, enum chunking chunks, uint64_t chunk_seed
     };
     struct wsap_vtcore *t = wsap_vtcore_new(&opt);
     struct model *m = model_new(s->size, s->history, NULL);
-    struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     if (!t || !snap) abort();
     uint64_t saved_rng = rng;
     rng = chunk_seed | 1;
@@ -283,7 +320,6 @@ static int run(const struct script *s, enum chunking chunks, uint64_t chunk_seed
     }
     rng = saved_rng;
     free(got.s);
-    wsap_vtcore_snapshot_free(snap);
     model_free(m);
     wsap_vtcore_free(t);
     return bad;

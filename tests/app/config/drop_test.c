@@ -94,11 +94,9 @@ static void text_drop(wui_tk_yasl_window *w, const char *data, wui_tk_vec2i pos)
 }
 
 /* Nothing has the focus. A text drop on the search input goes to it. */
-static void text_drop_on_search_with_no_focus_test(void)
+static void text_drop_on_search_with_no_focus_test(struct app *app)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
-    wui_tk_yasl_window *w = open_settings(a.app);
+    wui_tk_yasl_window *w = open_settings(app);
     wui_tk_input *search = find_input(w, "#settings-search");
     wui_tk_surface_focus(wui_tk_yasl_ui_surface(w), NULL);
 
@@ -106,18 +104,16 @@ static void text_drop_on_search_with_no_focus_test(void)
     assert(!strcmp(wui_tk_input_text(search), "font"));
 
     wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
+    wui_tk_yasl_host_reap(&app->host);
 }
 
 /* The search filters the list to the font settings, so the font size input
  * is in view. Then the search input has the focus. A text drop on the font
  * size input goes to that input, not to the search. Then the font size
  * input has the focus, and a text drop on the search goes to the search. */
-static void text_drop_goes_to_the_input_at_its_location_test(void)
+static void text_drop_goes_to_the_input_at_its_location_test(struct app *app)
 {
-    struct test_app a;
-    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
-    wui_tk_yasl_window *w = open_settings(a.app);
+    wui_tk_yasl_window *w = open_settings(app);
     struct wui_tk_surface *s = wui_tk_yasl_ui_surface(w);
     wui_tk_input *search = find_input(w, "#settings-search");
     wui_tk_input *size = find_input(w, "#font-size");
@@ -140,12 +136,15 @@ static void text_drop_goes_to_the_input_at_its_location_test(void)
     assert(!strcmp(wui_tk_input_text(size), want));
 
     wui_tk_yasl_window_close(w);
-    test_app_fini(&a);
+    wui_tk_yasl_host_reap(&app->host);
 }
 
 int main(void)
 {
-    text_drop_on_search_with_no_focus_test();
-    text_drop_goes_to_the_input_at_its_location_test();
+    struct test_app a;
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
+    text_drop_on_search_with_no_focus_test(a.app);
+    text_drop_goes_to_the_input_at_its_location_test(a.app);
+    test_app_fini(&a);
     return 0;
 }

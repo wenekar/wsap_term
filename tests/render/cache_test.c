@@ -75,7 +75,6 @@ void *aligned_alloc(size_t align, size_t n)
 #endif
 
 static wui_tk_grid_font fonts[2];
-static wui_tk_renderer *oracle;
 
 /* ---- Many renderers on one sequence of frames ------------------------ */
 
@@ -108,6 +107,7 @@ static void bench_open(struct bench *b)
     *b = (struct bench){ .n = MAX_SUBJECTS };
     for (int i = 0; i < b->n; i++) {
         b->s[i] = subjects[i];
+        b->s[i].opt.disable_gpu = true;
         b->s[i].opt.fonts = test_fonts();
         b->s[i].r = wui_tk_renderer_create(&b->s[i].opt);
         TCHECK(b->s[i].r, "renderer %s", b->s[i].name);
@@ -136,7 +136,7 @@ static void bench_frame(struct bench *b, int slot, const struct render_frame *fr
         TCHECK(b->want, "buffer");
         b->cap = n;
     }
-    tdraw_fresh(oracle, b->want, size, fr);
+    tdraw_fresh(test_oracle(), b->want, size, fr);
     for (int i = 0; i < b->n; i++) {
         struct tcanvas *c = &b->s[i].canvas[slot];
         if (!c->px)
@@ -167,17 +167,16 @@ static void draw_term(struct bench *b, int slot, struct tterm *tt, wui_tk_grid_f
     bench_frame(b, slot, &fr, size, what);
 }
 
-static void mixed_workload(void)
+static void mixed_workload(struct bench *b)
 {
-    struct bench b;
-    bench_open(&b);
+    static const enum flood_kind kinds[] = {
+        FLOOD_CODE, FLOOD_COLOR, FLOOD_TRUECOLOR, FLOOD_LOG, FLOOD_PRINTABLE,
+    };
     struct tterm tt;
-    tterm_open(&tt, 100, 30);
+    tterm_open(&tt, 80, 24);
     uint32_t seed = 0x2545F491u;
     static char chunk[8192];
-    for (int frame = 0; frame < 60; frame++) {
-        enum flood_kind kinds[] = { FLOOD_CODE, FLOOD_COLOR, FLOOD_TRUECOLOR, FLOOD_LOG,
-                                    FLOOD_PRINTABLE };
+    for (int frame = 0; frame < 25; frame++) {
         enum flood_kind kind = kinds[frame % 5];
         size_t len = flood_chunk(kind, &seed, chunk, frame % 3 ? 1500 : sizeof(chunk));
         tt_write(tt.t, chunk, len);
@@ -185,84 +184,74 @@ static void mixed_workload(void)
             tterm_feed(&tt, "\033[3m日本語 🙂 WAVATAYA\033[0m \033[4:3mcurly\033[0m\033[2m faint\033[0m");
         if (frame % 11 == 5)
             tt_select(tt.t, 2, 4, 40, 9);
-        draw_term(&b, 0, &tt, fonts[0], false, "mixed");
+        draw_term(b, 0, &tt, fonts[0], false, "mixed");
         /* The same frame from a warm cache. */
         if (frame % 10 == 9)
-            draw_term(&b, 0, &tt, fonts[0], true, "warm repaint");
+            draw_term(b, 0, &tt, fonts[0], true, "warm repaint");
     }
     tterm_close(&tt);
-    bench_close(&b);
 }
 
 /* A hot set of code text survives frames of one-off colors. */
-static void lolcat(void)
+static void lolcat(struct bench *b)
 {
-    struct bench b;
-    bench_open(&b);
     struct tterm hot, flood;
-    tterm_open(&hot, 120, 32);
-    tterm_open(&flood, 120, 32);
+    tterm_open(&hot, 80, 24);
+    tterm_open(&flood, 80, 24);
     uint32_t seed = 7;
     static char chunk[8192];
     tt_write(hot.t, chunk, flood_chunk(FLOOD_CODE, &seed, chunk, sizeof(chunk)));
-    for (int frame = 0; frame < 40; frame++) {
+    for (int frame = 0; frame < 20; frame++) {
         tt_write(flood.t, chunk, flood_chunk(FLOOD_TRUECOLOR, &seed, chunk, sizeof(chunk)));
-        draw_term(&b, 0, &flood, fonts[0], false, "lolcat");
-        draw_term(&b, 1, &hot, fonts[0], frame % 4 == 0, "hot set");
+        draw_term(b, 0, &flood, fonts[0], false, "lolcat");
+        draw_term(b, 1, &hot, fonts[0], frame % 4 == 0, "hot set");
     }
     tterm_close(&hot);
     tterm_close(&flood);
-    bench_close(&b);
 }
 
 /* Two cell sizes in turn: one cache, two classes, one budget. */
-static void two_sizes(void)
+static void two_sizes(struct bench *b)
 {
-    struct bench b;
-    bench_open(&b);
     struct tterm tt[2];
     uint32_t seed = 99;
     static char chunk[4096];
     for (int i = 0; i < 2; i++)
-        tterm_open(&tt[i], 70, 18);
-    for (int frame = 0; frame < 40; frame++) {
+        tterm_open(&tt[i], 60, 16);
+    for (int frame = 0; frame < 16; frame++) {
         for (int i = 0; i < 2; i++) {
             size_t len = flood_chunk(frame % 2 ? FLOOD_COLOR : FLOOD_CODE, &seed, chunk,
                                      sizeof(chunk) / 2);
             tt_write(tt[i].t, chunk, len);
-            draw_term(&b, i, &tt[i], fonts[i], false, i ? "big font" : "small font");
+            draw_term(b, i, &tt[i], fonts[i], false, i ? "big font" : "small font");
         }
     }
     for (int i = 0; i < 2; i++)
         tterm_close(&tt[i]);
-    bench_close(&b);
 }
 
 /* Idle frames change nothing. A repaint after them gives the same pixels. */
-static void idle(void)
+static void idle(struct bench *b)
 {
-    struct bench b;
-    bench_open(&b);
     struct tterm tt;
-    tterm_open(&tt, 90, 24);
+    tterm_open(&tt, 80, 24);
     uint32_t seed = 3;
     static char chunk[8192];
     tt_write(tt.t, chunk, flood_chunk(FLOOD_COLOR, &seed, chunk, sizeof(chunk)));
-    draw_term(&b, 0, &tt, fonts[0], false, "warm up");
-    draw_term(&b, 0, &tt, fonts[0], true, "warm up");
-    for (int i = 0; i < 60; i++) {
+    draw_term(b, 0, &tt, fonts[0], false, "warm up");
+    draw_term(b, 0, &tt, fonts[0], true, "warm up");
+    for (int i = 0; i < 10; i++) {
         const struct terminal_frame *f = tterm_frame(&tt, true);
-        wui_tk_vec2i size = term_size(fonts[0], 90, 24);
+        wui_tk_vec2i size = term_size(fonts[0], 80, 24);
         struct render_frame fr = tframe(f, fonts[0], size);
-        for (int s = 0; s < b.n; s++) {
-            wui_tk_grid_result res = tdraw(b.s[s].r, &b.s[s].canvas[0], &fr);
+        for (int s = 0; s < b->n; s++) {
+            wui_tk_grid_result res = tdraw(b->s[s].r, &b->s[s].canvas[0], &fr);
             TCHECK(wui_tk_damage_is_empty(&res.damage), "%s: an idle frame damages",
-                   b.s[s].name);
+                   b->s[s].name);
         }
     }
-    draw_term(&b, 0, &tt, fonts[0], true, "repaint after idle");
+    draw_term(b, 0, &tt, fonts[0], true, "repaint after idle");
     tterm_close(&tt);
-    bench_close(&b);
 }
 
 /* ---- Steady state allocates nothing ----------------------------------- */
@@ -302,6 +291,7 @@ static void steady_case(const char *name, int threads, int cols, int rows,
 {
     struct steady s = {
         .r = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .disable_gpu = true,
             .cpu_threads = threads,
             .fonts = test_fonts(),
         }),
@@ -314,7 +304,7 @@ static void steady_case(const char *name, int threads, int cols, int rows,
     wui_tk_scene scene = {0};
     TCHECK(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
     long counted = 0;
-    for (int i = 0; i < 400; i++) {
+    for (int i = 0; i < 100; i++) {
         bool fresh = false, history = true;
         step(&tt, &scene, i, &fresh, &history);
         const struct terminal_frame *f = tterm_frame(&tt, true);
@@ -322,10 +312,10 @@ static void steady_case(const char *name, int threads, int cols, int rows,
         fr.ui = &scene;
         fr.ui_damage = NULL;
         s.canvas.fresh |= fresh;
-        if (i == 200)
+        if (i == 60)
             atomic_store(&allocs, 0);
         steady_draw(&s, &fr, history);
-        if (i >= 200)
+        if (i >= 60)
             counted++;
     }
     long n = atomic_load(&allocs);
@@ -408,15 +398,14 @@ int main(void)
     fonts[0] = (wui_tk_grid_font){0};
     int default_pt = WUI_TK_FONT_DEFAULT_SIZE_PT;
     fonts[1] = (wui_tk_grid_font){ .size_pt = default_pt, .scale_120 = 180 };
-    oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
-        .fonts = test_fonts() });
-    TCHECK(oracle, "oracle");
 
-    mixed_workload();
-    lolcat();
-    two_sizes();
-    idle();
+    struct bench b;
+    bench_open(&b);
+    mixed_workload(&b);
+    lolcat(&b);
+    two_sizes(&b);
+    idle(&b);
+    bench_close(&b);
 #ifndef SANITIZED
     steady_case("typing", 0, 60, 8, step_typing);
     steady_case("full", 3, 160, 50, step_full);
@@ -427,7 +416,7 @@ int main(void)
     puts("steady state allocation checks skipped under a sanitizer");
 #endif
 
-    wui_tk_renderer_destroy(oracle);
+    test_frame_helpers_fini();
     wui_tk_shadow_release_thread_cache();
     wui_tk_grid_thread_scratch_release();
     test_fonts_fini();

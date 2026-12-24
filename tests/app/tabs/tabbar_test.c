@@ -376,6 +376,39 @@ static bool near(int a, int b)
     return a >= b - 1 && a <= b + 1;
 }
 
+static void parse_sheet(wui_tk_css_sheet *sheet, const char *css)
+{
+    *sheet = (wui_tk_css_sheet){0};
+    assert(wui_tk_css_parse(sheet, wui_tk_cstr(css)) == WUI_TK_OK);
+}
+
+static void expect_action(const struct fixture *f, int kind, int index)
+{
+    assert(f->n_log == 1 && (int)f->log[0].kind == kind &&
+           f->log[0].index == index);
+}
+
+static void expect_action_id(const struct fixture *f, int kind, int id, int index)
+{
+    assert(f->n_log == 1 && (int)f->log[0].kind == kind &&
+           f->log[0].id == id && f->log[0].index == index);
+}
+
+static bool key_press(struct fixture *f, wui_tk_ui_key key, uint64_t time_ms)
+{
+    wui_tk_ui_event ev = wui_tk_ui_event_key((wui_tk_key_event){
+        .key = key, .action = WUI_TK_UI_KEY_PRESS,
+    }, time_ms);
+    return wui_tk_surface_dispatch(&f->surface, &ev);
+}
+
+static uint64_t tick_to_idle(struct fixture *f, uint64_t t)
+{
+    while (tick(f, t))
+        t += 16;
+    return t;
+}
+
 /* A theme sheet starts on the core rules and the app rules, and then
  * overrides them. */
 static void css_theme_drives_layout_and_scene(void)
@@ -427,16 +460,13 @@ static void css_theme_drives_layout_and_scene(void)
     assert(find_part(&f, "tab-new", -1, &part) && wui_tk_rect2i_eq(part, nr));
 
     click(&f, at(close, 1, 1), 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 0);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 0);
     clear_log(&f);
     click(&f, at(second, 1, 1), 1100);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 1);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 1);
     clear_log(&f);
     click(&f, (wui_tk_vec2i){ .x = nr.x + 2, .y = second.y + 1 }, 1200);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].id == WUI_TK_TABBAR_NEW_TAB && f.log[0].index == -1);
+    expect_action_id(&f, WUI_TK_ACTION_ACTIVATE, WUI_TK_TABBAR_NEW_TAB, -1);
     teardown(&f);
     wui_tk_css_sheet_destroy(&sheet);
 }
@@ -488,14 +518,24 @@ static void tabbar_edge_cases(void)
 static void tab_click_and_close_activation(void)
 {
     struct fixture f;
-    setup(&f, 2, 400);
+    setup(&f, 3, 400);
     click(&f, center(tab_rect(&f, 0)), 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 0);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 0);
     clear_log(&f);
     click(&f, center(close_rect(&f, 1)), 1100);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 1);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 1);
+    clear_log(&f);
+    press(&f, center(close_rect(&f, 1)), 0, 1200);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 1);
+    assert(wui_tk_surface_captured(&f.surface) == NULL);
+    clear_log(&f);
+    press(&f, center(new_tab_rect(&f)), 0, 1300);
+    expect_action_id(&f, WUI_TK_ACTION_ACTIVATE, WUI_TK_TABBAR_NEW_TAB, -1);
+    assert(wui_tk_surface_captured(&f.surface) == NULL);
+    clear_log(&f);
+    press(&f, at(tab_rect(&f, 2), 5, 5), 1, 1400);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 2);
+    assert(wui_tk_surface_captured(&f.surface) == NULL);
     teardown(&f);
 }
 
@@ -508,20 +548,10 @@ static void tabbar_keyboard_navigation_test(void)
     wui_tk_surface_focus(&f.surface, wui_tk_tabbar_widget(f.tb));
     clear_log(&f);
 
-    wui_tk_ui_event key_right = wui_tk_ui_event_key((wui_tk_key_event){
-        .key = WUI_TK_UI_KEY_RIGHT,
-        .action = WUI_TK_UI_KEY_PRESS,
-    }, 100);
-    assert(wui_tk_surface_dispatch(&f.surface, &key_right));
+    assert(key_press(&f, WUI_TK_UI_KEY_RIGHT, 100));
     assert(f.n_log == 0);
-
-    wui_tk_ui_event key_enter = wui_tk_ui_event_key((wui_tk_key_event){
-        .key = WUI_TK_UI_KEY_ENTER,
-        .action = WUI_TK_UI_KEY_PRESS,
-    }, 200);
-    assert(wui_tk_surface_dispatch(&f.surface, &key_enter));
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 1);
+    assert(key_press(&f, WUI_TK_UI_KEY_ENTER, 200));
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 1);
     teardown(&f);
 }
 
@@ -533,17 +563,11 @@ static void tabbar_key_requests_frame_test(void)
     wui_tk_surface_focus(&f.surface, wui_tk_tabbar_widget(f.tb));
     wui_tk_surface_take_frame_request(&f.surface);
 
-    wui_tk_ui_event key_right = wui_tk_ui_event_key((wui_tk_key_event){
-        .key = WUI_TK_UI_KEY_RIGHT, .action = WUI_TK_UI_KEY_PRESS,
-    }, 100);
-    assert(wui_tk_surface_dispatch(&f.surface, &key_right));
+    assert(key_press(&f, WUI_TK_UI_KEY_RIGHT, 100));
     assert(wui_tk_surface_frame_pending(&f.surface));
     wui_tk_surface_take_frame_request(&f.surface);
 
-    wui_tk_ui_event key_escape = wui_tk_ui_event_key((wui_tk_key_event){
-        .key = WUI_TK_UI_KEY_ESCAPE, .action = WUI_TK_UI_KEY_PRESS,
-    }, 200);
-    assert(wui_tk_surface_dispatch(&f.surface, &key_escape));
+    assert(key_press(&f, WUI_TK_UI_KEY_ESCAPE, 200));
     assert(wui_tk_surface_focused(&f.surface) == NULL);
     assert(wui_tk_surface_frame_pending(&f.surface));
     teardown(&f);
@@ -585,10 +609,10 @@ static void close_hover_crossfade_is_visible(void)
  * part. */
 static void tab_hover_fades_over_the_transition(void)
 {
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
         ".tab { background: #202020; transition-duration: 200ms; }"
-        ".tab:hover { background: #E0E0E0; }")) == WUI_TK_OK);
+        ".tab:hover { background: #E0E0E0; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 400, .y = 100 },
                (wui_tk_vec2i){0});
@@ -652,8 +676,7 @@ static void hover_and_active_styling_in_scene(void)
     };
     set_tabs(&f, labels, 2);
     motion(&f, center(tab_rect(&f, 1)), 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_HIGHLIGHT &&
-           f.log[0].index == 1);
+    expect_action(&f, WUI_TK_ACTION_HIGHLIGHT, 1);
     /* The hover color fades in over the 300 ms of the default sheet. */
     assert(!tick(&f, 1300));
 
@@ -681,8 +704,8 @@ static void height_scales_with_dpi(void)
     assert(wui_tk_tabbar_height(f.tb) > base);
     assert(bar(&f)->bounds.height == wui_tk_tabbar_height(f.tb));
 
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 10px; }")) == WUI_TK_OK);
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 10px; }");
     wui_tk_surface_set_sheet(&f.surface, &sheet);
     wui_tk_surface_prepare(&f.surface);
     assert(wui_tk_tabbar_height(f.tb) == 20);
@@ -702,9 +725,9 @@ static void restyled_bar_repaints_test(void)
     wui_tk_surface_prepare(&f.surface);
     assert(first_rect_color(build(&f)) == 0xFF0A0B0Cu);
 
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; background: #204060; }"
-        ".tab { background: #304050; }")) == WUI_TK_OK);
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; background: #204060; }"
+        ".tab { background: #304050; }");
     wui_tk_surface_set_sheet(&f.surface, &sheet);
     wui_tk_surface_prepare(&f.surface);
     const wui_tk_scene *scene = build(&f);
@@ -733,9 +756,9 @@ static void bg_color_requests_frame_test(void)
 
 static void sheet_swap_relayouts_bar_test(void)
 {
-    wui_tk_css_sheet tall = {0}, high = {0};
-    assert(wui_tk_css_parse(&tall, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; } .tab { height: 100px; }")) == WUI_TK_OK);
-    assert(wui_tk_css_parse(&high, wui_tk_cstr(".tab-bar { height: 40px; padding: 4px; } .tab { height: 100px; }")) == WUI_TK_OK);
+    wui_tk_css_sheet tall, high;
+    parse_sheet(&tall, ".tab-bar { height: 24px; padding: 4px; } .tab { height: 100px; }");
+    parse_sheet(&high, ".tab-bar { height: 40px; padding: 4px; } .tab { height: 100px; }");
     struct fixture f;
     setup_with(&f, &tall, (wui_tk_vec2i){ .x = 400, .y = 300 },
                (wui_tk_vec2i){0});
@@ -779,9 +802,9 @@ static bool restyle_on_highlight(wui_tk_widget *source,
 
 static void host_restyle_during_motion_test(void)
 {
-    wui_tk_css_sheet tall = {0}, low = {0};
-    assert(wui_tk_css_parse(&tall, wui_tk_cstr(".tab-bar { height: 24px; }")) == WUI_TK_OK);
-    assert(wui_tk_css_parse(&low, wui_tk_cstr(".tab-bar { height: 10px; }")) == WUI_TK_OK);
+    wui_tk_css_sheet tall, low;
+    parse_sheet(&tall, ".tab-bar { height: 24px; }");
+    parse_sheet(&low, ".tab-bar { height: 10px; }");
     struct fixture f;
     setup_with(&f, &tall, (wui_tk_vec2i){ .x = 400, .y = 300 },
                (wui_tk_vec2i){0});
@@ -817,8 +840,7 @@ static void last_tab_claims_trailing_space(void)
     }
     clear_log(&f);
     click(&f, center(close), t += 100);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 1);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 1);
 
     clear_log(&f);
     click(&f, (wui_tk_vec2i){ .x = wui_tk_rect2i_end(last_tab).x, .y = y }, t + 100);
@@ -870,17 +892,21 @@ static void tabbar_drag_sort_detach_attach_test(void)
     setup(&f, 3, 400);
     show(&f, 3, 1);
     wui_tk_rect2i r0 = tab_rect(&f, 0), r1 = tab_rect(&f, 1);
+    wui_tk_vec2i to = at(r1, 10, 5);
 
     press(&f, at(r0, 10, 5), 0, 50);
-    assert(count(&f, WUI_TK_ACTION_ACTIVATE) == 1);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 0);
+    assert(!wui_tk_tabbar_is_dragging(f.tb));
+    assert(wui_tk_surface_captured(&f.surface) == bar(&f));
     motion(&f, at(r0, 12, 6), 60);
     assert(!wui_tk_tabbar_is_dragging(f.tb));
     assert(count(&f, WUI_TK_TAB_ACTION_DRAG) == 0);
 
-    motion(&f, at(r1, 10, 5), 70);
+    motion(&f, to, 70);
     assert(wui_tk_tabbar_is_dragging(f.tb));
     const wui_tk_action *drag = last(&f, WUI_TK_TAB_ACTION_DRAG);
     assert(drag && drag->id == WUI_TK_TAB_DRAG_REORDER && drag->index == 0);
+    assert(wui_tk_vec2i_eq(drag->pos, to));
     assert(count(&f, WUI_TK_TAB_ACTION_TEAR_OFF) == 0);
 
     assert(tick(&f, 100));
@@ -895,21 +921,28 @@ static void tabbar_drag_sort_detach_attach_test(void)
     }
     assert(displaced);
 
-    release(&f, at(r1, 10, 5), 120);
+    release(&f, to, 120);
+    assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 1);
     const wui_tk_action *move = last(&f, WUI_TK_TAB_ACTION_MOVE);
     assert(move && move->index == 0 && move->arg == 1);
     assert(!wui_tk_tabbar_is_dragging(f.tb));
     assert(wui_tk_surface_captured(&f.surface) == NULL);
 
     clear_log(&f);
-    press(&f, at(r1, 10, 5), 0, 200);
-    motion(&f, (wui_tk_vec2i){ .x = r1.x + 10, .y = 100 }, 210);
+    press(&f, at(r1, 5, 5), 0, 200);
+    wui_tk_vec2i far = { .x = r1.x + 10, .y = 100 };
+    motion(&f, far, 210);
     assert(wui_tk_tabbar_is_dragging(f.tb));
-    assert(last(&f, WUI_TK_TAB_ACTION_DRAG)->id == WUI_TK_TAB_DRAG_DETACH);
+    drag = last(&f, WUI_TK_TAB_ACTION_DRAG);
+    assert(drag && drag->index == 1 && drag->id == WUI_TK_TAB_DRAG_DETACH);
+    assert(wui_tk_vec2i_eq(drag->pos, far));
     assert(last(&f, WUI_TK_TAB_ACTION_TEAR_OFF)->index == 1);
-    release(&f, (wui_tk_vec2i){ .x = r1.x + 10, .y = 100 }, 220);
+    assert(wui_tk_surface_captured(&f.surface) == bar(&f));
+    release(&f, far, 220);
+    assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 1);
     move = last(&f, WUI_TK_TAB_ACTION_MOVE);
-    assert(move && move->index == 1 && move->arg == -1);
+    assert(move && move->index == 1 && move->arg == -1 && move->pos.x == 5);
+    assert(wui_tk_surface_captured(&f.surface) == NULL);
 
     wui_tk_tabbar_set_external_drag(f.tb, true,
         (wui_tk_vec2i){ .x = r1.x + 10, .y = 10 });
@@ -1058,12 +1091,10 @@ static void bar_away_from_the_origin_uses_surface_space(void)
     teardown(&g);
 
     click(&f, center(tab_rect(&f, 2)), 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 2);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 2);
     clear_log(&f);
     click(&f, center(close_rect(&f, 0)), 1100);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 0);
+    expect_action(&f, WUI_TK_ACTION_CLOSE, 0);
     clear_log(&f);
     click(&f, center(new_tab_rect(&f)), 1200);
     assert(f.n_log == 1 && f.log[0].id == WUI_TK_TABBAR_NEW_TAB);
@@ -1116,10 +1147,10 @@ static void tabbar_build_drag_preview_test(void)
 
 static void drag_image_card_follows_the_sheet_test(void)
 {
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; }"
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 4px; }"
         ".tab-preview { background: #7f849c; border-radius: 3px; "
-        "padding: 2px; gap: 3px; box-shadow: 0 1px 2px #000000ff; }")) == WUI_TK_OK);
+        "padding: 2px; gap: 3px; box-shadow: 0 1px 2px #000000ff; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 800, .y = 300 },
                (wui_tk_vec2i){0});
@@ -1237,8 +1268,7 @@ static void title_and_close_do_not_overlap(void)
         assert(wui_tk_rect2i_is_empty(wui_tk_rect2i_intersect(boxes[i], close_rect(&f, i))));
 
     click(&f, at(boxes[0], 2, boxes[0].height / 2), 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 0);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 0);
     teardown(&f);
 }
 
@@ -1361,8 +1391,16 @@ static void new_tab_button_works_at(struct fixture *f, uint64_t t)
     assert(wui_tk_rect2i_end(nr).x <= wui_tk_surface_viewport(&f->surface).x);
     clear_log(f);
     click(f, center(nr), t);
-    assert(f->n_log == 1 && f->log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f->log[0].id == WUI_TK_TABBAR_NEW_TAB && f->log[0].index == -1);
+    expect_action_id(f, WUI_TK_ACTION_ACTIVATE, WUI_TK_TABBAR_NEW_TAB, -1);
+}
+
+static void check_new_chip_hittable(struct fixture *f, uint64_t start_ms)
+{
+    for (int step = 0; step <= 6; step++) {
+        uint64_t t = start_ms + (uint64_t)step * 40;
+        tick(f, t);
+        new_tab_button_works_at(f, t);
+    }
 }
 
 static void open_tab_keeps_new_chip_hittable(void)
@@ -1370,11 +1408,7 @@ static void open_tab_keeps_new_chip_hittable(void)
     struct fixture f;
     setup(&f, 2, 400);
     open_tab(&f, 2, 3, 1000);
-    for (int step = 0; step <= 6; step++) {
-        uint64_t t = 1000 + (uint64_t)step * 40;
-        tick(&f, t);
-        new_tab_button_works_at(&f, t);
-    }
+    check_new_chip_hittable(&f, 1000);
     teardown(&f);
 }
 
@@ -1383,11 +1417,7 @@ static void close_tab_keeps_new_chip_hittable(void)
     struct fixture f;
     setup(&f, 3, 400);
     assert(wui_tk_tabbar_begin_close(f.tb, 0, 1000));
-    for (int step = 0; step <= 6; step++) {
-        uint64_t t = 1000 + (uint64_t)step * 40;
-        tick(&f, t);
-        new_tab_button_works_at(&f, t);
-    }
+    check_new_chip_hittable(&f, 1000);
     teardown(&f);
 }
 
@@ -1463,8 +1493,8 @@ static void open_close_widths_are_continuous(void)
 
 static void vertical_padding_is_clamped(void)
 {
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 30px 4px; }")) == WUI_TK_OK);
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 30px 4px; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 220, .y = 100 },
                (wui_tk_vec2i){0});
@@ -1506,9 +1536,9 @@ static void tab_marks_are_vertically_centered(void)
 static void separators_hide_next_to_hot_tabs(void)
 {
     const uint32_t sep = 0xFF123456u;
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
-        ".tab-separator { color: #123456; }")) == WUI_TK_OK);
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
+        ".tab-separator { color: #123456; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 600, .y = 100 },
                (wui_tk_vec2i){0});
@@ -1698,18 +1728,6 @@ static void opening_chip_is_opaque_and_clipped(void)
     teardown(&f);
 }
 
-static void press_on_tab_starts_drag_and_captures_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, at(tab_rect(&f, 1), 5, 5), 0, 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 1);
-    assert(!wui_tk_tabbar_is_dragging(f.tb));
-    assert(wui_tk_surface_captured(&f.surface) == bar(&f));
-    teardown(&f);
-}
-
 static void removal_cancels_active_drag_test(void)
 {
     struct fixture f;
@@ -1722,106 +1740,6 @@ static void removal_cancels_active_drag_test(void)
     assert(wui_tk_surface_captured(&f.surface) == NULL);
     release(&f, at(tab_rect(&f, 0), 5, 5), 1016);
     assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 0);
-    teardown(&f);
-}
-
-static void motion_while_captured_reports_detach_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    wui_tk_vec2i grab = at(tab_rect(&f, 1), 5, 5);
-    press(&f, grab, 0, 1000);
-    clear_log(&f);
-
-    wui_tk_vec2i far = { .x = 500, .y = 900 };
-    motion(&f, far, 1010);
-    assert(wui_tk_tabbar_is_dragging(f.tb));
-    const wui_tk_action *tear = last(&f, WUI_TK_TAB_ACTION_TEAR_OFF);
-    assert(tear && tear->index == 1);
-    const wui_tk_action *drag = last(&f, WUI_TK_TAB_ACTION_DRAG);
-    assert(drag && drag->index == 1 && drag->id == WUI_TK_TAB_DRAG_DETACH);
-    assert(wui_tk_vec2i_eq(drag->pos, far));
-    assert(wui_tk_surface_captured(&f.surface) == bar(&f));
-    teardown(&f);
-}
-
-static void motion_reorder_reports_drag_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, at(tab_rect(&f, 0), 5, 5), 0, 1000);
-    wui_tk_vec2i to = at(tab_rect(&f, 1), 5, 5);
-    motion(&f, to, 1010);
-    const wui_tk_action *drag = last(&f, WUI_TK_TAB_ACTION_DRAG);
-    assert(drag && drag->index == 0 && drag->id == WUI_TK_TAB_DRAG_REORDER);
-    assert(wui_tk_vec2i_eq(drag->pos, to));
-    assert(count(&f, WUI_TK_TAB_ACTION_TEAR_OFF) == 0);
-    teardown(&f);
-}
-
-static void release_reorder_commits_and_releases_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, at(tab_rect(&f, 0), 5, 5), 0, 1000);
-    wui_tk_vec2i to = at(tab_rect(&f, 1), 5, 5);
-    motion(&f, to, 1010);
-    release(&f, to, 1020);
-    assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 1);
-    const wui_tk_action *move = last(&f, WUI_TK_TAB_ACTION_MOVE);
-    assert(move->index == 0 && move->arg == 1);
-    assert(wui_tk_surface_captured(&f.surface) == NULL);
-    assert(!wui_tk_tabbar_is_dragging(f.tb));
-    teardown(&f);
-}
-
-static void release_detach_commits_and_releases_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    wui_tk_rect2i r1 = tab_rect(&f, 1);
-    press(&f, at(r1, 5, 5), 0, 1000);
-    wui_tk_vec2i far = { .x = 500, .y = 900 };
-    motion(&f, far, 1010);
-    release(&f, far, 1020);
-    assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 1);
-    const wui_tk_action *move = last(&f, WUI_TK_TAB_ACTION_MOVE);
-    assert(move->index == 1 && move->arg == -1);
-    assert(move->pos.x == 5);
-    assert(wui_tk_surface_captured(&f.surface) == NULL);
-    teardown(&f);
-}
-
-static void press_close_button_closes_without_drag_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, center(close_rect(&f, 1)), 0, 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 1);
-    assert(wui_tk_surface_captured(&f.surface) == NULL);
-    teardown(&f);
-}
-
-static void press_new_tab_requests_new_tab_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, center(new_tab_rect(&f)), 0, 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].id == WUI_TK_TABBAR_NEW_TAB && f.log[0].index == -1);
-    assert(wui_tk_surface_captured(&f.surface) == NULL);
-    teardown(&f);
-}
-
-static void middle_click_closes_tab_test(void)
-{
-    struct fixture f;
-    setup(&f, 3, 400);
-    press(&f, at(tab_rect(&f, 2), 5, 5), 1, 1000);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_CLOSE &&
-           f.log[0].index == 2);
-    assert(wui_tk_surface_captured(&f.surface) == NULL);
     teardown(&f);
 }
 
@@ -1862,8 +1780,7 @@ static void taken_tear_off_ends_the_gesture_test(void)
 
     clear_log(&f);
     press(&f, at(r0, 5, 5), 0, 1100);
-    assert(f.n_log == 1 && f.log[0].kind == WUI_TK_ACTION_ACTIVATE &&
-           f.log[0].index == 0);
+    expect_action(&f, WUI_TK_ACTION_ACTIVATE, 0);
     assert(wui_tk_surface_captured(&f.surface) == bar(&f));
     release(&f, at(r0, 5, 5), 1116);
     assert(count(&f, WUI_TK_TAB_ACTION_MOVE) == 0);
@@ -1898,22 +1815,18 @@ static void reopen_after_a_close_animates_again(void)
     struct fixture f;
     setup(&f, 1, 400);
     open_tab(&f, 1, 2, 1000);
-    uint64_t t = 1000;
-    while (tick(&f, t))
-        t += 16;
+    uint64_t t = tick_to_idle(&f, 1000);
     assert(wui_tk_tabbar_height(f.tb) == wui_tk_tabbar_steady_height(f.tb));
 
     assert(wui_tk_tabbar_remove_tab(f.tb, 1));
     show(&f, 1, -1);
-    while (tick(&f, t))
-        t += 16;
+    t = tick_to_idle(&f, t);
 
     assert(wui_tk_tabbar_insert_tab(f.tb, 1));
     show(&f, 2, -1);
     assert(wui_tk_tabbar_begin_open(f.tb, 1, t));
     assert(wui_tk_tabbar_height(f.tb) < wui_tk_tabbar_steady_height(f.tb));
-    while (tick(&f, t))
-        t += 16;
+    tick_to_idle(&f, t);
     assert(wui_tk_tabbar_height(f.tb) == wui_tk_tabbar_steady_height(f.tb));
     teardown(&f);
 }
@@ -1945,9 +1858,7 @@ static void settled_bar_goes_idle_test(void)
     setup(&f, 2, 400);
     open_tab(&f, 2, 3, 1000);
     motion(&f, center(close_rect(&f, 0)), 1000);
-    uint64_t t = 1000;
-    while (tick(&f, t))
-        t += 16;
+    uint64_t t = tick_to_idle(&f, 1000);
     assert(t < 2000);
     assert(wui_tk_surface_next_deadline(&f.surface) == 0);
     build(&f);
@@ -1982,10 +1893,10 @@ static void cursor_marks_buttons_test(void)
 
 static void press_ripple_ticks_until_done_and_uses_css(void)
 {
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
         ".tab { ripple-color: #11223344; ripple-duration: 200ms;"
-        "        transition-duration: 900ms; }")) == WUI_TK_OK);
+        "        transition-duration: 900ms; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 400, .y = 100 },
                (wui_tk_vec2i){0});
@@ -2010,9 +1921,9 @@ static void press_ripple_ticks_until_done_and_uses_css(void)
 
 static void transparent_ripple_color_disables_ripple(void)
 {
-    wui_tk_css_sheet sheet = {0};
-    assert(wui_tk_css_parse(&sheet, wui_tk_cstr(".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
-        ".tab { ripple-color: #00000000; }")) == WUI_TK_OK);
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet, ".tab-bar { height: 24px; padding: 4px; gap: 4px; }"
+        ".tab { ripple-color: #00000000; }");
     struct fixture f;
     setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 400, .y = 100 },
                (wui_tk_vec2i){0});
@@ -2333,15 +2244,7 @@ int main(void)
     multiple_closes_collapse_the_bar();
     opening_chip_is_opaque_and_clipped();
     fifty_tabs_frame_time_sub_half_ms();
-    press_on_tab_starts_drag_and_captures_test();
     removal_cancels_active_drag_test();
-    motion_while_captured_reports_detach_test();
-    motion_reorder_reports_drag_test();
-    release_reorder_commits_and_releases_test();
-    release_detach_commits_and_releases_test();
-    press_close_button_closes_without_drag_test();
-    press_new_tab_requests_new_tab_test();
-    middle_click_closes_tab_test();
     release_without_movement_cancels_and_releases_test();
     taken_tear_off_ends_the_gesture_test();
     capture_lost_cancels_the_drag_once_test();

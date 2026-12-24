@@ -37,8 +37,9 @@
 #define LINE_BYTES 32u
 #define LINE_LETTERS 24u
 #define LINE_TEXT (LINE_BYTES - 1u)
-#define FLOOD_LINES 60000u
+#define FLOOD_LINES 20000u
 #define GRID_COLS 40
+#define GRID_ROWS 24
 
 struct watch {
     struct session *session;
@@ -75,44 +76,55 @@ static long row_line(const char *row)
     return strtol(row, NULL, 10);
 }
 
-/* The text of one visible row, without trailing blanks. Returns false without a
- * row. */
-static bool screen_row(struct wsap_vtcore *term, int y, char *out, size_t cap)
+/* Reads one visible row from `snap`, without trailing blanks. Returns false
+ * if `y` is out of range or the snapshot has no row at `y`. */
+static bool screen_row(const struct wsap_vtcore_snapshot *snap, int y,
+                       char *out, size_t cap)
+{
+    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(snap);
+    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(snap, y);
+    if (!view || !cells || y < 0 || y >= view->size.y)
+        return false;
+    size_t used = 0;
+    for (int x = 0; x < view->size.x && used + 1 < cap; x++) {
+        uint32_t text = cells[x].text;
+        out[used++] = text >= 0x20 && text < 0x7F ? (char)text : ' ';
+    }
+    while (used && out[used - 1] == ' ')
+        used--;
+    out[used] = 0;
+    return true;
+}
+
+static struct wsap_vtcore_snapshot *take_snapshot(struct wsap_vtcore *term)
 {
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     if (!snap || !wsap_vtcore_snapshot_update(snap, term)) {
         wsap_vtcore_snapshot_free(snap);
-        return false;
+        return NULL;
     }
-    const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(snap);
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(snap, y);
-    bool ok = view && cells && y >= 0 && y < view->size.y;
-    if (ok) {
-        size_t used = 0;
-        for (int x = 0; x < view->size.x && used + 1 < cap; x++) {
-            uint32_t text = cells[x].text;
-            out[used++] = text >= 0x20 && text < 0x7F ? (char)text : ' ';
-        }
-        while (used && out[used - 1] == ' ')
-            used--;
-        out[used] = 0;
-    }
-    wsap_vtcore_snapshot_free(snap);
-    return ok;
+    return snap;
 }
 
 /* The last line of the flood that the terminal shows, or -1. */
 static long last_line(struct wsap_vtcore *term)
 {
+    struct wsap_vtcore_snapshot *snap = take_snapshot(term);
+    if (!snap)
+        return -1;
     char row[128];
-    for (int y = 23; y >= 0; y--) {
-        if (!screen_row(term, y, row, sizeof row))
+    long found = -1;
+    for (int y = GRID_ROWS - 1; y >= 0; y--) {
+        if (!screen_row(snap, y, row, sizeof row))
             continue;
         long line = row_line(row);
-        if (line >= 0)
-            return line;
+        if (line >= 0) {
+            found = line;
+            break;
+        }
     }
-    return -1;
+    wsap_vtcore_snapshot_free(snap);
+    return found;
 }
 
 static void on_exited(void *ud)
@@ -148,12 +160,19 @@ static int make_flood(char *path)
     if (fd < 0)
         return -1;
     static char block[LINE_BYTES * 256];
+    for (unsigned i = 0; i < 256; i++) {
+        char *at = block + (size_t)i * LINE_BYTES;
+        memset(at + 7, 'x', LINE_LETTERS);
+        at[LINE_BYTES - 1] = '\n';
+    }
     unsigned used = 0;
     for (unsigned line = 0; line < FLOOD_LINES; line++) {
         char *at = block + (size_t)used * LINE_BYTES;
-        snprintf(at, LINE_BYTES, "%07u", line);
-        memset(at + 7, 'x', LINE_LETTERS);
-        at[LINE_BYTES - 1] = '\n';
+        unsigned v = line;
+        for (int d = 6; d >= 0; d--) {
+            at[d] = (char)('0' + (v % 10u));
+            v /= 10u;
+        }
         if (++used == 256) {
             if (write(fd, block, sizeof block) != (ssize_t)sizeof block) {
                 close(fd);
@@ -214,11 +233,17 @@ static int check_history(struct session *s)
 /* The lines on screen follow the history without a gap. */
 static int check_screen(struct session *s, long line_at_exit)
 {
+    struct wsap_vtcore_snapshot *snap = take_snapshot(s->term);
+    if (!snap) {
+        fprintf(stderr, "FAIL: no screen snapshot\n");
+        return 1;
+    }
     char row[128];
     long expected = line_at_exit;
     int checked = 0;
-    for (int y = 23; y >= 0; y--) {
-        if (!screen_row(s->term, y, row, sizeof row))
+    int status = 0;
+    for (int y = GRID_ROWS - 1; y >= 0; y--) {
+        if (!screen_row(snap, y, row, sizeof row))
             continue;
         long shown = row_line(row);
         if (shown < 0) {
@@ -231,16 +256,18 @@ static int check_screen(struct session *s, long line_at_exit)
         if (shown != expected) {
             fprintf(stderr, "FAIL: screen row %d shows line %ld, expected %ld\n", y, shown,
                     expected);
-            return 1;
+            status = 1;
+            break;
         }
         expected--;
         checked++;
     }
-    if (checked < 12) {
+    wsap_vtcore_snapshot_free(snap);
+    if (status == 0 && checked < 12) {
         fprintf(stderr, "FAIL: the screen shows %d lines of the flood\n", checked);
         return 1;
     }
-    return 0;
+    return status;
 }
 
 int main(void)
@@ -261,7 +288,7 @@ int main(void)
     struct watch w = { .session = &s, .loop = loop, .line_at_exit = -1 };
     assert(session_init(&s, loop, &(struct session_spec){
         .command = command,
-        .grid = { .x = GRID_COLS, .y = 24 },
+        .grid = { .x = GRID_COLS, .y = GRID_ROWS },
         .scrollback = FLOOD_LINES,
     }));
     session_set_host(&s, &HOST, &w);

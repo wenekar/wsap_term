@@ -42,13 +42,13 @@ def reads(log):
 def repeat(keyboard, log):
     keyboard.send(f'press {KEY_A}')
     pressed = time.monotonic()
-    time.sleep(1.5)
+    wait_for(lambda: sum(a for _, a, _, _ in reads(log)) >= 10, 1.5)
     released = time.monotonic()
     keyboard.send(f'release {KEY_A}')
-    time.sleep(0.5)
     held = sum(a for t, a, _, _ in reads(log) if t < released)
-    total = sum(a for _, a, _, _ in reads(log))
     if held < 10:
+        time.sleep(0.5)
+        total = sum(a for _, a, _, _ in reads(log))
         raise AssertionError(f'FAIL: {held} characters arrived while the key was held '
                              f'{released - pressed:.2f} s ({total} after release); '
                              'the repeat timer did not wake the terminal')

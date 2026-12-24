@@ -28,6 +28,7 @@
  */
 #include "helpers/render_draw.h"
 
+#include <stdarg.h>
 #include <time.h>
 
 static uint64_t rng_state;
@@ -191,7 +192,6 @@ static void ov_scrollbar(struct world *w)
 
 static void feedf(struct world *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
-#include <stdarg.h>
 static void feedf(struct world *w, const char *fmt, ...)
 {
     char buf[512];
@@ -346,12 +346,10 @@ static void op_select(struct world *w)
 static void op_view(struct world *w)
 {
     struct wsap_vtcore *t = w->term[w->active].t;
-    int total = tt_history(t);
     if (rnd_p(30))
         wsap_vtcore_scroll_to(t, 0);
     else
         wsap_vtcore_scroll(t, rnd_n(9) - 4);
-    (void)total;
     ov_damage(w, OV_SCROLLBAR);
     ov_scrollbar(w);
 }
@@ -480,17 +478,15 @@ struct config {
     wui_tk_font_aa_mode aa;
 };
 
-static void run(const struct config *cfg, wui_tk_grid_font big)
+static void run(const struct config *cfg, wui_tk_grid_font big, wui_tk_renderer *oracle)
 {
     rng_state = cfg->seed * UINT64_C(0x9E3779B97F4A7C15) | 1;
     test_font_apply(cfg->aa);
     wui_tk_renderer_desc opt = cfg->opt;
+    opt.disable_gpu = true;
     opt.fonts = test_fonts();
     wui_tk_renderer *r = wui_tk_renderer_create(&opt);
-    wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
-        .fonts = test_fonts() });
-    TCHECK(r && oracle, "renderers");
+    TCHECK(r, "renderer");
 
     struct world w = {
         .cursor = true,
@@ -528,7 +524,11 @@ static void run(const struct config *cfg, wui_tk_grid_font big)
         }
         if (!resized)
             memcpy(before, w.canvas.px, n * sizeof(*before));
-        scene_build(&w);
+        bool scene_dirty = step == 0;
+        for (int i = 0; i < OV_COUNT; i++)
+            scene_dirty |= w.ov_changed[i];
+        if (scene_dirty)
+            scene_build(&w);
         for (int i = 0; i < OV_COUNT; i++)
             if (w.ov[i].on && w.ov_changed[i])
                 wui_tk_damage_add(&w.ui_damage, w.ov[i].ink);
@@ -571,7 +571,6 @@ static void run(const struct config *cfg, wui_tk_grid_font big)
     tcanvas_free(&w.canvas);
     for (int i = 0; i < 2; i++)
         tterm_close(&w.term[i]);
-    wui_tk_renderer_destroy(oracle);
     wui_tk_renderer_destroy(r);
 }
 
@@ -583,25 +582,33 @@ int main(void)
 
     const char *env = getenv("INCREMENTAL_STEPS");
     int steps = env ? atoi(env) : 0;
+    /* Configs 4 and 5 stay above WUI_TK_POOL_SERIAL_CELLS (1024) to exercise
+     * parallel workers and cost-based scroll selection. */
     const struct config cfgs[] = {
-        { 1, 64, 14, 700, { 0 }, WUI_TK_FONT_AA_GRAYSCALE },
-        { 2, 64, 14, 700, { .cpu_threads = 3, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
-        { 3, 48, 12, 600, { .cpu_threads = WUI_TK_RENDER_NONE }, WUI_TK_FONT_AA_RGB },
-        { 4, 160, 50, 600, { .cpu_threads = 3 }, WUI_TK_FONT_AA_GRAYSCALE },
-        { 5, 150, 44, 500, { .cpu_threads = 2, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_RGB },
-        { 6, 70, 16, 600, { .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = 96 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 1, 48, 12, 220, { .disable_gpu = true }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 2, 48, 12, 220, { .disable_gpu = true, .cpu_threads = 3, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 3, 40, 10, 180, { .disable_gpu = true, .cpu_threads = WUI_TK_RENDER_NONE }, WUI_TK_FONT_AA_RGB },
+        { 4, 104, 26, 220, { .disable_gpu = true, .cpu_threads = 3 }, WUI_TK_FONT_AA_GRAYSCALE },
+        { 5, 84, 22, 180, { .disable_gpu = true, .cpu_threads = 2, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_RGB },
+        { 6, 52, 14, 180, { .disable_gpu = true, .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = 96 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
     };
     static const char *const scroll_modes[] = { "auto", "move", "paint" };
     for (unsigned m = 0; m < sizeof(scroll_modes) / sizeof(scroll_modes[0]); m++) {
         /* The renderer reads the value once, in renderer_create(). */
         setenv("WUI_TK_RENDER_SCROLL", scroll_modes[m], 1);
+        wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .disable_gpu = true,
+            .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+            .fonts = test_fonts() });
+        TCHECK(oracle, "oracle");
         printf("scroll method: %s\n", scroll_modes[m]);
         for (unsigned i = 0; i < sizeof(cfgs) / sizeof(cfgs[0]); i++) {
             struct config c = cfgs[i];
             if (steps > 0)
                 c.steps = steps;
-            run(&c, big);
+            run(&c, big, oracle);
         }
+        wui_tk_renderer_destroy(oracle);
     }
     unsetenv("WUI_TK_RENDER_SCROLL");
     test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);

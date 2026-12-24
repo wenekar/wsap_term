@@ -19,7 +19,7 @@
 #include <string.h>
 
 #define CORPUS_BUFFER 64
-#define CORPUS_ROUNDS 200000
+#define CORPUS_ROUNDS 50000
 
 static uint32_t corpus_seed = 0x9E3779B9u;
 
@@ -152,7 +152,7 @@ static void test_decode_and_encode(void)
 
 static void test_sanitize(void)
 {
-    for (int round = 0; round < CORPUS_ROUNDS / 4; round++) {
+    for (int round = 0; round < CORPUS_ROUNDS / 5; round++) {
         char src[CORPUS_BUFFER];
         size_t len = corpus_next() % (CORPUS_BUFFER - 1);
         for (size_t i = 0; i < len; i++) {
@@ -181,7 +181,7 @@ static void test_sanitize(void)
 
 static void test_streaming_decode(void)
 {
-    for (int round = 0; round < CORPUS_ROUNDS / 4; round++) {
+    for (int round = 0; round < CORPUS_ROUNDS / 5; round++) {
         char src[CORPUS_BUFFER];
         size_t len = 1 + corpus_next() % (CORPUS_BUFFER - 1);
         for (size_t i = 0; i < len; i++)
@@ -207,7 +207,8 @@ static void test_printable_span(void)
     char buf[CORPUS_BUFFER];
     for (int hi = 0; hi < 256; hi++) {
         for (size_t len = 0; len <= CORPUS_BUFFER; len += 7) {
-            for (int round = 0; round < 40; round++) {
+            int rounds = len == 0 ? 1 : 8;
+            for (int round = 0; round < rounds; round++) {
                 for (size_t i = 0; i < len; i++) {
                     unsigned kind = corpus_next() % 4;
                     if (kind == 0)

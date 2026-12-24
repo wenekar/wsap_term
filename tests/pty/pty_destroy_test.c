@@ -90,7 +90,7 @@ int main(void)
     pid_t waker = fork();
     assert(waker >= 0);
     if (waker == 0) {
-        usleep(200000);
+        usleep(100000);
         kill(pid, SIGCONT);
         _exit(0);
     }

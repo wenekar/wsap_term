@@ -132,16 +132,35 @@ static struct cell continuation(struct cell lead)
     return lead;
 }
 
-static struct row *row_new(int cols)
+static void cell_set_blank(struct cell *dst, wsap_vtcore_color fg, wsap_vtcore_color bg)
 {
-    struct row *r = malloc(sizeof(*r) + (size_t)cols * sizeof(struct cell));
-    if (!r) abort();
+    dst->cp[0] = ' ';
+    dst->n = 1;
+    dst->width = 1;
+    dst->attrs = 0;
+    dst->fg = fg;
+    dst->bg = bg;
+    dst->ul = 0;
+    dst->pad = false;
+    dst->prot = false;
+}
+
+static void row_reset(struct row *r, int cols)
+{
     r->len = 0;
     r->wrapped = false;
     r->size = WSAP_VTCORE_LINE_SINGLE;
     r->no_pad = false;
     r->mark = false;
-    for (int x = 0; x < cols; x++) r->c[x] = default_blank();
+    for (int x = 0; x < cols; x++)
+        cell_set_blank(&r->c[x], WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
+}
+
+static struct row *row_new(int cols)
+{
+    struct row *r = malloc(sizeof(*r) + (size_t)cols * sizeof(struct cell));
+    if (!r) abort();
+    row_reset(r, cols);
     return r;
 }
 
@@ -279,12 +298,14 @@ static void scroll_up_full(struct model *m)
 {
     struct row *top = m->scr[0];
     memmove(m->scr, m->scr + 1, (size_t)(m->rows - 1) * sizeof(*m->scr));
-    m->scr[m->rows - 1] = row_new(m->cols);
-    erase_row(m, m->rows - 1);
     if (m->alternate) {
-        free(top);
+        row_reset(top, m->cols);
+        m->scr[m->rows - 1] = top;
+        erase_row(m, m->rows - 1);
         return;
     }
+    m->scr[m->rows - 1] = row_new(m->cols);
+    erase_row(m, m->rows - 1);
     if (m->prompt > 0) m->prompt--;
     hist_push(m, top);
 }
@@ -314,17 +335,15 @@ static void scroll_rows(struct model *m, int top, int bottom, int n, bool down, 
         return;
     }
     for (int i = 0; i < n; i++) {
-        if (down) {
-            free(m->scr[bottom]);
+        struct row *evicted = down ? m->scr[bottom] : m->scr[top];
+        if (down)
             memmove(m->scr + top + 1, m->scr + top, (size_t)(height - 1) * sizeof(*m->scr));
-            m->scr[top] = row_new(m->cols);
-            erase_row(m, top);
-        } else {
-            free(m->scr[top]);
+        else
             memmove(m->scr + top, m->scr + top + 1, (size_t)(height - 1) * sizeof(*m->scr));
-            m->scr[bottom] = row_new(m->cols);
-            erase_row(m, bottom);
-        }
+        int dst = down ? top : bottom;
+        row_reset(evicted, m->cols);
+        m->scr[dst] = evicted;
+        erase_row(m, dst);
     }
     if (!m->alternate && m->prompt >= top && m->prompt <= bottom) {
         m->prompt += down ? n : -n;
@@ -535,14 +554,19 @@ static void wrap_to_next_row(struct model *m)
 
 static void put_glyph(struct model *m, const uint32_t *cps, int n, uint16_t attrs)
 {
-    int base = 0;
-    while (base + 1 < n && is_prepend(cps[base])) base++;
-    if (n > 1)
-        attrs = (uint16_t)((attrs & ~(WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) |
-                           presentation(cps + base, n - base));
-    int width = wsap_vtcore_unicode_width(cps[base]) == 2 ? 2 : 1;
-    if (attrs & WSAP_VTCORE_ATTR_EMOJI) width = 2;
-    if (attrs & WSAP_VTCORE_ATTR_TEXT) width = 1;
+    int width;
+    if (n == 1 && cps[0] < 0x7f && !attrs) {
+        width = 1;
+    } else {
+        int base = 0;
+        while (base + 1 < n && is_prepend(cps[base])) base++;
+        if (n > 1)
+            attrs = (uint16_t)((attrs & ~(WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) |
+                               presentation(cps + base, n - base));
+        width = wsap_vtcore_unicode_width(cps[base]) == 2 ? 2 : 1;
+        if (attrs & WSAP_VTCORE_ATTR_EMOJI) width = 2;
+        if (attrs & WSAP_VTCORE_ATTR_TEXT) width = 1;
+    }
     if (m->pending) wrap_to_next_row(m);
     struct row *r = m->scr[m->y];
     int right = row_last(m, r);
@@ -566,16 +590,21 @@ static void put_glyph(struct model *m, const uint32_t *cps, int n, uint16_t attr
         repair_row(m, r, right, right + 1);
     }
     split_edges(m, r, x, x + span);
-    struct cell c = {
-        .n = (uint8_t)n, .width = (uint8_t)span, .attrs = attrs,
-        .fg = m->pen.inverse ? m->pen.bg : m->pen.fg,
-        .bg = m->pen.inverse ? m->pen.fg : m->pen.bg,
-        .ul = m->pen.ul, .prot = m->pen.prot,
-    };
-    memcpy(c.cp, cps, (size_t)n * sizeof(*cps));
-    r->c[x] = c;
+    struct cell *dst = &r->c[x];
+    dst->n = (uint8_t)n;
+    dst->width = (uint8_t)span;
+    dst->attrs = attrs;
+    dst->fg = m->pen.inverse ? m->pen.bg : m->pen.fg;
+    dst->bg = m->pen.inverse ? m->pen.fg : m->pen.bg;
+    dst->ul = m->pen.ul;
+    dst->pad = false;
+    dst->prot = m->pen.prot;
+    if (n == 1)
+        dst->cp[0] = cps[0];
+    else
+        memcpy(dst->cp, cps, (size_t)n * sizeof(*cps));
     if (span == 2)
-        r->c[x + 1] = continuation(c);
+        r->c[x + 1] = continuation(*dst);
     if (x + span > r->len) r->len = x + span;
     if (x + span <= right) {
         m->x = x + span;
@@ -1541,6 +1570,32 @@ static void hist_reflow_tail(struct model *m)
         start--;
 
     bool line_open = m->hist[m->hist_len - 1]->wrapped;
+    /* A newly pushed row that already fits m->cols needs no reflow when it
+     * starts a line or follows a full wrapped row without a trailing wrap pad. */
+    struct row *src = m->hist[m->hist_len - 1];
+    bool prev_full = start == m->hist_len - 1;
+    if (!prev_full && src->len > 0) {
+        const struct row *prev = m->hist[m->hist_len - 2];
+        prev_full = prev->len == m->cols && !prev->no_pad && !prev->c[m->cols - 1].pad;
+    }
+    if (prev_full && src->len <= m->cols &&
+        (!line_open || src->len == m->cols || src->no_pad)) {
+        bool simple = true;
+        for (int x = 0; x < src->len; x++) {
+            uint8_t w = src->c[x].width;
+            if (src->c[x].pad ||
+                (w == 0 && (x == 0 || src->c[x - 1].width != 2)) ||
+                (w == 2 && m->cols > 1 && (x + 1 >= m->cols || src->c[x + 1].width != 0))) {
+                simple = false;
+                break;
+            }
+        }
+        if (simple) {
+            if (!line_open)
+                src->no_pad = false;
+            return;
+        }
+    }
     struct reflow rf = { .cols = m->cols, .rows = m->rows };
     bool no_pad = false;
     for (int i = start; i < m->hist_len; i++) {
@@ -2708,7 +2763,10 @@ const struct model_cell *model_row(const struct model *m, int row)
         struct cell hidden = default_blank();
         const struct cell *c = x < shown ? &r->c[x] : &hidden;
         struct model_cell *o = &mm->out[row][x];
-        memcpy(o->cp, c->cp, sizeof(o->cp));
+        if (c->n)
+            memcpy(o->cp, c->cp, (size_t)c->n * sizeof(o->cp[0]));
+        else
+            o->cp[0] = 0;
         o->n = c->n;
         o->width = c->width;
         o->attrs = c->attrs;

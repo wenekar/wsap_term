@@ -71,8 +71,7 @@ static void test_child_output_is_byte_exact(void)
     char cmd[256];
     snprintf(cmd, sizeof(cmd), "/bin/sh -c 'stty -opost; cat %s'", path);
 
-    struct pty p;
-    memset(&p, 0, sizeof(p));
+    struct pty p = {0};
     assert(spawn(&p, cmd) == 0);
 
     static unsigned char got[PAYLOAD * 2];
@@ -86,8 +85,7 @@ static void test_child_output_is_byte_exact(void)
 
 static void expect_env(const char *cmd, const char *needle, const char *alt)
 {
-    struct pty p;
-    memset(&p, 0, sizeof(p));
+    struct pty p = {0};
     assert(spawn(&p, cmd) == 0);
 
     unsigned char buf[512];
@@ -164,8 +162,7 @@ static void test_spec_env_overrides(void)
 
 static void test_master_fd_is_cloexec(void)
 {
-    struct pty p;
-    memset(&p, 0, sizeof(p));
+    struct pty p = {0};
     assert(spawn(&p, "true") == 0);
     int flags = fcntl(pty_master_fd(&p), F_GETFD);
     pty_destroy(&p);
@@ -186,26 +183,17 @@ static void test_priv_cmd_spelling_no_fast_pipe(void)
     assert(chmod(script, 0755) == 0);
 
     const char *cmds[] = {
-        "  SUDO",
-        "env SUDO",
-        "env A=1 SUDO",
-        "env -u A SUDO",
-        "nice -n 5 SUDO",
-        NULL,
+        "  %s",
+        "env %s",
+        "env A=1 %s",
+        "env -u A %s",
+        "nice -n 5 %s",
     };
-    for (size_t i = 0; cmds[i]; i++) {
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
         char cmd[512];
-        snprintf(cmd, sizeof(cmd), "%s", cmds[i]);
-        char *ph = strstr(cmd, "SUDO");
-        if (ph) {
-            char expanded[512];
-            snprintf(expanded, sizeof(expanded), "%.*s%s%s",
-                     (int)(ph - cmd), cmd, script, ph + 4);
-            snprintf(cmd, sizeof(cmd), "%s", expanded);
-        }
+        snprintf(cmd, sizeof(cmd), cmds[i], script);
 
-        struct pty p;
-        memset(&p, 0, sizeof(p));
+        struct pty p = {0};
         assert(spawn(&p, cmd) == 0);
         unsigned char buf[256];
         size_t n = drain_child(&p, buf, sizeof(buf) - 1);
@@ -249,8 +237,7 @@ static void test_destroy_lets_child_handle_hangup(void)
     char marker[256];
     snprintf(marker, sizeof(marker), "%s/marker", dir);
 
-    struct pty p;
-    memset(&p, 0, sizeof(p));
+    struct pty p = {0};
     assert(spawn(&p, script) == 0);
     unsigned char buf[64];
     assert(drain_child(&p, buf, 5) == 5 && !memcmp(buf, "ready", 5));
@@ -274,8 +261,7 @@ static void test_destroy_lets_child_handle_hangup(void)
 #ifdef __linux__
 static void test_child_inherits_only_stdio(void)
 {
-    struct pty p;
-    memset(&p, 0, sizeof(p));
+    struct pty p = {0};
     assert(spawn(&p, "cat /proc/self/fdinfo/3") == 0);
     unsigned char buf[1024];
     size_t n = drain_child(&p, buf, sizeof(buf) - 1);

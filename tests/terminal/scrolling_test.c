@@ -137,10 +137,11 @@ static void drag_outside_scrolls_test(struct session *session)
 
     drag(WUI_TK_POINTER_PRESS, 1, height / 2);
     drag(WUI_TK_POINTER_MOTION, 1, height / 3);
-    run_loop(session, 120);
+    run_loop(session, 100);
     assert(view_offset(session) == 0);
 
-    drag(WUI_TK_POINTER_MOTION, 1, -100);
+    /* Far enough outside the view to step a full page per tick. */
+    drag(WUI_TK_POINTER_MOTION, 1, -1000);
     wait_for_offset(session, total);
     char *text = wsap_vtcore_selection_text(session->term);
     assert(text && !strncmp(text, "line000\nline001\n", 16));
@@ -148,8 +149,8 @@ static void drag_outside_scrolls_test(struct session *session)
 
     /* The steps end at the oldest line, and a drag to the other side starts
      * them again. */
-    run_loop(session, 120);
-    drag(WUI_TK_POINTER_MOTION, 1, height + 100);
+    run_loop(session, 100);
+    drag(WUI_TK_POINTER_MOTION, 1, height + 1000);
     wait_for_offset(session, 0);
 
     /* A pointer that returns to the view stops the steps. */
@@ -157,7 +158,7 @@ static void drag_outside_scrolls_test(struct session *session)
     wait_for_offset(session, 1);
     drag(WUI_TK_POINTER_MOTION, 1, height / 2);
     int offset = view_offset(session);
-    run_loop(session, 120);
+    run_loop(session, 100);
     assert(view_offset(session) == offset);
 
     /* A release outside the view stops the steps and keeps the selection. */
@@ -165,7 +166,7 @@ static void drag_outside_scrolls_test(struct session *session)
     wait_for_offset(session, offset + 1);
     drag(WUI_TK_POINTER_RELEASE, 1, -1);
     offset = view_offset(session);
-    run_loop(session, 120);
+    run_loop(session, 100);
     assert(view_offset(session) == offset);
     assert(wsap_vtcore_has_selection(session->term));
 
@@ -173,7 +174,7 @@ static void drag_outside_scrolls_test(struct session *session)
     drag(WUI_TK_POINTER_PRESS, 1, height / 2);
     drag(WUI_TK_POINTER_MOTION, 1, -1);
     wui_tk_surface_cancel_capture(wui_tk_yasl_ui_surface(test_window));
-    run_loop(session, 120);
+    run_loop(session, 100);
     assert(view_offset(session) == offset);
     wsap_vtcore_select_clear(session->term);
     wsap_vtcore_scroll_to(session->term, 0);

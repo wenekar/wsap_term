@@ -129,6 +129,31 @@ static const wui_tk_scene_op *find_op(const wui_tk_scene *s,
 
 static const wui_tk_rect2i TAB0 = { .x = 10, .width = 150, .height = 30 };
 static const wui_tk_rect2i TAB1 = { .x = 170, .width = 150, .height = 30 };
+static const char PREVIEW_CSS[] =
+    ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }";
+
+static void resize_and_prepare(struct fixture *f, int w, int h)
+{
+    wui_tk_surface_resize(&f->surface, (wui_tk_vec2i){ .x = w, .y = h });
+    wui_tk_surface_prepare(&f->surface);
+}
+
+static void set_scale_and_prepare(struct fixture *f, float scale)
+{
+    wui_tk_surface_set_scale(&f->surface, (wui_tk_css_scale_ctx){
+        .dpi_scale = scale, .cell_w = 8.0f * scale, .cell_h = 16.0f * scale,
+    });
+    wui_tk_surface_prepare(&f->surface);
+}
+
+static void show_preview(struct fixture *f, int index, wui_tk_rect2i tab,
+                         uint64_t now_ms)
+{
+    wui_tk_tab_preview_hover(f->card, index, tab);
+    tick(f, now_ms);
+    tick(f, wui_tk_surface_next_deadline(&f->surface));
+    assert(wui_tk_tab_preview_is_visible(f->card));
+}
 
 static void hover_shows_card_below_tab_after_delay_test(void)
 {
@@ -221,10 +246,7 @@ static void suppress_lasts_until_pointer_leaves_tabs_test(void)
     assert(!wui_tk_tab_preview_is_visible(f.card) && f.captures == 0);
 
     wui_tk_tab_preview_hover(f.card, -1, (wui_tk_rect2i){0});
-    wui_tk_tab_preview_hover(f.card, 1, TAB1);
-    tick(&f, 6000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 1, TAB1, 6000);
     teardown(&f);
 }
 
@@ -273,10 +295,8 @@ static void restyled_sheet_updates_card_and_title_test(void)
 {
     struct fixture f;
     setup(&f, ".tab-preview { width: 120px; }");
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card) && bounds(&f).width == 120);
+    show_preview(&f, 0, TAB0, 1000);
+    assert(bounds(&f).width == 120);
     int before = wui_tk_tab_preview_image_width(f.card, false);
 
     wui_tk_css_sheet_clear(&f.sheet);
@@ -329,10 +349,7 @@ static void unchanged_refresh_requests_no_redraw_test(void)
 {
     struct fixture f;
     setup(&f, NULL);
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 1000);
     assert(wui_tk_surface_build_scene(&f.surface, &f.scene) == WUI_TK_OK);
 
     /* A poll that finds the same picture and the same title keeps the same
@@ -378,9 +395,8 @@ static void assert_lint_clean(struct fixture *f)
 static void short_window_hides_too_small_preview_and_shows_title_only_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 60 });
-    wui_tk_surface_prepare(&f.surface);
+    setup(&f, PREVIEW_CSS);
+    resize_and_prepare(&f, 400, 60);
 
     wui_tk_tab_preview_hover(f.card, 0, TAB0);
     tick(&f, 1000);
@@ -393,8 +409,7 @@ static void short_window_hides_too_small_preview_and_shows_title_only_test(void)
     assert(!find_op(&f.scene, WUI_TK_OP_GRID_TEXT));
 
     /* Growing enough for the title row shows a title-only card below TAB0. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 66 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 66);
     assert(wui_tk_tab_preview_is_visible(f.card));
     assert(f.last_max_height == 0);
     wui_tk_rect2i b = bounds(&f);
@@ -408,8 +423,7 @@ static void short_window_hides_too_small_preview_and_shows_title_only_test(void)
     wui_tk_debug_parts_free(&parts);
 
     /* Shrinking below the title card height hides the shown card. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 60 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 60);
     assert(!wui_tk_tab_preview_is_visible(f.card));
     assert(wui_tk_rect2i_is_empty(bounds(&f)));
     assert_lint_clean(&f);
@@ -419,14 +433,10 @@ static void short_window_hides_too_small_preview_and_shows_title_only_test(void)
 static void height_constrained_window_narrows_and_resizes_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 120 });
-    wui_tk_surface_prepare(&f.surface);
+    setup(&f, PREVIEW_CSS);
+    resize_and_prepare(&f, 400, 120);
 
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 1000);
     assert(f.last_max_height == 52);
     assert(f.image.size.y > 0 && f.image.size.y <= 52);
     wui_tk_rect2i b = bounds(&f);
@@ -436,8 +446,7 @@ static void height_constrained_window_narrows_and_resizes_test(void)
     assert(find_op(&f.scene, WUI_TK_OP_IMAGE));
 
     /* Narrowing width clamps the card cleanly inside the viewport. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 100, .y = 120 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 100, 120);
     assert(wui_tk_tab_preview_is_visible(f.card));
     b = bounds(&f);
     assert(b.width <= 100 && wui_tk_rect2i_end(b).x <= 100);
@@ -445,8 +454,7 @@ static void height_constrained_window_narrows_and_resizes_test(void)
     assert_lint_clean(&f);
 
     /* Growing gives back full image dimensions. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 300);
     assert(wui_tk_tab_preview_is_visible(f.card));
     assert(f.last_max_height > 52);
     assert(f.image.size.y > 52);
@@ -456,8 +464,7 @@ static void height_constrained_window_narrows_and_resizes_test(void)
     assert_lint_clean(&f);
 
     /* Shrinking to title-only height drops the image without covering TAB0. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 64 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 64);
     assert(wui_tk_tab_preview_is_visible(f.card));
     b = bounds(&f);
     assert(b.y >= wui_tk_rect2i_end(TAB0).y && wui_tk_rect2i_end(b).y <= 64);
@@ -465,11 +472,9 @@ static void height_constrained_window_narrows_and_resizes_test(void)
     assert(!find_op(&f.scene, WUI_TK_OP_IMAGE));
 
     /* Shrinking too narrow for chrome hides the preview and growing restores it. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 10, .y = 120 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 10, 120);
     assert(!wui_tk_tab_preview_is_visible(f.card));
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 300);
     assert(wui_tk_tab_preview_is_visible(f.card));
     assert_lint_clean(&f);
     teardown(&f);
@@ -478,28 +483,18 @@ static void height_constrained_window_narrows_and_resizes_test(void)
 static void style_scale_change_recomputes_budget_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 80 });
-    wui_tk_surface_prepare(&f.surface);
+    setup(&f, PREVIEW_CSS);
+    resize_and_prepare(&f, 400, 80);
 
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 1000);
 
     /* At 2x scale the title card no longer fits below TAB0 inside 80px. */
-    wui_tk_surface_set_scale(&f.surface, (wui_tk_css_scale_ctx){
-        .dpi_scale = 2, .cell_w = 16, .cell_h = 32,
-    });
-    wui_tk_surface_prepare(&f.surface);
+    set_scale_and_prepare(&f, 2);
     assert(!wui_tk_tab_preview_is_visible(f.card));
     assert_lint_clean(&f);
 
     /* Restoring 1x scale reveals the preview again without covering TAB0. */
-    wui_tk_surface_set_scale(&f.surface, (wui_tk_css_scale_ctx){
-        .dpi_scale = 1, .cell_w = 8, .cell_h = 16,
-    });
-    wui_tk_surface_prepare(&f.surface);
+    set_scale_and_prepare(&f, 1);
     assert(wui_tk_tab_preview_is_visible(f.card));
     wui_tk_rect2i b = bounds(&f);
     assert(b.y >= wui_tk_rect2i_end(TAB0).y && wui_tk_rect2i_end(b).y <= 80);
@@ -510,9 +505,8 @@ static void style_scale_change_recomputes_budget_test(void)
 static void short_window_drag_budget_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 80 });
-    wui_tk_surface_prepare(&f.surface);
+    setup(&f, PREVIEW_CSS);
+    resize_and_prepare(&f, 400, 80);
 
     wui_tk_tab_preview_follow(f.card, 0, (wui_tk_vec2i){ .x = 200, .y = 40 });
     wui_tk_surface_prepare(&f.surface);
@@ -521,12 +515,10 @@ static void short_window_drag_budget_test(void)
     assert(b.y >= 0 && wui_tk_rect2i_end(b).y <= 80);
     assert_lint_clean(&f);
 
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 20 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 20);
     assert(!wui_tk_tab_preview_is_visible(f.card));
 
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 200 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 200);
     assert(wui_tk_tab_preview_is_visible(f.card));
     b = bounds(&f);
     assert(b.y >= 0 && wui_tk_rect2i_end(b).y <= 200);
@@ -558,15 +550,11 @@ static bool capture_oversized(void *userdata, int index, int width,
 static void bottom_anchor_flips_above_within_budget_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 120 });
-    wui_tk_surface_prepare(&f.surface);
+    setup(&f, PREVIEW_CSS);
+    resize_and_prepare(&f, 400, 120);
 
     wui_tk_rect2i bottom_tab = { .x = 10, .y = 90, .width = 150, .height = 30 };
-    wui_tk_tab_preview_hover(f.card, 0, bottom_tab);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, bottom_tab, 1000);
     assert(f.last_max_height == 52);
     wui_tk_rect2i b = bounds(&f);
     assert(b.y >= 0 && wui_tk_rect2i_end(b).y <= bottom_tab.y);
@@ -584,17 +572,13 @@ static void bottom_anchor_flips_above_within_budget_test(void)
 static void oversized_source_image_is_dropped_test(void)
 {
     struct fixture f;
-    setup(&f, ".tab-preview { width: 200px; padding: 4px; gap: 6px; border: 1px solid #444; }");
+    setup(&f, PREVIEW_CSS);
     wui_tk_tab_preview_set_source(f.card, &(wui_tk_tab_preview_source){
         .capture = capture_oversized, .userdata = &f,
     });
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 120 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 120);
 
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 1000);
     wui_tk_rect2i b = bounds(&f);
     assert(b.y >= wui_tk_rect2i_end(TAB0).y && wui_tk_rect2i_end(b).y <= 120);
     assert_lint_clean(&f);
@@ -608,8 +592,7 @@ static void hidden_for_size_transitions_test(void)
     setup(&f, ".tab-preview { width: 120px; padding: 4px; gap: 2px; border: 1px solid #444; }");
 
     /* Switch hovered tab while hidden for tiny window, then grow back. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 40 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 40);
     wui_tk_tab_preview_hover(f.card, 0, TAB0);
     tick(&f, 1000);
     tick(&f, wui_tk_surface_next_deadline(&f.surface));
@@ -619,21 +602,18 @@ static void hidden_for_size_transitions_test(void)
     wui_tk_surface_prepare(&f.surface);
     assert(!wui_tk_tab_preview_is_visible(f.card) && f.captures == 0);
 
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 300);
     assert(wui_tk_tab_preview_is_visible(f.card));
     assert(!strcmp(f.title, "tab 1"));
     assert(bounds(&f).x >= TAB1.x && bounds(&f).y >= wui_tk_rect2i_end(TAB1).y);
     assert_lint_clean(&f);
 
     /* Leaving tabs while hidden cancels restoration on later growth. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 40 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 40);
     assert(!wui_tk_tab_preview_is_visible(f.card));
     wui_tk_tab_preview_hover(f.card, -1, (wui_tk_rect2i){0});
     int captures = f.captures;
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 300);
     assert(!wui_tk_tab_preview_is_visible(f.card) && f.captures == captures);
 
     /* A fresh hover after leaving restarts the normal show delay. */
@@ -646,23 +626,19 @@ static void hidden_for_size_transitions_test(void)
     assert(wui_tk_tab_preview_is_visible(f.card) && !strcmp(f.title, "tab 0"));
 
     /* Suppressing while hidden keeps previews blocked after growing back. */
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 40 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 40);
     assert(!wui_tk_tab_preview_is_visible(f.card));
     wui_tk_tab_preview_suppress(f.card);
     captures = f.captures;
-    wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
-    wui_tk_surface_prepare(&f.surface);
+    resize_and_prepare(&f, 400, 300);
     wui_tk_tab_preview_hover(f.card, 1, TAB1);
     tick(&f, 5000);
     tick(&f, 7000);
     assert(!wui_tk_tab_preview_is_visible(f.card) && f.captures == captures);
 
     wui_tk_tab_preview_hover(f.card, -1, (wui_tk_rect2i){0});
-    wui_tk_tab_preview_hover(f.card, 1, TAB1);
-    tick(&f, 8000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card) && !strcmp(f.title, "tab 1"));
+    show_preview(&f, 1, TAB1, 8000);
+    assert(!strcmp(f.title, "tab 1"));
     teardown(&f);
 }
 
@@ -743,10 +719,7 @@ static void managed_anchor_sync_test(void)
     /* Suppressed preview stays suppressed even when sync sees index < 0. */
     sr.sync_index = 0;
     sr.sync_anchor = TAB0;
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 3000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 3000);
     wui_tk_tab_preview_suppress(f.card);
     sr.sync_index = -1;
     wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 300 });
@@ -760,10 +733,8 @@ static void managed_anchor_sync_test(void)
     sr.sync_index = 1;
     sr.sync_anchor = TAB1;
     wui_tk_tab_preview_hover(f.card, -1, (wui_tk_rect2i){0});
-    wui_tk_tab_preview_hover(f.card, 1, TAB1);
-    tick(&f, 7000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card) && !strcmp(f.title, "tab 1"));
+    show_preview(&f, 1, TAB1, 7000);
+    assert(!strcmp(f.title, "tab 1"));
 
     /* Dragging preview still updates budget on scale and sheet changes. */
     wui_tk_surface_set_scale(&f.surface, (wui_tk_css_scale_ctx){
@@ -805,10 +776,7 @@ static void managed_anchor_sync_test(void)
     sr.sync_index = 1;
     sr.sync_anchor = TAB1;
     wui_tk_tab_preview_follow(f.card, -1, (wui_tk_vec2i){0});
-    wui_tk_tab_preview_hover(f.card, 1, TAB1);
-    tick(&f, 8000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 1, TAB1, 8000);
     before = f.captures;
     wui_tk_surface_resize(&f.surface, (wui_tk_vec2i){ .x = 400, .y = 100 });
     (void)wui_tk_surface_take_frame_request(&f.surface);
@@ -829,10 +797,7 @@ static void card_opacity_and_border_test(void)
           "border-radius: 6px; box-shadow: 0 4px 12px #00000080; "
           "opacity: 0.5; }"
           ".tab-preview-title { color: #aabbcc; }");
-    wui_tk_tab_preview_hover(f.card, 0, TAB0);
-    tick(&f, 1000);
-    tick(&f, wui_tk_surface_next_deadline(&f.surface));
-    assert(wui_tk_tab_preview_is_visible(f.card));
+    show_preview(&f, 0, TAB0, 1000);
     assert_lint_clean(&f);
 
     const wui_tk_scene_op *shadow = find_op(&f.scene, WUI_TK_OP_SHADOW);

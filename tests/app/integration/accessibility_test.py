@@ -1,9 +1,7 @@
-import json
 import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -11,16 +9,12 @@ import time
 from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'helpers'))
-from headless_sway import HeadlessSway, require
+from headless_sway import HeadlessSway, debug_ask, require, window_state
 
 
 def ask(path, command):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(5)
-        connection.connect(str(path))
-        connection.sendall(command.encode() + b'\n')
-        reply = json.loads(connection.makefile('rb').readline())
-    assert reply.get('ok'), reply
+    reply = debug_ask(path, command, timeout=5)
+    assert reply and reply.get('ok'), reply
     return reply['result']
 
 
@@ -139,7 +133,7 @@ def run_session_with_bus():
                 ['command = /bin/cat', 'width = 1000', 'height = 800',
                  'cursor-blink = false'],
                 '--debug-socket', str(debug))
-            eventually(lambda: ask(debug, 'windows'),
+            eventually(lambda: window_state(debug),
                        'the terminal did not start')
 
             # Enable the service after the first frame.

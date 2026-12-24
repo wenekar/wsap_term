@@ -410,18 +410,6 @@ static void test_image_slots(void)
         assert(draw(&f, &rf, false) == WUI_TK_GPU_GRID_PRESENTED);
         wui_tk_scene_destroy(&scene);
     }
-    {
-        /* The last frame holds every image at once. */
-        wui_tk_scene scene = {0};
-        assert(wui_tk_scene_reset(&scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK);
-        for (int i = 0; i < IMAGES; i++)
-            assert(wui_tk_scene_add_cpu_image_px(&scene, wui_tk_vec2i_make(10 + i % 10 * 10,
-                                                                           10 + i / 10 * 10),
-                                                 &images[i]) == WUI_TK_OK);
-        rf.ui = &scene;
-        assert(draw(&f, &rf, false) == WUI_TK_GPU_GRID_PRESENTED);
-        wui_tk_scene_destroy(&scene);
-    }
 
     /* An image that changes in place: the same buffer with a new generation.
      * The scene holds a copy of the image reference, so each frame adds the

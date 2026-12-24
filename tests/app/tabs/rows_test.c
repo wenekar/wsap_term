@@ -61,45 +61,33 @@ static void layout_window(wui_tk_yasl_window *w, wui_tk_vec2i viewport)
 }
 
 /* Adds a window with one tab to the app. */
-static wui_tk_yasl_window *add_tabs_window(struct test_app *a,
+static wui_tk_yasl_window *add_tabs_window(struct app *app,
                                            wui_tk_vec2i viewport)
 {
-    wui_tk_yasl_window *w = test_terminal_window(a->app);
+    wui_tk_yasl_window *w = test_terminal_window(app);
     assert(w);
-    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(w), (wui_tk_css_scale_ctx){
-        .dpi_scale = 1.0f, .cell_w = 8.0f, .cell_h = 16.0f,
-    });
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(w), viewport);
+    test_window_set_scale(w, viewport);
     assert(app_tabs_new(w));
     app_tabs_relayout(w);
     return w;
 }
 
-static wui_tk_yasl_window *open_tabs_window(struct test_app *a,
-                                            wui_tk_vec2i viewport,
-                                            const char *command)
-{
-    test_app_init(a, command, viewport);
-    return add_tabs_window(a, viewport);
-}
-
-static void close_window(wui_tk_yasl_window *w, struct test_app *a)
+static void close_window(struct app *app, wui_tk_yasl_window *w)
 {
     wui_tk_yasl_window_close(w);
-    test_app_fini(a);
+    wui_tk_yasl_host_reap(&app->host);
 }
 
 /* Open a second tab, then close it. The grid of the first tab returns to its
  * first size, and its content box returns to its first rectangle. */
-static void close_second_tab_restores_grid_test(void)
+static void close_second_tab_restores_grid_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/cat");
+    wui_tk_yasl_window *w = add_tabs_window(app, viewport);
     struct terminal *first = app_tabs_active(w);
     wui_tk_vec2i first_grid = grid_of(first);
     wui_tk_rect2i first_box = content_box(first);
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
     assert(app_tabs_bar_height(w) == 0);
 
     assert(app_tabs_new(w));
@@ -110,7 +98,7 @@ static void close_second_tab_restores_grid_test(void)
     assert(second != first);
     assert(app_tabs_bar_height(w) > 0);
     assert(grid_of(second).y < first_grid.y);
-    assert_grid_fits(a.app->fonts, second);
+    assert_grid_fits(app->fonts, second);
     wui_tk_vec2i closing_grid = grid_of(second);
     wui_tk_rect2i closing_box = content_box(second);
 
@@ -120,10 +108,10 @@ static void close_second_tab_restores_grid_test(void)
     assert(app_tabs_count(w) == 1);
     assert(wui_tk_vec2i_eq(grid_of(first), closing_grid));
     assert(wui_tk_rect2i_eq(content_box(first), closing_box));
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
     uint64_t middle = wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS / 2;
-    app_tabs_service(&a.app->tabs, middle);
+    app_tabs_service(&app->tabs, middle);
     wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), middle);
     layout_window(w, viewport);
     assert(wui_tk_vec2i_eq(grid_of(first), closing_grid));
@@ -132,45 +120,32 @@ static void close_second_tab_restores_grid_test(void)
                            wui_tk_rect2i_size(closing_box)));
     assert(sliding_box.y > first_box.y && sliding_box.y < closing_box.y);
 
-    const struct wui_tk_widget *bar = wui_tk_debug_find(
-        wui_tk_yasl_ui_root(w), "tabbar");
-    assert(bar);
-    wui_tk_debug_parts parts = {0};
-    wui_tk_debug_collect_parts(bar, &parts);
-    bool found = false;
-    for (int i = 0; i < parts.n; i++) {
-        if (!strcmp(parts.items[i].name, "bar")) {
-            assert(sliding_box.y == wui_tk_rect2i_end(parts.items[i].rect).y);
-            found = true;
-        }
-    }
-    wui_tk_debug_parts_free(&parts);
-    assert(found);
+    wui_tk_rect2i bar_rect = test_tabbar_part_rect(w, "bar", -1);
+    assert(sliding_box.y == wui_tk_rect2i_end(bar_rect).y);
 
     terminal_prepare(first, middle);
     struct terminal_frame_source source;
     assert(terminal_frame_source(first, middle, &source));
     assert(wui_tk_rect2i_eq(source.rect, sliding_box));
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
     /* The content grows only after the close presentation ends. */
-    app_tabs_service(&a.app->tabs,
+    app_tabs_service(&app->tabs,
                      wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
     layout_window(w, viewport);
     assert(app_tabs_count(w) == 1);
     assert(grid_of(first).y == first_grid.y);
     assert(wui_tk_rect2i_eq(content_box(first), first_box));
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
-    close_window(w, &a);
+    close_window(app, w);
 }
 
 /* Close several tabs at once. Keep the grid size until they leave. */
-static void close_many_tabs_before_animation_end_test(void)
+static void close_many_tabs_before_animation_end_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/cat");
+    wui_tk_yasl_window *w = add_tabs_window(app, viewport);
     struct terminal *first = app_tabs_active(w);
     wui_tk_vec2i first_grid = grid_of(first);
     assert(app_tabs_new(w));
@@ -190,9 +165,9 @@ static void close_many_tabs_before_animation_end_test(void)
     layout_window(w, viewport);
     assert(wui_tk_rect2i_eq(content_box(first), closing_box));
     assert(wui_tk_vec2i_eq(grid_of(first), closing_grid));
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
-    app_tabs_service(&a.app->tabs,
+    app_tabs_service(&app->tabs,
                      wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
     layout_window(w, viewport);
     assert(app_tabs_count(w) == 1);
@@ -200,25 +175,24 @@ static void close_many_tabs_before_animation_end_test(void)
     assert(content_box(first).y == 0);
     assert(content_box(first).height == viewport.y);
     assert(grid_of(first).y == first_grid.y);
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
-    close_window(w, &a);
+    close_window(app, w);
 }
 
 /* Close a tab and open another before the animation ends. Keep the same
  * grid size through both changes. */
-static void close_and_reopen_during_animation_test(void)
+static void close_and_reopen_during_animation_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/cat");
+    wui_tk_yasl_window *w = add_tabs_window(app, viewport);
     struct terminal *first = app_tabs_active(w);
     assert(app_tabs_new(w));
     layout_window(w, viewport);
     struct terminal *second = app_tabs_active(w);
     wui_tk_vec2i two_tab_grid = grid_of(second);
     wui_tk_rect2i two_tab_box = content_box(second);
-    assert_grid_fits(a.app->fonts, second);
+    assert_grid_fits(app->fonts, second);
 
     app_tabs_close(w, app_tabs_active_index(w));
     assert(app_tabs_count(w) == 1);
@@ -235,9 +209,9 @@ static void close_and_reopen_during_animation_test(void)
     layout_window(w, viewport);
     assert(grid_of(third).y == two_tab_grid.y);
     assert(wui_tk_rect2i_eq(content_box(third), two_tab_box));
-    assert_grid_fits(a.app->fonts, third);
+    assert_grid_fits(app->fonts, third);
 
-    app_tabs_service(&a.app->tabs,
+    app_tabs_service(&app->tabs,
                      wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
     layout_window(w, viewport);
     assert(app_tabs_count(w) == 2);
@@ -245,17 +219,16 @@ static void close_and_reopen_during_animation_test(void)
     assert(app_tabs_bar_height(w) > 0);
     assert(grid_of(third).y == two_tab_grid.y);
     assert(wui_tk_rect2i_eq(content_box(third), two_tab_box));
-    assert_grid_fits(a.app->fonts, third);
+    assert_grid_fits(app->fonts, third);
 
-    close_window(w, &a);
+    close_window(app, w);
 }
 
 /* Closing an inactive tab keeps the visible grid until presentation ends. */
-static void close_inactive_tab_keeps_grid_until_presentation_ends_test(void)
+static void close_inactive_tab_keeps_grid_until_presentation_ends_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/cat");
+    wui_tk_yasl_window *w = add_tabs_window(app, viewport);
     struct terminal *first = app_tabs_active(w);
     wui_tk_vec2i full_grid = grid_of(first);
     assert(app_tabs_new(w));
@@ -265,7 +238,7 @@ static void close_inactive_tab_keeps_grid_until_presentation_ends_test(void)
     wui_tk_rect2i closing_box = content_box(first);
 
     app_tabs_close(w, 1);
-    app_tabs_service(&a.app->tabs,
+    app_tabs_service(&app->tabs,
                      wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS / 2);
     layout_window(w, viewport);
     assert(app_tabs_active(w) == first);
@@ -273,21 +246,20 @@ static void close_inactive_tab_keeps_grid_until_presentation_ends_test(void)
     assert(wui_tk_vec2i_eq(grid_of(first), closing_grid));
     assert(wui_tk_rect2i_eq(content_box(first), closing_box));
 
-    app_tabs_service(&a.app->tabs,
+    app_tabs_service(&app->tabs,
                      wui_tk_yasl_window_frame_time_ms(w) + APP_TABS_CLOSE_MS);
     layout_window(w, viewport);
     assert(wui_tk_vec2i_eq(grid_of(first), full_grid));
     assert(content_box(first).y == 0);
-    close_window(w, &a);
+    close_window(app, w);
 }
 
 /* Select an inactive tab after a resize or a zoom. Its grid fits its own
  * content box. */
-static void select_inactive_tab_after_resize_test(void)
+static void select_inactive_tab_after_resize_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/cat");
+    wui_tk_yasl_window *w = add_tabs_window(app, viewport);
     struct terminal *first = app_tabs_active(w);
     assert(app_tabs_new(w));
     layout_window(w, viewport);
@@ -297,13 +269,13 @@ static void select_inactive_tab_after_resize_test(void)
     layout_window(w, viewport);
     assert(app_tabs_active(w) == first);
     wui_tk_vec2i wide = grid_of(first);
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
     wui_tk_vec2i small = { .x = 640, .y = 400 };
     layout_window(w, small);
     wui_tk_vec2i narrow = grid_of(first);
     assert(narrow.y < wide.y);
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
     app_tabs_select(w, 1);
     layout_window(w, small);
@@ -311,27 +283,26 @@ static void select_inactive_tab_after_resize_test(void)
     assert(grid_of(second).y == narrow.y);
     assert(grid_of(second).x == narrow.x);
     assert(content_box(second).height == content_box(first).height);
-    assert_grid_fits(a.app->fonts, second);
+    assert_grid_fits(app->fonts, second);
 
     terminal_adjust_font_size(second, 2);
     app_tabs_relayout(w);
-    assert_grid_fits(a.app->fonts, second);
+    assert_grid_fits(app->fonts, second);
     app_tabs_select(w, 0);
     layout_window(w, small);
-    assert_grid_fits(a.app->fonts, first);
+    assert_grid_fits(app->fonts, first);
 
-    close_window(w, &a);
+    close_window(app, w);
 }
 
 /* Transfer a tab across windows. The content takes the grid of the
  * destination, and a move to the window that holds the tab keeps it there. */
-static void transfer_tab_fits_destination_test(void)
+static void transfer_tab_fits_destination_test(struct app *app)
 {
-    struct test_app a;
     wui_tk_vec2i source_size = { .x = 800, .y = 600 };
     wui_tk_vec2i target_size = { .x = 640, .y = 400 };
-    wui_tk_yasl_window *source = open_tabs_window(&a, source_size, "/bin/cat");
-    wui_tk_yasl_window *target = add_tabs_window(&a, target_size);
+    wui_tk_yasl_window *source = add_tabs_window(app, source_size);
+    wui_tk_yasl_window *target = add_tabs_window(app, target_size);
     assert(app_tabs_new(source));
     layout_window(source, source_size);
     struct terminal *resident = app_tabs_active(target);
@@ -343,7 +314,7 @@ static void transfer_tab_fits_destination_test(void)
     assert(app_tabs_active(source) != moved);
     assert(app_tabs_active(target) == moved);
     layout_window(target, target_size);
-    assert_grid_fits(a.app->fonts, moved);
+    assert_grid_fits(app->fonts, moved);
 
     /* The destination gives the same grid to its own content at the same
      * content size. */
@@ -357,7 +328,7 @@ static void transfer_tab_fits_destination_test(void)
     assert(app_tabs_active(target) != other);
     assert(grid_of(app_tabs_active(target)).y == other_grid.y);
     assert(grid_of(app_tabs_active(target)).x == other_grid.x);
-    assert_grid_fits(a.app->fonts, app_tabs_active(target));
+    assert_grid_fits(app->fonts, app_tabs_active(target));
 
     /* The tab is already in this window. The move fails and leaves the tab
      * where it is. */
@@ -365,10 +336,10 @@ static void transfer_tab_fits_destination_test(void)
     assert(!app_tabs_move(target, app_tabs_active_index(target), target, 0));
     assert(app_tabs_count(target) == 2);
     assert(app_tabs_active(target) == moved);
-    assert_grid_fits(a.app->fonts, moved);
+    assert_grid_fits(app->fonts, moved);
 
-    wui_tk_yasl_window_close(target);
-    close_window(source, &a);
+    close_window(app, target);
+    close_window(app, source);
 }
 
 /* A real shell reports the rows and the columns of its PTY. The values must
@@ -411,7 +382,12 @@ static bool shell_size(wui_tk_yasl_window *w, struct terminal *content,
 
 static void live_shell_rows_follow_the_content_test(void)
 {
-    char path[] = "/tmp/wsap-tab-rows-XXXXXX";
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir)
+        dir = ".";
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/wsap-tab-rows-XXXXXX", dir);
+    assert(n > 0 && (size_t)n < sizeof(path));
     int probe = mkstemp(path);
     assert(probe >= 0);
     close(probe);
@@ -419,7 +395,8 @@ static void live_shell_rows_follow_the_content_test(void)
 
     struct test_app a;
     wui_tk_vec2i viewport = { .x = 800, .y = 600 };
-    wui_tk_yasl_window *w = open_tabs_window(&a, viewport, "/bin/sh");
+    test_app_init(&a, "/bin/sh", viewport);
+    wui_tk_yasl_window *w = add_tabs_window(a.app, viewport);
     struct terminal *first = app_tabs_active(w);
     wui_tk_vec2i first_grid = grid_of(first);
     int rows = 0, cols = 0;
@@ -457,17 +434,21 @@ static void live_shell_rows_follow_the_content_test(void)
     assert(cols == first_grid.x);
 
     unlink(path);
-    close_window(w, &a);
+    close_window(a.app, w);
+    test_app_fini(&a);
 }
 
 int main(void)
 {
-    close_second_tab_restores_grid_test();
-    close_many_tabs_before_animation_end_test();
-    close_and_reopen_during_animation_test();
-    close_inactive_tab_keeps_grid_until_presentation_ends_test();
-    select_inactive_tab_after_resize_test();
-    transfer_tab_fits_destination_test();
+    struct test_app a;
+    test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
+    close_second_tab_restores_grid_test(a.app);
+    close_many_tabs_before_animation_end_test(a.app);
+    close_and_reopen_during_animation_test(a.app);
+    close_inactive_tab_keeps_grid_until_presentation_ends_test(a.app);
+    select_inactive_tab_after_resize_test(a.app);
+    transfer_tab_fits_destination_test(a.app);
+    test_app_fini(&a);
     live_shell_rows_follow_the_content_test();
     puts("PASS: the tab grid follows the content box after close presentation");
     return 0;

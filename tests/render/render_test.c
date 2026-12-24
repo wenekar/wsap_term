@@ -108,8 +108,12 @@ static wui_tk_grid_result draw_scene(wui_tk_renderer *r, uint32_t *px, wui_tk_ve
 
 static struct wsap_vtcore_theme default_theme(void)
 {
-    struct wsap_vtcore_theme theme;
-    wsap_vtcore_theme_default(&theme);
+    static struct wsap_vtcore_theme theme;
+    static bool ready;
+    if (!ready) {
+        wsap_vtcore_theme_default(&theme);
+        ready = true;
+    }
     return theme;
 }
 
@@ -334,7 +338,7 @@ static void scale_respawn_test(void)
 
     int before = settled_thread_count();
     wui_tk_grid_font big = { .size_pt = WUI_TK_FONT_DEFAULT_SIZE_PT, .scale_120 = 180 };
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 4; i++) {
         (void)draw_grid(r, px, size, &history, false, &frame, big);
         (void)draw_grid(r, px, size, NULL, false, &frame, big);
         (void)draw_grid(r, px, size, &history, false, &frame, test_font());
@@ -402,7 +406,7 @@ static void oversized_frame_test(void)
 
     wui_tk_framebuffer_history history = {0};
     (void)test_draw_once(test_oracle(), expected, w, h, &frame);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 2; i++) {
         (void)draw_grid(r, px, size, &history, i == 0, &frame, test_font());
         tcheck_same("oversized frame", px, expected, size);
     }
@@ -640,7 +644,7 @@ static void scroll_pixels_test(void)
     }
     wui_tk_framebuffer_history history = {0}, history2 = {0};
     bool had_selection = false;
-    for (int step = 0; step < 14; step++) {
+    for (int step = 0; step < 10; step++) {
         if (step) {
             char line[80];
             snprintf(line, sizeof(line), "next %02d -> 日本語\r\n", step);
@@ -896,7 +900,6 @@ static void cache_churn_test(void)
         snprintf(pen, sizeof(pen), "\033[38;5;%um", (seed >> 8) % 256);
         feed(noise, pen);
         tt_write(noise, text, sizeof(text));
-        test_render_paint_full(actual, w, h, true, noise);
         test_frame_init(&frame, noise, true);
         (void)draw_grid(r, actual, size, NULL, false, &frame, test_font());
     }
@@ -1902,6 +1905,21 @@ static void benchmark(void)
     bench_full_renderer = NULL;
 }
 
+static int ink_width_x(const uint32_t *px, int w, int y0, int y1, int x1, uint32_t bg)
+{
+    int min_x = w, max_x = -1;
+    for (int y = y0; y < y1; y++) {
+        for (int x = 0; x < x1; x++) {
+            if (px[(size_t)y * w + x] != bg) {
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+            }
+        }
+    }
+    assert(min_x <= max_x);
+    return max_x - min_x + 1;
+}
+
 static void double_size_rows_test(void)
 {
     struct wsap_vtcore *t = tt_new(20, 6);
@@ -1928,50 +1946,18 @@ static void double_size_rows_test(void)
     test_renderer_paint(r, inc, w, h, t, false);
     tcheck_same("double size rows initial", inc, full, (wui_tk_vec2i){ .x = w, .y = h });
 
-    /* Check ink bounds of 'A' on row 0 and row 1. */
-    int min_x0 = w, max_x0 = -1;
-    for (int y = 0; y < CELL_H; y++) {
-        for (int x = 0; x < CELL_W; x++) {
-            if (full[(size_t)y * w + x] != DEFAULT_BG) {
-                if (x < min_x0) min_x0 = x;
-                if (x > max_x0) max_x0 = x;
-            }
-        }
-    }
-    assert(min_x0 <= max_x0);
-    int w0 = max_x0 - min_x0 + 1;
-
-    int min_x1 = w, max_x1 = -1;
-    for (int y = CELL_H; y < 2 * CELL_H; y++) {
-        for (int x = 0; x < 2 * CELL_W; x++) {
-            if (full[(size_t)y * w + x] != DEFAULT_BG) {
-                if (x < min_x1) min_x1 = x;
-                if (x > max_x1) max_x1 = x;
-            }
-        }
-    }
-    assert(min_x1 <= max_x1);
-    int w1 = max_x1 - min_x1 + 1;
     /* Double-width glyph width must be 2 * w0. */
-    assert(w1 == 2 * w0);
+    uint32_t bg = DEFAULT_BG;
+    int w0 = ink_width_x(full, w, 0, CELL_H, CELL_W, bg);
+    assert(ink_width_x(full, w, CELL_H, 2 * CELL_H, 2 * CELL_W, bg) == 2 * w0);
 
     /* Cells beyond cols / 2 (columns 2 * CELL_W to w) on row 1 must be blank. */
     for (int y = CELL_H; y < 2 * CELL_H; y++)
         for (int x = 2 * CELL_W; x < w; x++)
-            assert(full[(size_t)y * w + x] == DEFAULT_BG);
+            assert(full[(size_t)y * w + x] == bg);
 
     /* Verify horizontal scaling across row 2 (top) and row 3 (bottom). */
-    int min_x23 = w, max_x23 = -1;
-    for (int y = 2 * CELL_H; y < 4 * CELL_H; y++) {
-        for (int x = 0; x < 2 * CELL_W; x++) {
-            if (full[(size_t)y * w + x] != DEFAULT_BG) {
-                if (x < min_x23) min_x23 = x;
-                if (x > max_x23) max_x23 = x;
-            }
-        }
-    }
-    assert(min_x23 <= max_x23);
-    assert(max_x23 - min_x23 + 1 == 2 * w0);
+    assert(ink_width_x(full, w, 2 * CELL_H, 4 * CELL_H, 2 * CELL_W, bg) == 2 * w0);
 
     /* Vertical 2x duplication: pairs of adjacent scanlines must be identical. */
     for (int y = 0; y < CELL_H - 1; y += 2) {

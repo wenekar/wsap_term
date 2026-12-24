@@ -36,6 +36,17 @@ static inline void tt_puts(struct wsap_vtcore *t, const char *s)
     wsap_vtcore_feed(t, s, strlen(s), 0);
 }
 
+static inline void tt_feed_bytes(struct wsap_vtcore *t, const char *s, unsigned flags)
+{
+    for (; *s; s++)
+        wsap_vtcore_feed(t, s, 1, flags);
+}
+
+static inline void tt_write_bytes(struct wsap_vtcore *t, const char *s)
+{
+    tt_feed_bytes(t, s, 0);
+}
+
 static inline int tt_cols(const struct wsap_vtcore *t) { return wsap_vtcore_size(t).x; }
 static inline int tt_rows(const struct wsap_vtcore *t) { return wsap_vtcore_size(t).y; }
 static inline int tt_cursor_x(const struct wsap_vtcore *t) { return wsap_vtcore_cursor(t).pos.x; }
@@ -137,6 +148,37 @@ static inline bool tt_resize(struct wsap_vtcore *t, int cols, int rows)
 static inline uint32_t tt_color(struct wsap_vtcore *t, wsap_vtcore_color c)
 {
     return wsap_vtcore_view_color(wsap_vtcore_snapshot_view(tt_snapshot_for(t)), c);
+}
+
+static inline bool tt_same_cell_text(const struct wsap_vtcore_snapshot *sa, uint32_t ta,
+                                     const struct wsap_vtcore_snapshot *sb, uint32_t tb)
+{
+    if (!((ta | tb) & WSAP_VTCORE_TEXT_CLUSTER))
+        return ta == tb;
+    uint32_t ca[32], cb[32];
+    int na = wsap_vtcore_snapshot_cluster(sa, ta, ca, 32);
+    int nb = wsap_vtcore_snapshot_cluster(sb, tb, cb, 32);
+    return na == nb && na <= 32 && !memcmp(ca, cb, (size_t)na * sizeof(*ca));
+}
+
+static inline void tt_snapshot_row_text(const struct wsap_vtcore_snapshot *s, int row,
+                                        char *buf, size_t cap)
+{
+    const struct wsap_vtcore_view *v = wsap_vtcore_snapshot_view(s);
+    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(s, row);
+    size_t n = 0;
+    for (int c = 0; cells && c < v->size.x && n + 1 < cap; c++) {
+        uint32_t cp = cells[c].text;
+        if (cp & WSAP_VTCORE_TEXT_CLUSTER) {
+            uint32_t first = 0;
+            wsap_vtcore_snapshot_cluster(s, cp, &first, 1);
+            cp = first;
+        }
+        buf[n++] = !cp ? ' ' : (cp >= 0x20 && cp < 0x7f) ? (char)cp : '?';
+    }
+    while (n > 0 && buf[n - 1] == ' ')
+        n--;
+    buf[n] = '\0';
 }
 
 #endif

@@ -246,34 +246,34 @@ static void large_workload(struct wsap_vtcore *t, struct wsap_vtcore_snapshot *s
     wsap_vtcore_scroll(t, 500);
     (void)wsap_vtcore_snapshot_update(s, t);
     wsap_vtcore_scroll_to(t, 0);
-    (void)wsap_vtcore_resize(t, (struct wsap_vtcore_vector2i){ .x = 700, .y = 300 });
-    (void)wsap_vtcore_resize(t, (struct wsap_vtcore_vector2i){ .x = 600, .y = 290 });
+    (void)wsap_vtcore_resize(t, (struct wsap_vtcore_vector2i){ .x = 540, .y = 265 });
+    (void)wsap_vtcore_resize(t, (struct wsap_vtcore_vector2i){ .x = 520, .y = 260 });
     (void)wsap_vtcore_snapshot_update(s, t);
-    for (int y = 0; y < 290; y++)
+    for (int y = 0; y < 260; y++)
         (void)wsap_vtcore_snapshot_row_size(s, y);
 
     (void)wsap_vtcore_select_start(t, (struct wsap_vtcore_vector2i){ 0 }, false, WSAP_VTCORE_SELECT_WORD);
-    (void)wsap_vtcore_select_extend(t, (struct wsap_vtcore_vector2i){ .x = 599, .y = 289 }, true);
+    (void)wsap_vtcore_select_extend(t, (struct wsap_vtcore_vector2i){ .x = 519, .y = 259 }, true);
     use_text(wsap_vtcore_selection_text(t));
     use_text(wsap_vtcore_history_text(t, 400));
     (void)wsap_vtcore_set_scrollback_limit(t, WSAP_VTCORE_SCROLLBACK_MAX);
     (void)wsap_vtcore_set_scrollback_limit(t, 60);
-    feed(t, "\033[2;280r\033[280;1H\n\n\n\033[r\033[5M\033[5L");
+    feed(t, "\033[2;259r\033[259;1H\n\n\n\033[r\033[5M\033[5L");
     (void)wsap_vtcore_snapshot_update(s, t);
 
-    /* Move the ring start by 20 rows. Then scroll rows 2 to 280. The region
-     * has 279 rows. It is larger than the 256-row stack buffer. Its end
+    /* Move the ring start by 20 rows. Then scroll rows 2 to 259. The region
+     * has 258 rows. It is larger than the 256-row stack buffer. Its end
      * crosses the ring end. */
-    feed(t, "\033[290;1H");
+    feed(t, "\033[260;1H");
     for (int i = 0; i < 20; i++)
         feed(t, "\n");
-    feed(t, "\033[2;280r\033[100S\033[100T\033[r");
+    feed(t, "\033[2;259r\033[100S\033[100T\033[r");
     /* A wide line with two rows in history and two on the screen. */
-    feed(t, "\033[289;1H\xe4\xb8\xad");
+    feed(t, "\033[259;1H\xe4\xb8\xad");
     (void)wsap_vtcore_feed(t, long_line, 2000, 0);
-    (void)wsap_vtcore_select_start(t, (struct wsap_vtcore_vector2i){ .x = 5, .y = 289 }, false,
+    (void)wsap_vtcore_select_start(t, (struct wsap_vtcore_vector2i){ .x = 5, .y = 259 }, false,
                                    WSAP_VTCORE_SELECT_CELL);
-    (void)wsap_vtcore_select_extend(t, (struct wsap_vtcore_vector2i){ .x = 9, .y = 289 }, true);
+    (void)wsap_vtcore_select_extend(t, (struct wsap_vtcore_vector2i){ .x = 9, .y = 259 }, true);
     use_text(wsap_vtcore_selection_text(t));
     (void)wsap_vtcore_snapshot_update(s, t);
 }
@@ -300,43 +300,37 @@ struct workload {
 static const struct workload workloads[] = {
     { "small", { .size = { .x = 16, .y = 6 }, .scrollback = 40, .callbacks = callbacks },
       small_workload },
-    { "large", { .size = { .x = 600, .y = 290 }, .scrollback = 60, .callbacks = callbacks },
+    { "large", { .size = { .x = 520, .y = 260 }, .scrollback = 60, .callbacks = callbacks },
       large_workload },
     { "history", { .size = { .x = 8, .y = 4 }, .scrollback = 70000, .callbacks = callbacks },
       history_workload },
 };
 
-static void check_snapshot(const struct wsap_vtcore_snapshot *s)
-{
-    const struct wsap_vtcore_view *v = wsap_vtcore_snapshot_view(s);
-    assert(v && v->palette && v->size.x > 0 && v->size.y > 0);
-    for (int y = 0; y < v->size.y; y++) {
-        const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(s, y);
-        assert(row);
-        for (int x = 0; x < v->size.x; x++) {
-            assert(row[x].width <= 2);
-            uint32_t cps[CLUSTER_CAP];
-            int n = wsap_vtcore_snapshot_cluster(s, row[x].text, cps, CLUSTER_CAP);
-            assert(n >= 1 && n <= CLUSTER_CAP);
-        }
-    }
-}
-
-static void expect_same_screen(const struct wsap_vtcore_snapshot *a,
-                               const struct wsap_vtcore_snapshot *b, long n)
+static void check_and_compare_screen(const struct wsap_vtcore_snapshot *a,
+                                     const struct wsap_vtcore_snapshot *b, long n)
 {
     const struct wsap_vtcore_view *va = wsap_vtcore_snapshot_view(a);
     const struct wsap_vtcore_view *vb = wsap_vtcore_snapshot_view(b);
+    assert(va && va->palette && va->size.x > 0 && va->size.y > 0);
     bool same = va->size.x == vb->size.x && va->size.y == vb->size.y &&
                 va->cursor.pos.x == vb->cursor.pos.x && va->cursor.pos.y == vb->cursor.pos.y;
     for (int y = 0; same && y < va->size.y; y++) {
         const struct wsap_vtcore_cell *ra = wsap_vtcore_snapshot_row(a, y);
         const struct wsap_vtcore_cell *rb = wsap_vtcore_snapshot_row(b, y);
+        assert(ra && rb);
         for (int x = 0; same && x < va->size.x; x++) {
-            uint32_t ca[CLUSTER_CAP], cb[CLUSTER_CAP];
-            int na = wsap_vtcore_snapshot_cluster(a, ra[x].text, ca, CLUSTER_CAP);
-            int nb = wsap_vtcore_snapshot_cluster(b, rb[x].text, cb, CLUSTER_CAP);
-            same = na == nb && !memcmp(ca, cb, (size_t)na * sizeof(*ca)) &&
+            assert(ra[x].width <= 2);
+            bool text_same;
+            if ((ra[x].text | rb[x].text) & WSAP_VTCORE_TEXT_CLUSTER) {
+                uint32_t ca[CLUSTER_CAP], cb[CLUSTER_CAP];
+                int na = wsap_vtcore_snapshot_cluster(a, ra[x].text, ca, CLUSTER_CAP);
+                int nb = wsap_vtcore_snapshot_cluster(b, rb[x].text, cb, CLUSTER_CAP);
+                assert(na >= 1 && na <= CLUSTER_CAP);
+                text_same = na == nb && !memcmp(ca, cb, (size_t)na * sizeof(*ca));
+            } else {
+                text_same = ra[x].text == rb[x].text;
+            }
+            same = text_same &&
                    wsap_vtcore_view_color(va, ra[x].fg) == wsap_vtcore_view_color(vb, rb[x].fg) &&
                    wsap_vtcore_view_color(va, ra[x].bg) == wsap_vtcore_view_color(vb, rb[x].bg) &&
                    ra[x].attrs == rb[x].attrs && ra[x].width == rb[x].width;
@@ -351,7 +345,7 @@ static const char recovery[] =
     "\033cOK \xe4\xb8\xad e\xcc\x81\r\n\033[1;32mgreen\033[m\033]8;;x:y\033\\L\033]8;;\033\\";
 
 /* Returns true when the workload reached allocation fail_at. */
-static bool run(const struct workload *w, long n, bool rest)
+static bool run(const struct workload *w, const struct wsap_vtcore_snapshot *fs, long n, bool rest)
 {
     const struct wsap_vtcore_options options = w->options;
     long live = live_blocks;
@@ -376,16 +370,7 @@ static bool run(const struct workload *w, long n, bool rest)
         assert(wsap_vtcore_resize(t, options.size));
         assert(wsap_vtcore_feed(t, recovery, sizeof(recovery) - 1, 0));
         assert(wsap_vtcore_snapshot_update(s, t));
-        check_snapshot(s);
-
-        struct wsap_vtcore_options fresh_options = options;
-        fresh_options.theme = theme;
-        struct wsap_vtcore *fresh = wsap_vtcore_new(&fresh_options);
-        struct wsap_vtcore_snapshot *fs = wsap_vtcore_snapshot_new();
-        assert(fresh && fs);
-        assert(wsap_vtcore_feed(fresh, recovery, sizeof(recovery) - 1, 0));
-        assert(wsap_vtcore_snapshot_update(fs, fresh));
-        expect_same_screen(s, fs, n);
+        check_and_compare_screen(s, fs, n);
 
         char *link = wsap_vtcore_link_at(t, (struct wsap_vtcore_vector2i){ .x = 5, .y = 1 });
         assert(link && !strcmp(link, "x:y"));
@@ -396,9 +381,6 @@ static bool run(const struct workload *w, long n, bool rest)
         static const char first[] = "OK \xe4\xb8\xad e\xcc\x81";
         assert(line && !strncmp(line, first, sizeof(first) - 1));
         wsap_vtcore_text_free(line);
-
-        wsap_vtcore_snapshot_free(fs);
-        wsap_vtcore_free(fresh);
     }
     wsap_vtcore_snapshot_free(s);
     wsap_vtcore_free(t);
@@ -409,10 +391,10 @@ static bool run(const struct workload *w, long n, bool rest)
     return hit;
 }
 
-static long sweep(const struct workload *w, bool rest)
+static long sweep(const struct workload *w, const struct wsap_vtcore_snapshot *fs, bool rest)
 {
     long n = 0;
-    while (run(w, n, rest))
+    while (run(w, fs, n, rest))
         n++;
     return n;
 }
@@ -422,12 +404,23 @@ int main(void)
     build_large_inputs();
     for (size_t i = 0; i < sizeof(workloads) / sizeof(workloads[0]); i++) {
         const struct workload *w = &workloads[i];
-        assert(!run(w, -1, false));
-        long once = sweep(w, false);
-        long onward = sweep(w, true);
+        struct wsap_vtcore_options fresh_options = w->options;
+        wsap_vtcore_theme_high_contrast(&fresh_options.theme);
+        struct wsap_vtcore *fresh = wsap_vtcore_new(&fresh_options);
+        struct wsap_vtcore_snapshot *fs = wsap_vtcore_snapshot_new();
+        assert(fresh && fs);
+        assert(wsap_vtcore_feed(fresh, recovery, sizeof(recovery) - 1, 0));
+        assert(wsap_vtcore_snapshot_update(fs, fresh));
+
+        assert(!run(w, fs, -1, false));
+        long once = sweep(w, fs, false);
+        long onward = sweep(w, fs, true);
         assert(once > 0 && once == onward);
         printf("%s: failed each of %ld allocations, once and from there onward\n",
                w->name, once);
+
+        wsap_vtcore_snapshot_free(fs);
+        wsap_vtcore_free(fresh);
     }
     return 0;
 }

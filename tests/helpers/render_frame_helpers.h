@@ -81,6 +81,7 @@ static inline wui_tk_renderer *test_oracle(void)
 {
     if (!test_oracle_renderer)
         test_oracle_renderer = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+            .disable_gpu = true,
             .cpu_threads = WUI_TK_RENDER_NONE,
             .cache_bytes = WUI_TK_RENDER_NONE,
             .fonts = test_fonts(),

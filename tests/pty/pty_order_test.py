@@ -5,14 +5,13 @@ import select
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import tty
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / 'tools/dev'))
-from headless_wayland import headless_env, stop_process, sway_command, wait_for_socket, wlroots_env
+sys.path.insert(0, str(ROOT / 'tests/helpers'))
+from headless_sway import HeadlessSway
 
 
 def write_all(fd, data):
@@ -68,48 +67,29 @@ def links_asan(binary):
 def run():
     if not shutil.which('sway'):
         raise SystemExit('sway is required for the PTY ordering test')
-    with tempfile.TemporaryDirectory(prefix='clernen-pty-order-') as directory:
-        work = Path(directory)
-        env = dict(headless_env(work), WSAP_FAST_PIPE='1', WSAP_CONFIG='NONE')
-        env.pop('LD_PRELOAD', None)
-        delay = work / 'read-delay.so'
+    with HeadlessSway() as sway:
+        delay = sway.work / 'read-delay.so'
         subprocess.run(['cc', '-shared', '-fPIC', str(ROOT / 'tests/pty/pty_read_delay.c'),
                         '-ldl', '-o', str(delay)], check=True)
-        processes = []
-        with (work / 'sway.log').open('w+') as sway_log, (work / 'term.log').open('w+') as term_log:
-            try:
-                sway = subprocess.Popen(sway_command(), env=wlroots_env(env), stdout=sway_log, stderr=sway_log)
-                processes.append(sway)
-                try:
-                    env['WAYLAND_DISPLAY'] = wait_for_socket(sway, work).name
-                except RuntimeError:
-                    sway_log.seek(0)
-                    sys.stderr.write(sway_log.read())
-                    raise
-                binary = os.environ.get('BIN', str(ROOT / 'build/bin/wsap_term'))
-                env['LD_PRELOAD'] = str(delay)
-                if links_asan(binary):
-                    # The read-delay shim loads before the ASan runtime. It
-                    # defines only read and calls the next definition, so the
-                    # order is safe. The child does not load the runtime.
-                    env['ASAN_OPTIONS'] = ':'.join(filter(None, [
-                        env.get('ASAN_OPTIONS'), 'verify_asan_link_order=0']))
-                report = work / 'result'
-                config = work / 'term.conf'
-                config.write_text(f'command = {sys.executable} {Path(__file__).resolve()} --child {report}\n'
-                                  'width = 800\nheight = 600\n')
-                terminal = subprocess.Popen([binary, '--config', str(config)],
-                                            env=env, stdout=term_log, stderr=term_log)
-                processes.append(terminal)
-                terminal.wait(timeout=25)
-                result = report.read_text() if report.exists() else 'FAIL: no child report'
-                if terminal.returncode or not result.startswith('PASS:'):
-                    term_log.seek(0)
-                    raise AssertionError(result + '\n' + term_log.read())
-                print(result, end='')
-            finally:
-                for process in reversed(processes):
-                    stop_process(process)
+        binary = os.environ.get('BIN', str(ROOT / 'build/bin/wsap_term'))
+        term_env = dict(sway.env, WSAP_FAST_PIPE='1', LD_PRELOAD=str(delay))
+        if links_asan(binary):
+            # The read-delay shim loads before the ASan runtime. It
+            # defines only read and calls the next definition, so the
+            # order is safe. The child does not load the runtime.
+            term_env['ASAN_OPTIONS'] = ':'.join(filter(None, [
+                term_env.get('ASAN_OPTIONS'), 'verify_asan_link_order=0']))
+        report = sway.work / 'result'
+        config = [f'command = {sys.executable} {Path(__file__).resolve()} --child {report}',
+                  'width = 800', 'height = 600']
+        with (sway.work / 'term.log').open('w+') as term_log:
+            terminal = sway.terminal(config, env=term_env, stdout=term_log, stderr=term_log)
+            terminal.wait(timeout=25)
+            result = report.read_text() if report.exists() else 'FAIL: no child report'
+            if terminal.returncode or not result.startswith('PASS:'):
+                term_log.seek(0)
+                raise AssertionError(result + '\n' + term_log.read())
+            print(result, end='')
 
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--child':

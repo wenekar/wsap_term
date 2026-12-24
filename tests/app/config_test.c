@@ -25,6 +25,16 @@ static void write_file(const char *path, const char *content)
     assert(closed == 0);
 }
 
+static size_t read_text_file(const char *path, char *buf, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    assert(f);
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    return n;
+}
+
 static char *path_join(char *out, const char *a, const char *b)
 {
     snprintf(out, 4096, "%s/%s", a, b);
@@ -94,11 +104,8 @@ static void test_xdg_path_and_creation(void)
     assert(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
     assert(stat(conf, &st) == 0 && st.st_size > 0);
 
-    FILE *f = fopen(conf, "r");
-    char buf[8192] = {0};
-    assert(f);
-    size_t nread = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
+    char buf[8192];
+    size_t nread = read_text_file(conf, buf, sizeof(buf));
     assert(nread > 0);
     assert(strstr(buf, "#font-size = 10"));
     assert(strstr(buf, "#cursor-style = block"));
@@ -113,11 +120,7 @@ static void test_xdg_path_and_creation(void)
     wui_tk_options_destroy(&app_config_spec,&c);
     assert(load(&c, 1, argv) == 0);
     assert(c.window.size.x == 640);
-    f = fopen(conf, "r");
-    assert(f);
-    char *line = fgets(buf, sizeof(buf), f);
-    fclose(f);
-    assert(line);
+    assert(read_text_file(conf, buf, sizeof(buf)) > 0);
     assert(!strcmp(buf, "width = 640\n"));
     unsetenv("XDG_CONFIG_HOME");
     wui_tk_options_destroy(&app_config_spec,&c);
@@ -433,11 +436,8 @@ static void test_edit_save_and_copy(void)
     wui_tk_options_destroy(&app_config_spec,&config);
     const char *keys[] = { "font-size", "font" };
     assert(wui_tk_options_save(&app_config_spec, &copy, conf, keys, 2));
-    FILE *file = fopen(conf, "r");
-    assert(file);
-    char text[512] = {0};
-    assert(fread(text, 1, sizeof(text) - 1, file) > 0);
-    fclose(file);
+    char text[512];
+    assert(read_text_file(conf, text, sizeof(text)) > 0);
     assert(!strcmp(text, "# Keep this note.\nfont-size = 15\nfont-size = 15\n"
                          "future-option = keep\ncommand = /bin/sh\nfont = monospace\n"));
     struct app_config loaded;

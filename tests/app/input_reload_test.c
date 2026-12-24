@@ -33,6 +33,34 @@ static wui_tk_command_id lookup(wui_tk_yasl_window *w, uint32_t codepoint)
     return wui_tk_keymap_lookup(wui_tk_yasl_window_keymap(w), &ev);
 }
 
+/* Sends SIGUSR1 and runs the loop until window `w` binds ctrl+`cp` to
+ * command `id`, or two seconds pass. */
+static void reload_until(struct app *a, wui_tk_yasl_window *w, uint32_t cp,
+                         wui_tk_command_id id)
+{
+    raise(SIGUSR1);
+    uint64_t deadline = yasl_time_ns() + 2000000000ull;
+    while (lookup(w, cp) != id && yasl_time_ns() < deadline)
+        assert(yasl_loop_step(a->loop, 20) >= 0);
+    assert(lookup(w, cp) == id);
+}
+
+static void expect_bytes(int fd, const char *want, const char *what)
+{
+    char got[64];
+    ssize_t n = read(fd, got, sizeof(got));
+    size_t len = strlen(want);
+    bool ok = len ? n == (ssize_t)len && !memcmp(got, want, len)
+                  : n == -1 && errno == EAGAIN;
+    if (!ok) {
+        fprintf(stderr, "FAIL: %s:", what);
+        for (ssize_t i = 0; i < n; i++)
+            fprintf(stderr, " %02x", (unsigned char)got[i]);
+        fputc('\n', stderr);
+        exit(1);
+    }
+}
+
 /* SIGUSR1 loads input.conf again in every open window. All windows then
  * have the new binding, and none keeps the binding of the old file. One
  * reload reads the file once, so no window can differ: a window that opens
@@ -67,11 +95,7 @@ static void test_reload_reaches_open_windows(const char *dir)
     }
 
     assert(app_watch_signals(t.app));
-    raise(SIGUSR1);
-    uint64_t deadline = yasl_time_ns() + 2000000000ull;
-    while (lookup(one, 'j') != WUI_TK_COMMAND_NEW_TAB &&
-           yasl_time_ns() < deadline)
-        assert(yasl_loop_step(t.app->loop, 20) >= 0);
+    reload_until(t.app, one, 'j', WUI_TK_COMMAND_NEW_TAB);
 
     wui_tk_yasl_window *windows[] = { one, two, three };
     for (int i = 0; i < 3; i++) {
@@ -141,33 +165,6 @@ static int send_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
     return drain(w, id);
 }
 
-/* Sends SIGUSR1 and runs the loop until window `w` binds ctrl+`cp` to
- * command `id`, or two seconds pass. */
-static void reload_until(struct app *a, wui_tk_yasl_window *w, uint32_t cp,
-                         wui_tk_command_id id)
-{
-    raise(SIGUSR1);
-    uint64_t deadline = yasl_time_ns() + 2000000000ull;
-    while (lookup(w, cp) != id && yasl_time_ns() < deadline)
-        assert(yasl_loop_step(a->loop, 20) >= 0);
-    assert(lookup(w, cp) == id);
-}
-
-/* Asserts that the shell got no byte. */
-static void expect_nothing(int fd)
-{
-    char buf[64];
-    ssize_t n = read(fd, buf, sizeof(buf));
-    if (n > 0) {
-        fprintf(stderr, "FAIL: the shell got %zd bytes:", n);
-        for (ssize_t i = 0; i < n; i++)
-            fprintf(stderr, " %02x", (unsigned char)buf[i]);
-        fputc('\n', stderr);
-        exit(1);
-    }
-    assert(n == -1 && errno == EAGAIN);
-}
-
 /* A reload while a bound chord is down does not change the route of that
  * key. Its repeats keep running the command, and the shell gets no text and
  * no release. */
@@ -201,7 +198,7 @@ static void test_held_chord_across_reload(const char *dir)
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_REPEAT,
                     WUI_TK_COMMAND_SCROLL_DOWN) == 1);
     send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', NULL, YASL_KEY_RELEASE, 0);
-    expect_nothing(fds[0]);
+    expect_bytes(fds[0], "", "the shell got no byte for alt+8");
 
     /* In kitty mode 2 the shell gets key releases. F6 is bound at its
      * press, and the reload unbinds it. The shell gets no repeat and no
@@ -213,7 +210,7 @@ static void test_held_chord_across_reload(const char *dir)
     reload_until(t.app, w, 'k', WUI_TK_COMMAND_NEW_TAB);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_REPEAT, 0);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_RELEASE, 0);
-    expect_nothing(fds[0]);
+    expect_bytes(fds[0], "", "the shell got no byte for F6");
 
     wui_tk_yasl_window_close(w);
     test_app_fini(&t);
@@ -230,31 +227,7 @@ static bool f7_bound(wui_tk_yasl_window *w)
 
 static void f7(wui_tk_yasl_window *w, unsigned action)
 {
-    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
-        .type = YASL_EVENT_KEY, .action = action,
-        .key = { .key = YASL_KEY_F7, .text_input = YASL_KEY_TEXT_NONE },
-    });
-    wui_tk_input_event input;
-    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
-    while (wui_tk_input_queue_take(q, &input)) {
-        wui_tk_yasl_ui_test_route(w, &input);
-        wui_tk_input_event_release(&input);
-    }
-}
-
-static void expect_bytes(int fd, const char *want, const char *what)
-{
-    char got[64];
-    ssize_t n = read(fd, got, sizeof(got));
-    size_t len = strlen(want);
-    bool ok = len ? n == (ssize_t)len && !memcmp(got, want, len) : n < 0;
-    if (!ok) {
-        fprintf(stderr, "FAIL: %s:", what);
-        for (ssize_t i = 0; i < n; i++)
-            fprintf(stderr, " %02x", (unsigned char)got[i]);
-        fputc('\n', stderr);
-        exit(1);
-    }
+    send_key(w, YASL_KEY_F7, 0, 0, NULL, action, 0);
 }
 
 /* F7 goes down unbound, so the shell gets the press. A reload binds F7

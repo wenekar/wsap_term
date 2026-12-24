@@ -25,133 +25,94 @@ def drain(fd):
         data.extend(part)
     return bytes(data)
 
+tty_out = b"OUT:tty\nERR:tty\n"
+isatty_out = b"ISATTY:1\n"
 library, helper = map(os.path.abspath, sys.argv[1:])
 fish = shutil.which("fish")
 with tempfile.TemporaryDirectory(prefix="fastpty-test-") as directory:
-    sudo = Path(directory) / "sudo"
-    sudo.symlink_to(helper)
-    doas = Path(directory) / "doas"
-    doas.symlink_to(helper)
-    agy = Path(directory) / "agy"
-    agy.symlink_to(helper)
-    bwrap = Path(directory) / "bwrap"
-    bwrap.symlink_to(helper)
-    codex = Path(directory) / "codex"
-    codex.symlink_to(helper)
-    ordinary = Path(directory) / "ordinary"
-    ordinary.symlink_to(helper)
-    real_sudo_dir = Path(directory) / "realbin"
+    root = Path(directory)
+    links = {}
+    for name in ("sudo", "doas", "agy", "bwrap", "codex", "ordinary"):
+        links[name] = root / name
+        links[name].symlink_to(helper)
+    real_sudo_dir = root / "realbin"
     real_sudo_dir.mkdir()
     real_sudo = real_sudo_dir / "sudo"
     shutil.copy(helper, real_sudo)
-    scenarios = ["sudo", "doas", "agy", "bwrap", "codex", "spawn", "spawnp", "stdout-file", "stderr-file",
-                 "pipeline", "ordinary", "failed", "vp", "vp-isatty",
-                 "termios", "other-termios", "dup", "reuse", "ttyname", "tc",
-                 "v", "l", "le", "lp", "fexec",
-                 "v-isatty", "l-isatty", "le-isatty", "lp-isatty", "fexec-isatty",
-                 "spawn-isatty", "spawnp-isatty", "vp-env", "v-isatty-stderr"]
+
+    # (scenario, target, mode, out_kind, err_kind, expected)
+    cases = [
+        *((name, links[name], "exec", "fast", "fast", (tty_out, b"", b"", b""))
+          for name in ("sudo", "doas", "agy", "bwrap", "codex")),
+        ("stdout-file", links["sudo"], "exec", "file", "fast",
+         (b"ERR:tty\n", b"", b"", b"OUT:file\n")),
+        ("stderr-file", links["sudo"], "exec", "fast", "file",
+         (b"OUT:tty\n", b"", b"", b"ERR:file\n")),
+        ("pipeline", links["sudo"], "exec", "pipe", "fast",
+         (b"ERR:tty\n", b"", b"OUT:pipe\n", b"")),
+        ("ordinary", links["ordinary"], "exec", "fast", "fast",
+         (b"", b"OUT:pipe\nERR:pipe\n", b"", b"")),
+        ("failed", root / "missing" / "sudo", "fail", "fast", "fast",
+         (b"", b"OUT:restored\nERR:restored\n", b"", b"")),
+        *((mode, links["sudo"], mode, "fast", "fast", (tty_out, b"", b"", b""))
+          for mode in ("spawn", "spawnp", "vp", "v", "l", "le", "lp")),
+        ("fexec", real_sudo, "fexec", "fast", "fast", (tty_out, b"", b"", b"")),
+        *((mode, links["ordinary"], mode, "fast", "fast", (b"", isatty_out, b"", b""))
+          for mode in ("vp-isatty", "v-isatty", "l-isatty", "le-isatty",
+                       "lp-isatty", "fexec-isatty", "spawn-isatty", "spawnp-isatty")),
+        ("v-isatty-stderr", links["ordinary"], "v-isatty-stderr", "file", "fast",
+         (b"", isatty_out, b"", b"")),
+        ("vp-env", links["ordinary"], "vp-env", "fast", "fast",
+         (b"", f"PRELOAD:{library}\n".encode(), b"", b"")),
+        ("termios", None, "probe-termios", "fast", "fast", None),
+        ("other-termios", None, "probe-other-termios", "fast", "fast",
+         (b"", b"OTHER:ok\n", b"", b"")),
+        ("dup", None, "probe-dup", "fast", "fast", (b"", b"DUP:ok\n", b"", b"")),
+        ("reuse", None, "probe-reuse", "fast", "fast", (b"", b"REUSE:ok\n", b"", b"")),
+        ("ttyname", None, "probe-ttyname", "fast", "fast", None),
+        ("tc", None, "probe-tc", "fast", "fast",
+         (b"", b"PGRP:ok\nDRAIN:0\nFLOW:0\nFLUSH:0\n", b"", b"")),
+    ]
     if fish:
-        scenarios.append("fish")
-    for scenario in scenarios:
+        cases.append(("fish", None, None, "fast", "fast",
+                      (tty_out, b"OUT:pipe\nERR:pipe\n", b"", b"")))
+
+    for scenario, target, mode, out_kind, err_kind, expected in cases:
         master, slave = pty.openpty()
         fast_read, fast_write = os.pipe()
         user_read, user_write = os.pipe()
         try:
             with tempfile.TemporaryFile() as redirected:
+                streams = {"fast": fast_write, "pipe": user_write, "file": redirected}
                 env = dict(os.environ, LD_PRELOAD=library,
                            WSAP_PIPE_ID="%d:%d" % (os.fstat(fast_write).st_dev,
-                                                         os.fstat(fast_write).st_ino),
+                                                   os.fstat(fast_write).st_ino),
                            WSAP_PTY_PATH=os.ttyname(slave))
-                stdout = redirected if scenario in ("stdout-file", "v-isatty-stderr") else fast_write
-                stderr = redirected if scenario == "stderr-file" else fast_write
-                if scenario == "pipeline":
-                    stdout = user_write
-                if (scenario == "ordinary" or "-isatty" in scenario
-                        or scenario == "vp-env"):
-                    target = ordinary
-                elif scenario == "fexec":
-                    target = real_sudo
-                elif scenario == "doas":
-                    target = doas
-                elif scenario == "agy":
-                    target = agy
-                elif scenario == "bwrap":
-                    target = bwrap
-                elif scenario == "codex":
-                    target = codex
-                else:
-                    target = sudo
-                mode = scenario
-                if scenario in ("sudo", "doas", "agy", "bwrap", "codex", "stdout-file", "stderr-file",
-                                "pipeline", "ordinary"):
-                    mode = "exec"
                 if scenario in ("spawnp", "spawnp-isatty", "lp", "lp-isatty"):
                     env["PATH"] = f"{directory}:{env.get('PATH', '')}"
                     target = Path(target).name
-                if scenario == "failed":
-                    target = Path(directory) / "missing" / "sudo"
-                    mode = "fail"
-                if scenario.startswith("termios"):
-                    command = [helper, "probe-termios"]
-                elif scenario in ("ttyname", "tc", "other-termios", "dup", "reuse"):
-                    command = [helper, f"probe-{scenario}"]
-                else:
-                    command = [helper, mode, str(target)]
                 if scenario == "fish":
                     env["fish_use_posix_spawn"] = "0"
                     command = [fish, "--no-config", "-c",
-                               f"{shlex.quote(str(sudo))} probe; {shlex.quote(helper)} probe"]
+                               f"{shlex.quote(str(links['sudo']))} probe; {shlex.quote(helper)} probe"]
+                elif target is None:
+                    command = [helper, mode]
+                else:
+                    command = [helper, mode, str(target)]
                 subprocess.run(command, env=env, stdin=slave,
-                               stdout=stdout, stderr=stderr,
+                               stdout=streams[out_kind], stderr=streams[err_kind],
                                check=True, timeout=5)
                 terminal = drain(master).replace(b"\r\n", b"\n")
                 fast = drain(fast_read)
                 pipeline = drain(user_read)
                 redirected.seek(0)
                 file_output = redirected.read()
-                tty_out = b"OUT:tty\nERR:tty\n"
-                isatty_out = b"ISATTY:1\n"
-                expected = {
-                    "sudo": (tty_out, b"", b"", b""),
-                    "doas": (tty_out, b"", b"", b""),
-                    "agy": (tty_out, b"", b"", b""),
-                    "bwrap": (tty_out, b"", b"", b""),
-                    "codex": (tty_out, b"", b"", b""),
-                    "spawn": (tty_out, b"", b"", b""),
-                    "spawnp": (tty_out, b"", b"", b""),
-                    "stdout-file": (b"ERR:tty\n", b"", b"", b"OUT:file\n"),
-                    "stderr-file": (b"OUT:tty\n", b"", b"", b"ERR:file\n"),
-                    "pipeline": (b"ERR:tty\n", b"", b"OUT:pipe\n", b""),
-                    "ordinary": (b"", b"OUT:pipe\nERR:pipe\n", b"", b""),
-                    "failed": (b"", b"OUT:restored\nERR:restored\n", b"", b""),
-                    "vp": (tty_out, b"", b"", b""),
-                    "vp-isatty": (b"", isatty_out, b"", b""),
-                    "v": (tty_out, b"", b"", b""),
-                    "l": (tty_out, b"", b"", b""),
-                    "le": (tty_out, b"", b"", b""),
-                    "lp": (tty_out, b"", b"", b""),
-                    "fexec": (tty_out, b"", b"", b""),
-                    "v-isatty": (b"", isatty_out, b"", b""),
-                    "l-isatty": (b"", isatty_out, b"", b""),
-                    "le-isatty": (b"", isatty_out, b"", b""),
-                    "lp-isatty": (b"", isatty_out, b"", b""),
-                    "fexec-isatty": (b"", isatty_out, b"", b""),
-                    "spawn-isatty": (b"", isatty_out, b"", b""),
-                    "spawnp-isatty": (b"", isatty_out, b"", b""),
-                    "vp-env": (b"", f"PRELOAD:{library}\n".encode(), b"", b""),
-                    "v-isatty-stderr": (b"", isatty_out, b"", b""),
-                    "ttyname": (b"", f"TTYNAME:{os.ttyname(slave)}\n".encode(), b"", b""),
-                    "tc": (b"", b"PGRP:ok\nDRAIN:0\nFLOW:0\nFLUSH:0\n", b"", b""),
-                    "other-termios": (b"", b"OTHER:ok\n", b"", b""),
-                    "dup": (b"", b"DUP:ok\n", b"", b""),
-                    "reuse": (b"", b"REUSE:ok\n", b"", b""),
-                    "termios": None,
-                    "fish": (tty_out, b"OUT:pipe\nERR:pipe\n", b"", b""),
-                }[scenario]
-                if scenario.startswith("termios"):
+                if scenario == "termios":
                     match = re.fullmatch(rb"OFLAG:(\d+):(\d+):(\d+)\n", fast)
                     assert match, fast
                     expected = (b"", match.group(0), b"", b"")
+                elif scenario == "ttyname":
+                    expected = (b"", f"TTYNAME:{os.ttyname(slave)}\n".encode(), b"", b"")
                 actual = terminal, fast, pipeline, file_output
                 assert actual == expected, (scenario, actual, expected)
         finally:

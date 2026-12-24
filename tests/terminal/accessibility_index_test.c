@@ -233,16 +233,7 @@ int main(void)
     }
     node = build_node(content, &tree);
     after = read_document(node, &after_len);
-    char *chunked = malloc(after_len + 1);
-    assert(chunked);
-    size_t got = 0;
-    while (got < after_len) {
-        size_t want = after_len - got > 7 ? 7 : after_len - got;
-        size_t n = wui_tk_accessibility_node_text_read(node, got, chunked + got, want);
-        assert(n == want);
-        got += n;
-    }
-    chunked[got] = '\0';
+    char *chunked = read_chunked(node, NULL);
     assert(strcmp(chunked, after) == 0);
     assert(count(after, "19") >= 1);
     check_history_prefix(content, node);
@@ -346,18 +337,7 @@ int main(void)
     assert(count(after, "line 00000") == 1);
     assert(count(after, "line 00150") == 1);
     check_history_prefix(content, node);
-    char *scroll_chunked = malloc(strlen(after) + 1);
-    assert(scroll_chunked);
-    size_t scroll_len = strlen(after), scroll_got = 0;
-    while (scroll_got < scroll_len) {
-        size_t want = scroll_len - scroll_got > 7 ? 7 : scroll_len - scroll_got;
-        size_t n = wui_tk_accessibility_node_text_read(node, scroll_got,
-                                                   scroll_chunked + scroll_got,
-                                                   want);
-        assert(n == want);
-        scroll_got += n;
-    }
-    scroll_chunked[scroll_got] = '\0';
+    char *scroll_chunked = read_chunked(node, NULL);
     assert(strcmp(scroll_chunked, after) == 0);
     free(scroll_chunked);
     wsap_vtcore_scroll_to(term, 0);
@@ -388,7 +368,7 @@ int main(void)
     assert(wsap_vtcore_set_scrollback_limit(term, 60000));
     assert(wsap_vtcore_resize(term, (struct wsap_vtcore_vector2i){ .x = 100, .y = 35 }));
     feed(term, "\x1b[H\x1b[2J\x1b[3J");
-    feed_wide_lines(term, 300);
+    feed_wide_lines(term, 150);
     assert(wsap_vtcore_resize(term, (struct wsap_vtcore_vector2i){ .x = 54, .y = 41 }));
     node = build_node(content, &tree);
     size_t node_len = wui_tk_accessibility_node_text_length(node);

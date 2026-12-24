@@ -225,9 +225,31 @@ static void editor_resize_test(wui_tk_yasl_window *window)
     assert(painted(window, "Font family"));
 }
 
+static void resize_and_prepare(wui_tk_yasl_window *window, int w, int h)
+{
+    wui_tk_surface_resize(wui_tk_yasl_ui_surface(window),
+                          (wui_tk_vec2i){ .x = w, .y = h });
+    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(window));
+}
+
+static wui_tk_yasl_window *reopen_settings(struct app *app, int w, int h)
+{
+    wui_tk_yasl_host_reap(&app->host);
+    assert(app->host.count == 0);
+    wui_tk_yasl_window *window = open_settings(app);
+    assert(window);
+    resize_and_prepare(window, w, h);
+    return window;
+}
+
 int main(void)
 {
-    char path[] = "/tmp/wsap-settings-test-XXXXXX";
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir)
+        dir = ".";
+    char path[1024];
+    int path_len = snprintf(path, sizeof(path), "%s/wsap-settings-test-XXXXXX", dir);
+    assert(path_len > 0 && (size_t)path_len < sizeof(path));
     int fd = mkstemp(path);
     assert(fd >= 0);
     FILE *file = fdopen(fd, "w");
@@ -242,8 +264,7 @@ int main(void)
     wui_tk_yasl_window *window = open_settings(app.app);
     assert(window);
     assert(open_settings(app.app) == window);
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(window), (wui_tk_vec2i){ .x = 980, .y = 740 });
-    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(window));
+    resize_and_prepare(window, 980, 740);
     assert(painted(window, "Settings"));
     row_help_text_test(window);
     editor_resize_test(window);
@@ -304,12 +325,7 @@ int main(void)
     click(window, "#settings-reset");
     assert(app.app->config.window.font_size == 14);
     click(window, "#settings-cancel");
-    wui_tk_yasl_host_reap(&app.app->host);
-    assert(app.app->host.count == 0);
-    window = open_settings(app.app);
-    assert(window);
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(window), (wui_tk_vec2i){ .x = 720, .y = 520 });
-    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(window));
+    window = reopen_settings(app.app, 720, 520);
     edit(window, "#settings-search", "font size");
     assert(painted(window, "14"));
     snapshot(app.app, window, "settings-small");
@@ -322,11 +338,7 @@ int main(void)
     wui_tk_yasl_ui_test_route(window, &escape);
     assert(wui_tk_yasl_window_closed(window));
 
-    wui_tk_yasl_host_reap(&app.app->host);
-    window = open_settings(app.app);
-    assert(window);
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(window), (wui_tk_vec2i){ .x = 980, .y = 740 });
-    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(window));
+    window = reopen_settings(app.app, 980, 740);
     edit(window, "#settings-search", "font size");
     edit(window, "#font-size", "18");
     assert(painted(window, "1 unsaved change."));
@@ -346,13 +358,7 @@ int main(void)
     assert(painted(window, "Saved."));
     assert(wui_tk_button_is_disabled((wui_tk_button *)find(window, "#settings-save")));
     click(window, "#settings-cancel");
-    wui_tk_yasl_host_reap(&app.app->host);
-    assert(app.app->host.count == 0);
-
-    window = open_settings(app.app);
-    assert(window);
-    wui_tk_surface_resize(wui_tk_yasl_ui_surface(window), (wui_tk_vec2i){ .x = 980, .y = 740 });
-    wui_tk_surface_prepare(wui_tk_yasl_ui_surface(window));
+    window = reopen_settings(app.app, 980, 740);
 
     /* The font list keeps its fixed entries next to the installed families. */
     edit(window, "#settings-search", "font family");

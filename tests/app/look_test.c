@@ -326,68 +326,69 @@ static void test_theme_apply_by_name(void)
     wui_tk_look_destroy(&look);
 }
 
+static void assert_class_color(const wui_tk_css_sheet *sheet,
+                               const char *class_name, unsigned pseudo,
+                               bool text, uint32_t want)
+{
+    wui_tk_css_style s = resolve_class(sheet, class_name, pseudo);
+    unsigned flag = text ? WUI_TK_CSS_HAS_TEXT_COLOR : WUI_TK_CSS_HAS_BG_COLOR;
+    uint32_t got = wui_tk_color_to_argb32(text ? s.text_color : s.bg_color);
+    assert((s.has_flags & flag) != 0u && got == want);
+}
+
+struct color_check {
+    const char *class_name;
+    unsigned pseudo;
+    bool text;
+    uint32_t color;
+};
+
+static void assert_theme_colors(const char *theme_name,
+                                const struct color_check *checks, size_t n)
+{
+    wui_tk_look look = theme_name ? open_theme_file(theme_name) : open_look(NULL);
+    if (!theme_name)
+        assert((resolve_class(wui_tk_look_sheet(&look), "context-menu",
+                              WUI_TK_CSS_PSEUDO_NONE)
+                    .has_flags & WUI_TK_CSS_HAS_BG_COLOR) == 0u);
+    wui_tk_css_sheet sheet = layered_sheet(&look);
+    for (size_t i = 0; i < n; i++)
+        assert_class_color(&sheet, checks[i].class_name, checks[i].pseudo,
+                           checks[i].text, checks[i].color);
+    wui_tk_css_sheet_destroy(&sheet);
+    wui_tk_look_destroy(&look);
+}
+
 static void test_theme_root_overrides_and_defaults(void)
 {
     wui_tk_look twilight = open_theme_file("breeze-twilight");
     wui_tk_css_sheet tw = layered_sheet(&twilight);
-    wui_tk_css_style bar = resolve_class(&tw, "tab-bar", WUI_TK_CSS_PSEUDO_NONE);
-    assert((bar.has_flags & WUI_TK_CSS_HAS_BG_COLOR) != 0u &&
-           wui_tk_color_to_argb32(bar.bg_color) == 0xFFEFF0F1u);
+    assert_class_color(&tw, "tab-bar", WUI_TK_CSS_PSEUDO_NONE, false, 0xFFEFF0F1u);
     wui_tk_css_style menu = resolve_class(&tw, "context-menu",
                                           WUI_TK_CSS_PSEUDO_NONE);
     assert((menu.has_flags & WUI_TK_CSS_HAS_BG_COLOR) != 0u &&
            wui_tk_color_to_argb32(menu.bg_color) == 0xFF141618u);
     assert((menu.has_flags & WUI_TK_CSS_HAS_SHADOW) != 0u &&
            wui_tk_color_to_argb32(menu.shadow_color) == 0x33000000u);
-    wui_tk_css_style item = resolve_class(&tw, "menu-item", WUI_TK_CSS_PSEUDO_NONE);
-    assert((item.has_flags & WUI_TK_CSS_HAS_TEXT_COLOR) != 0u &&
-           wui_tk_color_to_argb32(item.text_color) == 0xFFFCFCFCu);
+    assert_class_color(&tw, "menu-item", WUI_TK_CSS_PSEUDO_NONE, true, 0xFFFCFCFCu);
     wui_tk_css_sheet_destroy(&tw);
     wui_tk_look_destroy(&twilight);
 
-    wui_tk_look mac = open_theme_file("macos26-dark");
-    wui_tk_css_sheet mac_sheet = layered_sheet(&mac);
-    wui_tk_css_style mac_dis =
-        resolve_class(&mac_sheet, "menu-item", WUI_TK_CSS_PSEUDO_DISABLED);
-    assert((mac_dis.has_flags & WUI_TK_CSS_HAS_TEXT_COLOR) != 0u &&
-           wui_tk_color_to_argb32(mac_dis.text_color) == 0xFF6E6E6Eu);
-    wui_tk_css_style mac_short =
-        resolve_class(&mac_sheet, "menu-shortcut", WUI_TK_CSS_PSEUDO_NONE);
-    assert((mac_short.has_flags & WUI_TK_CSS_HAS_TEXT_COLOR) != 0u &&
-           wui_tk_color_to_argb32(mac_short.text_color) == 0xFF8C8C8Cu);
-    wui_tk_css_sheet_destroy(&mac_sheet);
-    wui_tk_look_destroy(&mac);
-
-    wui_tk_look pop = open_theme_file("pop-os-light");
-    wui_tk_css_sheet pop_sheet = layered_sheet(&pop);
-    wui_tk_css_style pop_thumb =
-        resolve_class(&pop_sheet, "scrollbar-thumb", WUI_TK_CSS_PSEUDO_NONE);
-    assert((pop_thumb.has_flags & WUI_TK_CSS_HAS_BG_COLOR) != 0u &&
-           wui_tk_color_to_argb32(pop_thumb.bg_color) == 0xFFB8B2ACu);
-    wui_tk_css_style pop_short =
-        resolve_class(&pop_sheet, "menu-shortcut", WUI_TK_CSS_PSEUDO_NONE);
-    assert((pop_short.has_flags & WUI_TK_CSS_HAS_TEXT_COLOR) != 0u &&
-           wui_tk_color_to_argb32(pop_short.text_color) == 0xFF4D4D4Du);
-    wui_tk_css_sheet_destroy(&pop_sheet);
-    wui_tk_look_destroy(&pop);
-
+    static const struct color_check mac_checks[] = {
+        { "menu-item", WUI_TK_CSS_PSEUDO_DISABLED, true, 0xFF6E6E6Eu },
+        { "menu-shortcut", WUI_TK_CSS_PSEUDO_NONE, true, 0xFF8C8C8Cu },
+    }, pop_checks[] = {
+        { "scrollbar-thumb", WUI_TK_CSS_PSEUDO_NONE, false, 0xFFB8B2ACu },
+        { "menu-shortcut", WUI_TK_CSS_PSEUDO_NONE, true, 0xFF4D4D4Du },
+    }, def_checks[] = {
+        { "context-menu", WUI_TK_CSS_PSEUDO_NONE, false, 0xFF1E1E2Eu },
+        { "label-link", WUI_TK_CSS_PSEUDO_NONE, true, 0xFF89B4FAu },
+    };
+    assert_theme_colors("macos26-dark", mac_checks, 2);
+    assert_theme_colors("pop-os-light", pop_checks, 2);
     /* The theme store holds no core rule. A caller layers the theme sheet
        over the core rules. */
-    wui_tk_look plain = open_look(NULL);
-    const wui_tk_css_sheet *theme = wui_tk_look_sheet(&plain);
-    assert((resolve_class(theme, "context-menu", WUI_TK_CSS_PSEUDO_NONE)
-                .has_flags & WUI_TK_CSS_HAS_BG_COLOR) == 0u);
-    wui_tk_css_sheet def = layered_sheet(&plain);
-    wui_tk_css_style def_menu = resolve_class(&def, "context-menu",
-                                              WUI_TK_CSS_PSEUDO_NONE);
-    assert((def_menu.has_flags & WUI_TK_CSS_HAS_BG_COLOR) != 0u &&
-           wui_tk_color_to_argb32(def_menu.bg_color) == 0xFF1E1E2Eu);
-    wui_tk_css_style def_link = resolve_class(&def, "label-link",
-                                              WUI_TK_CSS_PSEUDO_NONE);
-    assert((def_link.has_flags & WUI_TK_CSS_HAS_TEXT_COLOR) != 0u &&
-           wui_tk_color_to_argb32(def_link.text_color) == 0xFF89B4FAu);
-    wui_tk_css_sheet_destroy(&def);
-    wui_tk_look_destroy(&plain);
+    assert_theme_colors(NULL, def_checks, 2);
 }
 
 int main(void)

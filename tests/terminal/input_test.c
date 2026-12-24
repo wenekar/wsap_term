@@ -47,9 +47,20 @@ static void drain(wui_tk_yasl_window *w)
     }
 }
 
-static void key_text(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
-                uint32_t label, uint32_t shifted, const char *value,
-                unsigned action, enum yasl_event_type type)
+static void bind_pipe(struct session *session, int fds[2])
+{
+    assert(session);
+    assert(pipe(fds) == 0);
+    for (int i = 0; i < 2; i++)
+        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
+    assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+}
+
+static void key_send(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
+                     uint32_t label, uint32_t shifted,
+                     enum yasl_key_text text_input, const char *value,
+                     unsigned action, enum yasl_event_type type,
+                     unsigned consumed_mods)
 {
     static uint64_t text_id;
     struct yasl_event event = {
@@ -58,18 +69,27 @@ static void key_text(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
         .mods = mods,
         .key = {
             .key = code, .codepoint = label, .shifted = shifted,
-            .text_input = value ? YASL_KEY_TEXT_COMMIT : YASL_KEY_TEXT_NONE,
-            .text_id = value ? ++text_id : 0,
-            .consumed_mods = value ? mods & (YASL_MOD_ALT | YASL_MOD_CTRL | YASL_MOD_SUPER) : 0,
+            .text_input = text_input,
+            .text_id = text_input == YASL_KEY_TEXT_COMMIT ? ++text_id : 0,
+            .consumed_mods = consumed_mods,
         },
     };
     wui_tk_yasl_window_native_input(w, &event);
-    if (value)
+    if (event.key.text_id)
         commit(w, value, event.key.text_id, type);
     event.action = YASL_KEY_RELEASE;
     event.key.text_id = 0;
     wui_tk_yasl_window_native_input(w, &event);
     drain(w);
+}
+
+static void key_text(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
+                     uint32_t label, uint32_t shifted, const char *value,
+                     unsigned action, enum yasl_event_type type)
+{
+    key_send(w, code, mods, label, shifted,
+             value ? YASL_KEY_TEXT_COMMIT : YASL_KEY_TEXT_NONE, value, action,
+             type, value ? mods & (YASL_MOD_ALT | YASL_MOD_CTRL | YASL_MOD_SUPER) : 0);
 }
 
 static void key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
@@ -85,24 +105,8 @@ static void native_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
                        uint32_t label, uint32_t shifted,
                        enum yasl_key_text text_input, const char *value)
 {
-    static uint64_t text_id;
-    struct yasl_event event = {
-        .type = YASL_EVENT_KEY,
-        .action = YASL_KEY_PRESS,
-        .mods = mods,
-        .key = {
-            .key = code, .codepoint = label, .shifted = shifted,
-            .text_input = text_input,
-            .text_id = text_input == YASL_KEY_TEXT_COMMIT ? ++text_id : 0,
-        },
-    };
-    wui_tk_yasl_window_native_input(w, &event);
-    if (event.key.text_id)
-        commit(w, value, event.key.text_id, YASL_EVENT_TEXT);
-    event.action = YASL_KEY_RELEASE;
-    event.key.text_id = 0;
-    wui_tk_yasl_window_native_input(w, &event);
-    drain(w);
+    key_send(w, code, mods, label, shifted, text_input, value, YASL_KEY_PRESS,
+             YASL_EVENT_TEXT, 0);
 }
 
 /* Sends one key event with no text and drains it. A repeat sends no
@@ -177,12 +181,8 @@ int main(void)
     assert(w && app_tabs_new(w));
     struct terminal *content = app_tabs_active(w);
     struct session *session = terminal_session(content);
-    assert(session);
     int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+    bind_pipe(session, fds);
 
     /* A release that sends no bytes keeps the selection and the view.
      * A press uses the current cursor mode and returns to the live screen. */
@@ -275,14 +275,8 @@ int main(void)
     assert(other && app_tabs_new(other));
     struct terminal *other_content = app_tabs_active(other);
     struct session *other_session = terminal_session(other_content);
-    assert(other_session);
     int other_fds[2];
-    assert(pipe(other_fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(other_fds[i], F_SETFL,
-                     fcntl(other_fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&other_session->input_writer,
-                                    other_session->loop, other_fds[1]));
+    bind_pipe(other_session, other_fds);
 
     assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "alt+8=debug_overlay"));
     key(w, YASL_KEY_8, YASL_MOD_ALT, '8', '(', "[", YASL_KEY_PRESS);
@@ -528,13 +522,7 @@ int main(void)
             assert(app_tabs_new(w));
             tab_content[i] = app_tabs_active(w);
             struct session *s = terminal_session(tab_content[i]);
-            assert(s);
-            assert(pipe(tab_fds[i]) == 0);
-            for (int j = 0; j < 2; j++)
-                assert(fcntl(tab_fds[i][j], F_SETFL,
-                             fcntl(tab_fds[i][j], F_GETFL) | O_NONBLOCK) == 0);
-            assert(session_write_queue_bind(&s->input_writer, s->loop,
-                                            tab_fds[i][1]));
+            bind_pipe(s, tab_fds[i]);
             assert(wsap_vtcore_feed(s->term, "\033[>2u", 5, 0));
         }
         assert(wui_tk_keymap_apply_spec(wui_tk_yasl_window_keymap_mut(w), "ctrl+tab = next_tab"));
@@ -606,12 +594,7 @@ int main(void)
         struct terminal *moved = app_tabs_active(w);
         struct session *s = terminal_session(moved);
         int moved_fds[2];
-        assert(pipe(moved_fds) == 0);
-        for (int i = 0; i < 2; i++)
-            assert(fcntl(moved_fds[i], F_SETFL,
-                         fcntl(moved_fds[i], F_GETFL) | O_NONBLOCK) == 0);
-        assert(session_write_queue_bind(&s->input_writer, s->loop,
-                                        moved_fds[1]));
+        bind_pipe(s, moved_fds);
         assert(wsap_vtcore_feed(s->term, "copy me\033[>2u", 12, 0));
         terminal_select_all(moved);
         raw_key(w, YASL_KEY_C, YASL_MOD_CTRL, 'c', 'C', YASL_KEY_PRESS);

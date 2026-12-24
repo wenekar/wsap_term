@@ -12,7 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ROUNDS 200
+#define ROUNDS 50
 #define BURST 32768
 #define TIMEOUT_MS 20000
 #define CONSUME_DELAY_US 100

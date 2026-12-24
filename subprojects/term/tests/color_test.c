@@ -38,19 +38,9 @@ static struct wsap_vtcore *new_term_with_theme(const struct wsap_vtcore_theme *t
     return t;
 }
 
-static void write_seq(struct wsap_vtcore *t, const char *s)
-{
-    for (; *s; s++)
-        wsap_vtcore_feed(t, s, 1, 0);
-}
-
 static uint32_t view_palette(struct wsap_vtcore *t, int entry)
 {
-    struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
-    assert(s && wsap_vtcore_snapshot_update(s, t));
-    uint32_t argb = wsap_vtcore_snapshot_view(s)->palette[entry];
-    wsap_vtcore_snapshot_free(s);
-    return argb;
+    return wsap_vtcore_snapshot_view(tt_snapshot_for(t))->palette[entry];
 }
 
 static uint32_t color_of(struct wsap_vtcore *t, wsap_vtcore_color c)
@@ -60,13 +50,10 @@ static uint32_t color_of(struct wsap_vtcore *t, wsap_vtcore_color c)
 
 static struct wsap_vtcore_cell cell_at(struct wsap_vtcore *t, int col, int row)
 {
-    struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
-    assert(s && wsap_vtcore_snapshot_update(s, t));
+    struct wsap_vtcore_snapshot *s = tt_snapshot_for(t);
     const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(s, row);
     assert(cells && col < wsap_vtcore_snapshot_view(s)->size.x);
-    struct wsap_vtcore_cell cell = cells[col];
-    wsap_vtcore_snapshot_free(s);
-    return cell;
+    return cells[col];
 }
 
 static uint32_t argb(uint8_t r, uint8_t g, uint8_t b)
@@ -103,78 +90,44 @@ static struct wsap_vtcore_theme light_theme(void)
     return theme;
 }
 
-static void test_parse_hex6(void)
+static void test_parse(void)
 {
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("#ff0010", &c));
-    assert(c == argb(0xFF, 0x00, 0x10));
-
-    assert(wsap_vtcore_color_parse("#AABBCC", &c));
-    assert(c == argb(0xAA, 0xBB, 0xCC));
-}
-
-static void test_parse_hex3(void)
-{
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("#fff", &c));
-    assert(c == argb(0xFF, 0xFF, 0xFF));
-
-    assert(wsap_vtcore_color_parse("#345", &c));
-
-    assert(c == argb(0x33, 0x44, 0x55));
-}
-
-static void test_parse_bare_hex(void)
-{
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("FF0010", &c));
-    assert(c == argb(0xFF, 0x00, 0x10));
-
-    assert(wsap_vtcore_color_parse("FFF", &c));
-    assert(c == argb(0xFF, 0xFF, 0xFF));
-}
-
-static void test_parse_rgb_colon(void)
-{
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("rgb:ff/00/10", &c));
-    assert(c == argb(0xFF, 0x00, 0x10));
-
-    assert(wsap_vtcore_color_parse("rgb:f/ff/fff", &c));
-    assert(c == argb(0xFF, 0xFF, 0xFF));
-}
-
-static void test_parse_rgbi(void)
-{
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("rgbi:1.0/0/0", &c));
-    assert(c == argb(0xFF, 0x00, 0x00));
-
-    assert(wsap_vtcore_color_parse("rgbi:0.5/0.5/0.5", &c));
-    assert(channel_equal(c, argb(0x80, 0x80, 0x80), 2));
-}
-
-static void test_parse_whitespace(void)
-{
-    uint32_t c;
-    assert(wsap_vtcore_color_parse("  #AABBCC  ", &c));
-    assert(c == argb(0xAA, 0xBB, 0xCC));
-}
-
-static void test_parse_invalid(void)
-{
-    uint32_t c;
-    assert(!wsap_vtcore_color_parse("", &c));
-    assert(!wsap_vtcore_color_parse("  ", &c));
-    assert(!wsap_vtcore_color_parse("#", &c));
-    assert(!wsap_vtcore_color_parse("#ff", &c));
-    assert(!wsap_vtcore_color_parse("#ffff", &c));
-    assert(!wsap_vtcore_color_parse("#gggggg", &c));
-    assert(!wsap_vtcore_color_parse("rgb:", &c));
-    assert(!wsap_vtcore_color_parse("rgb:zz/zz/zz", &c));
-    assert(!wsap_vtcore_color_parse("rgbi:a/a/a", &c));
-    assert(!wsap_vtcore_color_parse("nosuchcolor", &c));
-    assert(!wsap_vtcore_color_parse("12345", &c));
+    static const struct {
+        const char *spec;
+        bool ok;
+        uint32_t expected;
+        int tol;
+    } cases[] = {
+        { "#ff0010", true, 0xFFFF0010u, 0 },
+        { "#AABBCC", true, 0xFFAABBCCu, 0 },
+        { "#fff", true, 0xFFFFFFFFu, 0 },
+        { "#345", true, 0xFF334455u, 0 },
+        { "FF0010", true, 0xFFFF0010u, 0 },
+        { "FFF", true, 0xFFFFFFFFu, 0 },
+        { "rgb:ff/00/10", true, 0xFFFF0010u, 0 },
+        { "rgb:f/ff/fff", true, 0xFFFFFFFFu, 0 },
+        { "rgbi:1.0/0/0", true, 0xFFFF0000u, 0 },
+        { "rgbi:0.5/0.5/0.5", true, 0xFF808080u, 2 },
+        { "  #AABBCC  ", true, 0xFFAABBCCu, 0 },
+        { "", false, 0, 0 },
+        { "  ", false, 0, 0 },
+        { "#", false, 0, 0 },
+        { "#ff", false, 0, 0 },
+        { "#ffff", false, 0, 0 },
+        { "#gggggg", false, 0, 0 },
+        { "rgb:", false, 0, 0 },
+        { "rgb:zz/zz/zz", false, 0, 0 },
+        { "rgbi:a/a/a", false, 0, 0 },
+        { "nosuchcolor", false, 0, 0 },
+        { "12345", false, 0, 0 },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint32_t c = 0;
+        assert(wsap_vtcore_color_parse(cases[i].spec, &c) == cases[i].ok);
+        if (cases[i].ok)
+            assert(cases[i].tol ? channel_equal(c, cases[i].expected, cases[i].tol)
+                                : c == cases[i].expected);
+    }
 }
 
 static void test_zero_theme_selects_builtin_theme(void)
@@ -246,7 +199,7 @@ static void test_derived_palette_follows_theme(void)
 static void test_theme_change_recolors_existing_text(void)
 {
     struct wsap_vtcore *t = new_term();
-    write_seq(t, "\033[31mA\033[0mB");
+    tt_write_bytes(t, "\033[31mA\033[0mB");
     struct wsap_vtcore_cell a = cell_at(t, 0, 0);
     assert(a.text == 'A');
     wsap_vtcore_color red = a.fg;
@@ -269,16 +222,16 @@ static void test_osc4_override_lifetime(void)
     uint32_t derived = view_palette(t, 100);
 
     uint32_t custom = argb(0x12, 0x34, 0x56);
-    write_seq(t, "\033]4;100;#123456\033\\");
+    tt_write_bytes(t, "\033]4;100;#123456\033\\");
     assert(view_palette(t, 100) == custom);
 
     wsap_vtcore_set_theme(t, &def);
     assert(view_palette(t, 100) == custom);
 
-    write_seq(t, "\033]104;100\033\\");
+    tt_write_bytes(t, "\033]104;100\033\\");
     assert(view_palette(t, 100) == derived);
 
-    write_seq(t, "\033]4;100;#123456\033\\");
+    tt_write_bytes(t, "\033]4;100;#123456\033\\");
     struct wsap_vtcore_theme theme = light_theme();
     wsap_vtcore_set_theme(t, &theme);
     assert(view_palette(t, 100) != custom);
@@ -289,11 +242,11 @@ static void test_osc104_resets_all(void)
 {
     struct wsap_vtcore *t = new_term();
     uint32_t c0 = view_palette(t, 0), c200 = view_palette(t, 200);
-    write_seq(t, "\033]4;0;rgb:01/02/03;200;rgb:04/05/06\033\\");
+    tt_write_bytes(t, "\033]4;0;rgb:01/02/03;200;rgb:04/05/06\033\\");
     assert(view_palette(t, 0) == argb(1, 2, 3));
     assert(view_palette(t, 200) == argb(4, 5, 6));
 
-    write_seq(t, "\033]104\033\\");
+    tt_write_bytes(t, "\033]104\033\\");
     assert(view_palette(t, 0) == c0);
     assert(view_palette(t, 200) == c200);
     wsap_vtcore_free(t);
@@ -303,11 +256,11 @@ static void test_osc4_set_and_query(void)
 {
     struct wsap_vtcore *t = new_term();
 
-    write_seq(t, "\033]4;1;#ff0000\033\\");
+    tt_write_bytes(t, "\033]4;1;#ff0000\033\\");
     assert(view_palette(t, 1) == argb(0xFF, 0x00, 0x00));
 
     response_len = 0;
-    write_seq(t, "\033]4;1;?\033\\");
+    tt_write_bytes(t, "\033]4;1;?\033\\");
     expect_reply("\033]4;1;rgb:ffff/0000/0000\033\\");
 
     wsap_vtcore_free(t);
@@ -316,7 +269,7 @@ static void test_osc4_set_and_query(void)
 static void test_osc4_multiple_set(void)
 {
     struct wsap_vtcore *t = new_term();
-    write_seq(t, "\033]4;1;#ff0000;2;#00ff00\033\\");
+    tt_write_bytes(t, "\033]4;1;#ff0000;2;#00ff00\033\\");
     assert(view_palette(t, 1) == argb(0xFF, 0x00, 0x00));
     assert(view_palette(t, 2) == argb(0x00, 0xFF, 0x00));
     wsap_vtcore_free(t);
@@ -326,14 +279,14 @@ static void test_osc10_set_and_query(void)
 {
     struct wsap_vtcore *t = new_term();
 
-    write_seq(t, "\033]10;#123456\033\\");
+    tt_write_bytes(t, "\033]10;#123456\033\\");
     assert(color_of(t, WSAP_VTCORE_COLOR_FG) == argb(0x12, 0x34, 0x56));
 
     response_len = 0;
-    write_seq(t, "\033]10;?\033\\");
+    tt_write_bytes(t, "\033]10;?\033\\");
     expect_reply("\033]10;rgb:1212/3434/5656\033\\");
 
-    write_seq(t, "\033]110\033\\");
+    tt_write_bytes(t, "\033]110\033\\");
     struct wsap_vtcore_theme def;
     wsap_vtcore_theme_default(&def);
     assert(color_of(t, WSAP_VTCORE_COLOR_FG) == def.fg);
@@ -344,11 +297,11 @@ static void test_osc11_set_and_query(void)
 {
     struct wsap_vtcore *t = new_term();
 
-    write_seq(t, "\033]11;#aabbcc\033\\");
+    tt_write_bytes(t, "\033]11;#aabbcc\033\\");
     assert(color_of(t, WSAP_VTCORE_COLOR_BG) == argb(0xAA, 0xBB, 0xCC));
 
     response_len = 0;
-    write_seq(t, "\033]11;?\033\\");
+    tt_write_bytes(t, "\033]11;?\033\\");
     expect_reply("\033]11;rgb:aaaa/bbbb/cccc\033\\");
 
     wsap_vtcore_free(t);
@@ -358,11 +311,11 @@ static void test_osc12_set_and_query(void)
 {
     struct wsap_vtcore *t = new_term();
 
-    write_seq(t, "\033]12;#ff00ff\033\\");
+    tt_write_bytes(t, "\033]12;#ff00ff\033\\");
     assert(view_palette(t, WSAP_VTCORE_PALETTE_CURSOR) == argb(0xFF, 0x00, 0xFF));
 
     response_len = 0;
-    write_seq(t, "\033]12;?\033\\");
+    tt_write_bytes(t, "\033]12;?\033\\");
     expect_reply("\033]12;rgb:ffff/0000/ffff\033\\");
 
     wsap_vtcore_free(t);
@@ -373,7 +326,7 @@ static void test_osc12_query_default(void)
     struct wsap_vtcore_theme theme = light_theme();
     struct wsap_vtcore *t = new_term_with_theme(&theme);
     response_len = 0;
-    write_seq(t, "\033]12;?\033\\");
+    tt_write_bytes(t, "\033]12;?\033\\");
 
     char expected[64];
     uint32_t def = theme.cursor;
@@ -395,7 +348,7 @@ static void test_osc_is_per_terminal(void)
     uint32_t bg = color_of(b, WSAP_VTCORE_COLOR_BG);
     uint32_t c1 = view_palette(b, 1);
 
-    write_seq(a, "\033]4;1;#010203\033\\\033]10;#040506\033\\\033]11;#070809\033\\");
+    tt_write_bytes(a, "\033]4;1;#010203\033\\\033]10;#040506\033\\\033]11;#070809\033\\");
     assert(view_palette(a, 1) == argb(1, 2, 3));
     assert(color_of(a, WSAP_VTCORE_COLOR_FG) == argb(4, 5, 6));
     assert(color_of(a, WSAP_VTCORE_COLOR_BG) == argb(7, 8, 9));
@@ -415,13 +368,7 @@ static void test_osc_is_per_terminal(void)
 
 int main(void)
 {
-    test_parse_hex6();
-    test_parse_hex3();
-    test_parse_bare_hex();
-    test_parse_rgb_colon();
-    test_parse_rgbi();
-    test_parse_whitespace();
-    test_parse_invalid();
+    test_parse();
 
     test_zero_theme_selects_builtin_theme();
     test_theme_option_sets_colors();

@@ -1,46 +1,21 @@
-import json
 import os
 from pathlib import Path
-import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import time
 
-ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'helpers'))
+from headless_sway import ROOT, headless_env, require, stop_process, wait_for, wait_for_debug
 
-def wait_for(predicate, timeout):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return predicate()
-
-def answers(path):
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(3)
-            s.connect(str(path))
-            s.sendall(b'windows\n')
-            return json.loads(s.makefile('rb').readline()).get('ok', False)
-    except (OSError, ValueError):
-        return False
 
 def main():
-    missing = [tool for tool in ('weston', 'Xwayland') if not shutil.which(tool)]
-    if missing:
-        print('SKIP: needs ' + ', '.join(missing))
-        raise SystemExit(77)
+    require('weston', 'Xwayland')
     processes = []
     with tempfile.TemporaryDirectory(prefix='wsap-x11-') as directory:
         work = Path(directory)
         log = (work / 'test.log').open('w+')
-        env = dict(os.environ, XDG_RUNTIME_DIR=directory, WAYLAND_DISPLAY='wsap-test',
-                   WSAP_CONFIG='NONE')
+        env = dict(headless_env(work), WAYLAND_DISPLAY='wsap-test', WSAP_CONFIG='NONE')
         env.pop('LD_PRELOAD', None)
-        env.pop('DISPLAY', None)
         try:
             weston = subprocess.Popen(['weston', '--backend=headless', '--socket=wsap-test',
                                        '--idle-time=0', '--no-config'],
@@ -69,8 +44,7 @@ def main():
                                          '--debug-socket', str(debug)],
                                         env=x11, stdout=log, stderr=log)
             processes.append(terminal)
-            if not wait_for(lambda: answers(debug), 10):
-                raise RuntimeError('the terminal never answered on its debug socket')
+            wait_for_debug(debug)
 
             xwayland.kill()
             xwayland.wait()
@@ -86,14 +60,9 @@ def main():
             raise
         finally:
             for process in reversed(processes):
-                if process.poll() is None:
-                    process.terminate()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                stop_process(process)
             log.close()
+
 
 if __name__ == '__main__':
     main()

@@ -1,4 +1,4 @@
-#include "wsap_vtcore/wsap_vtcore.h"
+#include "term_api.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -85,25 +85,16 @@ static void test_snapshot_can_change_source(void)
     wsap_vtcore_snapshot_free(snapshot);
 }
 
-static bool same_text(const struct wsap_vtcore_snapshot *a, uint32_t ta,
-                      const struct wsap_vtcore_snapshot *b, uint32_t tb)
-{
-    uint32_t ca[32], cb[32];
-    int na = wsap_vtcore_snapshot_cluster(a, ta, ca, 32);
-    int nb = wsap_vtcore_snapshot_cluster(b, tb, cb, 32);
-    return na == nb && na <= 32 && !memcmp(ca, cb, (size_t)na * sizeof(*ca));
-}
-
 /* The row store from wsap_vtcore_snapshot_rows must agree with the row getters,
- * and the snapshot must show what a new snapshot of the same terminal shows. */
-static int expect_rows_match(const struct wsap_vtcore_snapshot *s, struct wsap_vtcore *term)
+ * and the snapshot must show what a fresh snapshot of the same terminal shows. */
+static int expect_rows_match(const struct wsap_vtcore_snapshot *s,
+                             struct wsap_vtcore_snapshot *fresh, struct wsap_vtcore *term)
 {
     const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(s);
     int cols = view->size.x, rows = view->size.y;
     struct wsap_vtcore_snapshot_rows store = wsap_vtcore_snapshot_rows(s);
     assert(store.cells && store.keys && store.top >= 0 && store.top < rows);
-    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
-    assert(fresh && wsap_vtcore_snapshot_update(fresh, term));
+    assert(wsap_vtcore_snapshot_update(fresh, term));
     assert(wsap_vtcore_snapshot_view(fresh)->size.x == cols);
     assert(wsap_vtcore_snapshot_view(fresh)->size.y == rows);
     for (int y = 0; y < rows; y++) {
@@ -117,10 +108,9 @@ static int expect_rows_match(const struct wsap_vtcore_snapshot *s, struct wsap_v
         for (int x = 0; x < cols; x++) {
             assert(row[x].fg == want[x].fg && row[x].bg == want[x].bg);
             assert(row[x].attrs == want[x].attrs && row[x].width == want[x].width);
-            assert(same_text(s, row[x].text, fresh, want[x].text));
+            assert(tt_same_cell_text(s, row[x].text, fresh, want[x].text));
         }
     }
-    wsap_vtcore_snapshot_free(fresh);
     return store.top;
 }
 
@@ -134,7 +124,8 @@ static void test_snapshot_rows_follow_ring(void)
     struct wsap_vtcore_options options = { .size = { .x = 10, .y = 4 }, .scrollback = 100 };
     struct wsap_vtcore *term = wsap_vtcore_new(&options);
     struct wsap_vtcore_snapshot *snapshot = wsap_vtcore_snapshot_new();
-    assert(term && snapshot);
+    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
+    assert(term && snapshot && fresh);
 
     // Scroll one and two lines at a time. The ring start must pass the end.
     bool wrapped = false;
@@ -144,7 +135,7 @@ static void test_snapshot_rows_follow_ring(void)
         snprintf(line, sizeof(line), i % 3 ? "\r\nl%d e\xcc\x81" : "\r\nl%d\r\nm%d", i, i);
         feed(term, line);
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        int top = expect_rows_match(snapshot, term);
+        int top = expect_rows_match(snapshot, fresh, term);
         wrapped |= top < last_top;
         last_top = top;
     }
@@ -153,54 +144,55 @@ static void test_snapshot_rows_follow_ring(void)
     // A scroll, then a resize.
     feed(term, "\r\nbefore");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     assert(wsap_vtcore_resize(term, (struct wsap_vtcore_vector2i){ .x = 12, .y = 6 }));
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     for (int i = 0; i < 9; i++) {
         feed(term, "\r\nafter e\xcc\x81");
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        expect_rows_match(snapshot, term);
+        expect_rows_match(snapshot, fresh, term);
     }
     assert(wsap_vtcore_resize(term, (struct wsap_vtcore_vector2i){ .x = 7, .y = 3 }));
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
 
     // The alternate screen, with scrolls inside it.
     feed(term, "\r\nx\r\ny");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     feed(term, "\033[?1049halt");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     for (int i = 0; i < 5; i++) {
         feed(term, "\r\nalt e\xcc\x81");
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        expect_rows_match(snapshot, term);
+        expect_rows_match(snapshot, fresh, term);
     }
     feed(term, "\033[?1049l");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
 
     // A full repaint after the ring start moved.
     feed(term, "\r\nz");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     feed(term, "\033[2J\033[Hnew e\xcc\x81\r\nrows");
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
 
     // A view scrolled into the history moves through the ring too.
     wsap_vtcore_scroll(term, 4);
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
     for (int i = 0; i < 4; i++) {
         wsap_vtcore_scroll(term, -1);
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        expect_rows_match(snapshot, term);
+        expect_rows_match(snapshot, fresh, term);
     }
 
     wsap_vtcore_free(term);
+    wsap_vtcore_snapshot_free(fresh);
     wsap_vtcore_snapshot_free(snapshot);
 }
 
@@ -220,27 +212,29 @@ static void test_snapshot_rows_after_large_updates(void)
     struct wsap_vtcore_options options = { .size = { .x = 200, .y = 40 }, .scrollback = 100 };
     struct wsap_vtcore *term = wsap_vtcore_new(&options);
     struct wsap_vtcore_snapshot *snapshot = wsap_vtcore_snapshot_new();
-    assert(term && snapshot);
+    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
+    assert(term && snapshot && fresh);
     rewrite_rows(term, 0, 40);
     assert(wsap_vtcore_snapshot_update(snapshot, term));
-    expect_rows_match(snapshot, term);
+    expect_rows_match(snapshot, fresh, term);
 
     for (int round = 0; round < 3; round++) {
         feed(term, "\033[40;1H\r\nscroll e\xcc\x81\r\nagain");
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        assert(expect_rows_match(snapshot, term) != 0);
+        assert(expect_rows_match(snapshot, fresh, term) != 0);
         rewrite_rows(term, 3, 18);
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        expect_rows_match(snapshot, term);
+        expect_rows_match(snapshot, fresh, term);
         feed(term, "\033[40;1H\r\nscroll");
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        assert(expect_rows_match(snapshot, term) != 0);
+        assert(expect_rows_match(snapshot, fresh, term) != 0);
         rewrite_rows(term, 5, 30);
         assert(wsap_vtcore_snapshot_update(snapshot, term));
-        expect_rows_match(snapshot, term);
+        expect_rows_match(snapshot, fresh, term);
     }
 
     wsap_vtcore_free(term);
+    wsap_vtcore_snapshot_free(fresh);
     wsap_vtcore_snapshot_free(snapshot);
 }
 
