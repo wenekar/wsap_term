@@ -188,10 +188,12 @@ int main(void)
     assert(wsap_vtcore_cursor(term).pos.y == 2 && wsap_vtcore_cursor(term).pos.x == 2);
 
     /* Animation: the base frame is red, the second frame green. Playback
-     * advances on the app clock and stops when it runs out of loops. */
+     * advances on the app clock and stops when it runs out of loops.
+     * q=2 suppresses the replies. The tty would echo them into the grid at
+     * an arbitrary later time. */
     feed(term, "\033c\033_Ga=T,f=24,s=1,v=1,i=60,z=40,c=1,C=1,q=2;/wAA\033\\"
-               "\033_Ga=f,f=24,i=60,s=1,v=1,z=40;AP8A\033\\"
-               "\033_Ga=a,i=60,z=40,s=3,v=3\033\\");
+               "\033_Ga=f,f=24,i=60,s=1,v=1,z=40,q=2;AP8A\033\\"
+               "\033_Ga=a,i=60,z=40,s=3,v=3,q=2\033\\");
     terminal_prepare(terminal, 1000);
     struct terminal_frame_source anim;
     assert(terminal_frame_source(terminal, 1000, &anim));

@@ -421,10 +421,12 @@ int main(void)
     assert(length > 50000 * 10);
     char small[11];
     struct timespec start, end;
-    clock_gettime(CLOCK_MONOTONIC, &start);
+    /* CPU time leaves out the time that the thread waits for a core on a busy
+     * machine. */
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &start);
     size_t copied = wui_tk_accessibility_node_text_read(node, length / 2, small,
                                                     sizeof(small));
-    clock_gettime(CLOCK_MONOTONIC, &end);
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &end);
     double ms = (double)(end.tv_sec - start.tv_sec) * 1000.0 +
                 (double)(end.tv_nsec - start.tv_nsec) / 1000000.0;
     assert(copied > 0);
