@@ -1011,11 +1011,8 @@ int main(void)
     menu_level_fresh_bounds_test(one);
     focused_menu_level_key_test(one);
     menu_level_pointer_consumed_test(one);
-    /* Run before menu_hover_reaches_parent_test(): wui_tk preserves submenu
-     * selection across wui_tk_list_set_items(), so reopening the same submenu
-     * steps from the prior index instead of resetting to item 0. */
-    inline_submenu_holds_focus_test(one);
     menu_hover_reaches_parent_test(one);
+    inline_submenu_holds_focus_test(one);
     close_window(a.app, one);
 
     wui_tk_yasl_window *scrolled = open_tabs(a.app, viewport, 1, false);
