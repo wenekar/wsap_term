@@ -194,14 +194,23 @@ bool wsap_vtcore_sc_extend_cluster(struct wsap_vtcore *t, uint32_t cp, int klass
     int span = (prev->flags & CELL_WIDE) && x + 1 < t->cols ? 2 : 1;
     struct cell cell = *prev;
     int width = cluster_width(cps, len, &cell.flags);
+    int right = (srow->flags & RF_LINE_SIZE) ? line_last_col(t->cols)
+                : (t->lr_margin_mode && x <= t->right_margin) ? t->right_margin
+                : t->cols - 1;
     t->last_char = handle;
-    if (width == span && (t->edge != EDGE_NONE || t->cursor_x == x + span)) {
+    if (width == span && x + span <= right + 1 &&
+        (t->edge != EDGE_NONE || t->cursor_x == x + span)) {
         cell.c = handle;
         write_cell_span(row, x, cell, span);
         srow->flags |= RF_CLUSTER;
         srow->version++;
-        if (t->edge != EDGE_NONE)
+        if (x + span <= right) {
+            t->cursor_x = x + span;
+            t->edge = EDGE_NONE;
+        } else {
+            t->cursor_x = right;
             sc_reach_margin(t);
+        }
         return true;
     }
     if (srow->len == x + span) {
