@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <wui_tk/geom.h>
+#include "terminal/internal.h"
 #include "terminal/selection.h"
 #include "term_api.h"
 
@@ -40,11 +41,6 @@ static void click(struct text_selection *s, struct wsap_vtcore *t, int x, int y,
     ptr(s, t, x, y, right, WUI_TK_PTR_RELEASE, time_ms + 10);
 }
 
-static bool pointer_selects_text(struct wsap_vtcore *t)
-{
-    struct wsap_vtcore_modes modes = wsap_vtcore_modes(t);
-    return modes.mouse == WSAP_VTCORE_MOUSE_OFF && !modes.alternate;
-}
 static void selected_text(struct wsap_vtcore *t, const char *expected)
 {
     char *text = wsap_vtcore_selection_text(t);
@@ -154,9 +150,11 @@ static void alternate_test(struct wsap_vtcore *t)
 {
     feed(t, "\033[2J\033[Hhistory\n\n\n\n\033[Hshell\033[25Ghidden\033[2;3H\033[31m");
     int history = tt_history(t);
-    assert(pointer_selects_text(t));
-    feed(t, "\033[?1049h\033[?25l\033[?1000hAPP\033[?1049h");
-    assert(!pointer_selects_text(t));
+    assert(terminal_pointer_selects_text(t));
+    feed(t, "\033[?1049h\033[?25l");
+    assert(terminal_pointer_selects_text(t));
+    feed(t, "\033[?1000hAPP\033[?1049h");
+    assert(!terminal_pointer_selects_text(t));
     assert(tt_cell(t, 0, 0)->text == 'A');
     feed(t, "\n\n\n\n\n\033[2J");
     assert(tt_history(t) == 0);
@@ -165,7 +163,7 @@ static void alternate_test(struct wsap_vtcore *t)
     bool resized = tt_resize(t, 35, 5);
     assert(resized);
     feed(t, "\033[?1000l\033[?1049lZ");
-    assert(pointer_selects_text(t) && wsap_vtcore_cursor(t).visible);
+    assert(terminal_pointer_selects_text(t) && wsap_vtcore_cursor(t).visible);
 
     assert(tt_cell(t, 0, 1)->text == 's' && tt_cell(t, 24, 1)->text == 'h');
     assert(tt_cell(t, 2, 2)->text == 'Z');

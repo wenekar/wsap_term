@@ -1959,7 +1959,7 @@ static int mode_get(const struct model *m, int mode, bool priv)
     case 7: return m->autowrap;
     case 47: case 1047: case 1049: return m->alternate;
     case 69: return 0;
-    case 9: case 1000: case 1001: case 1002: case 1003: return m->mouse == mode;
+    case 9: case 1000: case 1002: case 1003: return m->mouse == mode;
     case 1005: case 1006: case 1015: case 1016: return m->mouse_enc == mode;
     default: return -1;
     }
@@ -2001,7 +2001,7 @@ static void mode_set(struct model *m, int mode, bool on, bool priv)
     case 47: case 1047: case 1049:
         set_alternate(m, on, mode);
         break;
-    case 9: case 1000: case 1001: case 1002: case 1003:
+    case 9: case 1000: case 1002: case 1003:
         m->mouse = on ? mode : 0;
         break;
     case 1005: case 1006: case 1015: case 1016:

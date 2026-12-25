@@ -206,6 +206,34 @@ static void check_failure_recovery(void)
     close(fds[0]); close(fds[1]);
 }
 
+static void check_paste_over_limit(void)
+{
+    int fds[2];
+    assert(pipe_nonblocking_cloexec(fds) == 0);
+    struct yasl_loop *loop = yasl_loop_create();
+    assert(loop);
+    struct session_write_queue queue = {0};
+    assert(session_write_queue_bind(&queue, loop, fds[1]));
+
+    size_t len = (size_t)WUI_TK_TEXT_LIMIT_INPUT + 1;
+    char *text = malloc(len);
+    assert(text);
+    memset(text, 'p', len);
+    for (int bracketed = 0; bracketed <= 1; bracketed++) {
+        errno = 0;
+        assert(!session_write_queue_push_paste(&queue, text, len, bracketed != 0));
+        assert(errno == EMSGSIZE);
+        char byte;
+        assert(read(fds[0], &byte, 1) < 0 && errno == EAGAIN);
+    }
+
+    free(text);
+    session_write_queue_destroy(&queue);
+    yasl_loop_destroy(loop);
+    close(fds[0]);
+    close(fds[1]);
+}
+
 static void check_maximum_paste(void)
 {
     char *text = malloc(WUI_TK_TEXT_LIMIT_INPUT);
@@ -321,6 +349,7 @@ int main(void)
     check_paste("\r\n\r\n\n\t", 6, false, NULL, "\r\r\r\t", 4, false);
     check_paste("\033\003\177", 3, true, "ok", "ok", 2, false);
     check_maximum_paste();
+    check_paste_over_limit();
     check_whole_event();
     check_reuse_and_atomic_rejection();
     check_failure_recovery();

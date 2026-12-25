@@ -4,7 +4,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "helpers/app_fixture.h"
@@ -171,6 +173,79 @@ static wui_tk_rect2i preedit_box(wui_tk_yasl_window *w, struct terminal *t)
     }
     assert(false);
     return (wui_tk_rect2i){0};
+}
+
+/* input-18: a paste above WUI_TK_TEXT_LIMIT_INPUT notifies the user and writes nothing.
+ * Checks wui_tk_platform_notify() via a PATH-prepended notify-send stub because
+ * struct terminal_host has no notification callback field on HEAD. */
+static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd)
+{
+#ifndef __linux__
+    (void)content;
+    (void)read_fd;
+    return true;
+#else
+    const char *base = getenv("TMPDIR");
+    if (!base || !base[0])
+        base = ".";
+    char dir[512];
+    int dn = snprintf(dir, sizeof(dir), "%s/wsap-notify-XXXXXX", base);
+    assert(dn > 0 && (size_t)dn < sizeof(dir));
+    assert(mkdtemp(dir));
+
+    char script[560];
+    char marker[560];
+    snprintf(script, sizeof(script), "%s/notify-send", dir);
+    snprintf(marker, sizeof(marker), "%s/called", dir);
+
+    FILE *fp = fopen(script, "w");
+    assert(fp);
+    fprintf(fp, "#!/bin/sh\nprintf '%%s\\n' \"$*\" > '%s'\n", marker);
+    assert(fclose(fp) == 0);
+    assert(chmod(script, 0755) == 0);
+
+    const char *old_path = getenv("PATH");
+    char *saved_path = old_path ? strdup(old_path) : NULL;
+    size_t new_len = strlen(dir) + 1 + (saved_path ? strlen(saved_path) : 0) + 1;
+    char *new_path = malloc(new_len);
+    assert(new_path);
+    snprintf(new_path, new_len, "%s:%s", dir, saved_path ? saved_path : "");
+    assert(setenv("PATH", new_path, 1) == 0);
+    free(new_path);
+
+    size_t over = (size_t)WUI_TK_TEXT_LIMIT_INPUT + 1;
+    char *big = malloc(over);
+    assert(big);
+    memset(big, 'x', over);
+    terminal_paste(content, big, over);
+    free(big);
+
+    char extra[1];
+    assert(read(read_fd, extra, sizeof(extra)) == -1 && errno == EAGAIN);
+
+    bool notified = false;
+    for (int i = 0; i < 30; i++) {
+        if (access(marker, F_OK) == 0) {
+            notified = true;
+            break;
+        }
+        usleep(10000);
+    }
+
+    if (saved_path) {
+        assert(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    } else {
+        unsetenv("PATH");
+    }
+    unlink(marker);
+    unlink(script);
+    rmdir(dir);
+
+    if (!notified)
+        fprintf(stderr, "FAIL input-18 paste-over-limit-notify: notify-send was not invoked\n");
+    return notified;
+#endif
 }
 
 int main(void)
@@ -622,6 +697,8 @@ int main(void)
         close(moved_fds[1]);
     }
 
+    bool paste_notify_ok = paste_over_limit_notifies_test(content, fds[0]);
+
     wui_tk_yasl_window_close(other);
     wui_tk_yasl_window_close(w);
     test_app_fini(&app);
@@ -629,5 +706,5 @@ int main(void)
     close(other_fds[1]);
     close(fds[0]);
     close(fds[1]);
-    return 0;
+    return paste_notify_ok ? 0 : 1;
 }

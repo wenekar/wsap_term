@@ -52,6 +52,25 @@ static void expect_at(const char *s, int line)
 }
 #define expect(s) expect_at(s, __LINE__)
 
+static void fprint_hex(FILE *f, const char *s, size_t len)
+{
+    for (size_t i = 0; i < len; i++)
+        fprintf(f, "%s%02x", i ? " " : "", (unsigned char)s[i]);
+}
+
+static void expect_bytes_at(const char *s, size_t len, int line)
+{
+    if (out_len != len || memcmp(out, s, len)) {
+        fprintf(stderr, "line %d: expected [%zu: ", line, len);
+        fprint_hex(stderr, s, len);
+        fprintf(stderr, "], got [%zu: ", out_len);
+        fprint_hex(stderr, out, out_len);
+        fprintf(stderr, "]\n");
+        abort();
+    }
+}
+#define expect_bytes(s, len) expect_bytes_at(s, len, __LINE__)
+
 static void test_newline_mode(void)
 {
     struct wsap_vtcore *t = wsap_vtcore_new(NULL);
@@ -71,9 +90,365 @@ static void test_newline_mode(void)
     wsap_vtcore_free(t);
 }
 
+static void test_keypad_numlock_and_decckm(void)
+{
+    mode(0);
+    K(.key = WSAP_VTCORE_KEY_KP_BEGIN); expect("\033[E");
+    m.app_cursor = true;
+    K(.key = WSAP_VTCORE_KEY_KP_BEGIN); expect("\033OE");
+
+    struct wsap_vtcore *t = wsap_vtcore_new(NULL);
+    assert(t);
+    assert(wsap_vtcore_feed(t, "\033=", 2, 0));
+    m = wsap_vtcore_modes(t);
+    K(.key = WSAP_VTCORE_KEY_KP_1, .keypad = WSAP_VTCORE_KEY_KP_1,
+      .codepoint = '1', .base = '1', .text = '1', .mods = WSAP_VTCORE_MOD_NUM);
+    expect("1");
+    K(.key = WSAP_VTCORE_KEY_KP_1, .keypad = WSAP_VTCORE_KEY_KP_1,
+      .codepoint = '1', .base = '1', .text = '1');
+    expect("\033Oq");
+    K(.key = WSAP_VTCORE_KEY_KP_ENTER, .keypad = WSAP_VTCORE_KEY_KP_ENTER,
+      .mods = WSAP_VTCORE_MOD_NUM);
+    expect("\r");
+
+    assert(wsap_vtcore_feed(t, "\033[>1u", 5, 0));
+    m = wsap_vtcore_modes(t);
+    K(.key = WSAP_VTCORE_KEY_KP_ADD, .keypad = WSAP_VTCORE_KEY_KP_ADD,
+      .codepoint = '+', .base = '+', .text = '+');
+    expect("+");
+    wsap_vtcore_free(t);
+}
+
+static void test_ctrl_symbols_and_altgr(void)
+{
+    static const struct { uint32_t cp; char want; } table[] = {
+        { '`', 0x00 }, { '~', 0x1e },
+        { '1', '1'  }, { '!', '!'  },
+        { '2', 0x00 }, { '@', 0x00 },
+        { '3', 0x1b }, { '#', '#'  },
+        { '4', 0x1c }, { '$', '$'  },
+        { '5', 0x1d }, { '%', '%'  },
+        { '6', 0x1e }, { '^', 0x1e },
+        { '7', 0x1f }, { '&', '&'  },
+        { '8', 0x7f }, { '*', '*'  },
+        { '9', '9'  }, { '(', '('  },
+        { '0', '0'  }, { ')', ')'  },
+        { '-', 0x1f }, { '_', 0x1f },
+        { '=', '='  }, { '+', '+'  },
+        { '[', 0x1b }, { '{', 0x1b },
+        { ']', 0x1d }, { '}', 0x1d },
+        { '\\', 0x1c }, { '|', 0x1c },
+        { ';', ';'  }, { ':', ':'  },
+        { '\'', '\'' }, { '"', '"' },
+        { ',', ','  }, { '<', '<'  },
+        { '.', '.'  }, { '>', '>'  },
+        { '/', 0x1f }, { '?', 0x7f },
+    };
+    mode(0);
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        char want[2] = { '\033', table[i].want };
+        typed(table[i].cp, WSAP_VTCORE_MOD_CTRL);
+        expect_bytes(&table[i].want, 1);
+        typed(table[i].cp, WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT);
+        expect_bytes(want, 2);
+    }
+
+    static const struct { uint32_t cp, base; char want; } altgr[] = {
+        { '[',  '8', 0x1b },
+        { ']',  '9', 0x1d },
+        { '\\', '-', 0x1c },
+        { '{',  '7', 0x1b },
+        { '}',  '0', 0x1d },
+        { '@',  'q', 0x00 },
+    };
+    for (size_t i = 0; i < sizeof(altgr) / sizeof(altgr[0]); i++) {
+        K(.codepoint = altgr[i].cp, .base = altgr[i].base, .mods = WSAP_VTCORE_MOD_CTRL);
+        expect_bytes(&altgr[i].want, 1);
+    }
+}
+
+struct mok_bytes {
+    const char *data;
+    size_t len;
+};
+
+#define B(s) { (s), sizeof(s) - 1 }
+
+struct mok_row {
+    enum wsap_vtcore_key key;
+    uint32_t cp;
+    uint32_t shifted;
+    struct mok_bytes want[7];
+};
+
+static const unsigned mok_mods[7] = {
+    0,
+    WSAP_VTCORE_MOD_SHIFT,
+    WSAP_VTCORE_MOD_ALT,
+    WSAP_VTCORE_MOD_ALT | WSAP_VTCORE_MOD_SHIFT,
+    WSAP_VTCORE_MOD_CTRL,
+    WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_SHIFT,
+    WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT,
+};
+
+static void check_mok_table(const char *label, const char *setup,
+                            const struct mok_row *rows, size_t count)
+{
+    struct wsap_vtcore *t = wsap_vtcore_new(NULL);
+    assert(t);
+    if (setup && *setup)
+        assert(wsap_vtcore_feed(t, setup, strlen(setup), 0));
+    st = (struct wsap_vtcore_keyboard_state){0};
+    m = wsap_vtcore_modes(t);
+    for (size_t r = 0; r < count; r++) {
+        for (size_t c = 0; c < 7; c++) {
+            if (!rows[r].want[c].data)
+                continue;
+            unsigned mods = mok_mods[c];
+            uint32_t text = rows[r].cp;
+            if ((mods & WSAP_VTCORE_MOD_SHIFT) && rows[r].shifted)
+                text = rows[r].shifted;
+            K(.key = rows[r].key, .codepoint = rows[r].cp, .shifted = rows[r].shifted,
+              .base = rows[r].cp, .text = text, .mods = mods);
+            if (out_len != rows[r].want[c].len ||
+                memcmp(out, rows[r].want[c].data, out_len)) {
+                fprintf(stderr, "%s row %zu mod %zu (0x%x): expected [%zu: ",
+                        label, r, c, mods, rows[r].want[c].len);
+                fprint_hex(stderr, rows[r].want[c].data, rows[r].want[c].len);
+                fprintf(stderr, "], got [%zu: ", out_len);
+                fprint_hex(stderr, out, out_len);
+                fprintf(stderr, "]\n");
+                abort();
+            }
+        }
+    }
+    wsap_vtcore_free(t);
+}
+
+static void test_modify_other_keys(void)
+{
+    static const struct mok_row level0[] = {
+        { WSAP_VTCORE_KEY_ESCAPE, 0, 0,
+          { B("\033"), B("\033"), B("\033\033"), B("\033\033"), B("\033"), B("\033"), B("\033\033") } },
+        { WSAP_VTCORE_KEY_TAB, 0, 0,
+          { B("\t"), B("\033[Z"), B("\033\t"), B("\033[Z"), B("\t"), B("\033[Z"), B("\033\t") } },
+        { WSAP_VTCORE_KEY_RETURN, 0, 0,
+          { B("\r"), B("\r"), B("\033\r"), B("\033\r"), B("\r"), B("\r"), B("\033\r") } },
+        { WSAP_VTCORE_KEY_BACKSPACE, 0, 0,
+          { B("\177"), B("\177"), B("\033\177"), B("\033\177"), B("\010"), B("\010"), B("\033\010") } },
+        { WSAP_VTCORE_KEY_NONE, ' ', ' ',
+          { B(" "), B(" "), B("\033 "), B("\033 "), B("\0"), B("\0"), B("\033\0") } },
+        { WSAP_VTCORE_KEY_NONE, 'a', 'A',
+          { {0}, B("A"), B("\033a"), B("\033A"), B("\001"), B("\001"), B("\033\001") } },
+        { WSAP_VTCORE_KEY_NONE, 'i', 'I',
+          { {0}, B("I"), B("\033i"), B("\033I"), B("\t"), B("\t"), B("\033\t") } },
+        { WSAP_VTCORE_KEY_NONE, 'm', 'M',
+          { {0}, B("M"), B("\033m"), B("\033M"), B("\r"), B("\r"), B("\033\r") } },
+        { WSAP_VTCORE_KEY_NONE, '[', '{',
+          { {0}, B("{"), B("\033["), B("\033{"), B("\033"), B("\033"), B("\033\033") } },
+        { WSAP_VTCORE_KEY_NONE, '/', '?',
+          { {0}, B("?"), B("\033/"), B("\033?"), B("\037"), B("\177"), B("\033\037") } },
+        { WSAP_VTCORE_KEY_NONE, ';', ':',
+          { {0}, B(":"), B("\033;"), B("\033:"), B(";"), B(":"), B("\033;") } },
+        { WSAP_VTCORE_KEY_NONE, '1', '!',
+          { {0}, B("!"), B("\0331"), B("\033!"), B("1"), B("!"), B("\0331") } },
+        { WSAP_VTCORE_KEY_NONE, '2', '@',
+          { {0}, B("@"), B("\0332"), B("\033@"), B("\0"), B("\0"), B("\033\0") } },
+        { WSAP_VTCORE_KEY_NONE, '6', '^',
+          { {0}, B("^"), B("\0336"), B("\033^"), B("\036"), B("\036"), B("\033\036") } },
+        { WSAP_VTCORE_KEY_NONE, '9', '(',
+          { {0}, B("("), B("\0339"), B("\033("), B("9"), B("("), B("\0339") } },
+    };
+    static const struct mok_row level0_decbkm[] = {
+        { WSAP_VTCORE_KEY_BACKSPACE, 0, 0,
+          { B("\010"), B("\010"), B("\033\010"), B("\033\010"), B("\177"), B("\177"), B("\033\177") } },
+    };
+    static const struct mok_row level1[] = {
+        { WSAP_VTCORE_KEY_ESCAPE, 0, 0,
+          { B("\033"), B("\033"), B("\033\033"), B("\033\033"), B("\033"), B("\033"), B("\033\033") } },
+        { WSAP_VTCORE_KEY_TAB, 0, 0,
+          { B("\t"), B("\033[Z"), B("\033\t"), B("\033[Z"),
+            B("\033[27;5;9~"), B("\033[27;6;9~"), B("\033[27;7;9~") } },
+        { WSAP_VTCORE_KEY_RETURN, 0, 0,
+          { B("\r"), B("\033[27;2;13~"), B("\033\r"), B("\033[27;4;13~"),
+            B("\033[27;5;13~"), B("\033[27;6;13~"), B("\033[27;7;13~") } },
+        { WSAP_VTCORE_KEY_BACKSPACE, 0, 0,
+          { B("\177"), B("\177"), B("\033\177"), B("\033\177"), B("\010"), B("\010"), B("\033\010") } },
+        { WSAP_VTCORE_KEY_NONE, ' ', ' ',
+          { B(" "), B(" "), B("\033 "), B("\033 "), B("\0"), B("\0"), B("\033\0") } },
+        { WSAP_VTCORE_KEY_NONE, 'a', 'A',
+          { {0}, B("A"), B("\033a"), B("\033A"), B("\001"), B("\001"), B("\033\001") } },
+        { WSAP_VTCORE_KEY_NONE, 'i', 'I',
+          { {0}, B("I"), B("\033i"), B("\033I"), B("\t"), B("\t"), B("\033\t") } },
+        { WSAP_VTCORE_KEY_NONE, 'm', 'M',
+          { {0}, B("M"), B("\033m"), B("\033M"), B("\r"), B("\r"), B("\033\r") } },
+        { WSAP_VTCORE_KEY_NONE, '[', '{',
+          { {0}, B("{"), B("\033["), B("\033{"), B("\033"), B("\033"), B("\033\033") } },
+        { WSAP_VTCORE_KEY_NONE, '/', '?',
+          { {0}, B("?"), B("\033/"), B("\033?"), B("\037"), B("\177"), B("\033\037") } },
+        { WSAP_VTCORE_KEY_NONE, ';', ':',
+          { {0}, B(":"), B("\033;"), B("\033:"),
+            B("\033[27;5;59~"), B("\033[27;6;58~"), B("\033[27;7;59~") } },
+        { WSAP_VTCORE_KEY_NONE, '1', '!',
+          { {0}, B("!"), B("\0331"), B("\033!"),
+            B("\033[27;5;49~"), B("\033[27;6;33~"), B("\033[27;7;49~") } },
+        { WSAP_VTCORE_KEY_NONE, '2', '@',
+          { {0}, B("@"), B("\0332"), B("\033@"), B("\0"), B("\0"), B("\033\0") } },
+        { WSAP_VTCORE_KEY_NONE, '6', '^',
+          { {0}, B("^"), B("\0336"), B("\033^"), B("\036"), B("\036"), B("\033\036") } },
+        { WSAP_VTCORE_KEY_NONE, '9', '(',
+          { {0}, B("("), B("\0339"), B("\033("),
+            B("\033[27;5;57~"), B("\033[27;6;40~"), B("\033[27;7;57~") } },
+    };
+    static const struct mok_row level2[] = {
+        { WSAP_VTCORE_KEY_ESCAPE, 0, 0,
+          { B("\033"), B("\033[27;2;27~"), B("\033[27;3;27~"), B("\033[27;4;27~"),
+            B("\033[27;5;27~"), B("\033[27;6;27~"), B("\033[27;7;27~") } },
+        { WSAP_VTCORE_KEY_TAB, 0, 0,
+          { B("\t"), B("\033[Z"), B("\033[27;3;9~"), B("\033[27;4;9~"),
+            B("\033[27;5;9~"), B("\033[27;6;9~"), B("\033[27;7;9~") } },
+        { WSAP_VTCORE_KEY_RETURN, 0, 0,
+          { B("\r"), B("\033[27;2;13~"), B("\033[27;3;13~"), B("\033[27;4;13~"),
+            B("\033[27;5;13~"), B("\033[27;6;13~"), B("\033[27;7;13~") } },
+        { WSAP_VTCORE_KEY_BACKSPACE, 0, 0,
+          { B("\177"), B("\033[27;2;127~"), B("\033[27;3;127~"), B("\033[27;4;127~"),
+            B("\010"), B("\033[27;6;8~"), B("\033[27;7;8~") } },
+        { WSAP_VTCORE_KEY_NONE, ' ', ' ',
+          { B(" "), B("\033[27;2;32~"), B("\033[27;3;32~"), B("\033[27;4;32~"),
+            B("\033[27;5;32~"), B("\033[27;6;32~"), B("\033[27;7;32~") } },
+        { WSAP_VTCORE_KEY_NONE, 'a', 'A',
+          { {0}, B("\033[27;2;65~"), B("\033[27;3;97~"), B("\033[27;4;65~"),
+            B("\033[27;5;97~"), B("\033[27;6;65~"), B("\033[27;7;97~") } },
+        { WSAP_VTCORE_KEY_NONE, 'i', 'I',
+          { {0}, B("\033[27;2;73~"), B("\033[27;3;105~"), B("\033[27;4;73~"),
+            B("\033[27;5;105~"), B("\033[27;6;73~"), B("\033[27;7;105~") } },
+        { WSAP_VTCORE_KEY_NONE, 'm', 'M',
+          { {0}, B("\033[27;2;77~"), B("\033[27;3;109~"), B("\033[27;4;77~"),
+            B("\033[27;5;109~"), B("\033[27;6;77~"), B("\033[27;7;109~") } },
+        { WSAP_VTCORE_KEY_NONE, '[', '{',
+          { {0}, B("\033[27;2;123~"), B("\033[27;3;91~"), B("\033[27;4;123~"),
+            B("\033[27;5;91~"), B("\033[27;6;123~"), B("\033[27;7;91~") } },
+        { WSAP_VTCORE_KEY_NONE, '/', '?',
+          { {0}, B("?"), B("\033[27;3;47~"), B("\033[27;4;63~"),
+            B("\033[27;5;47~"), B("\033[27;6;63~"), B("\033[27;7;47~") } },
+        { WSAP_VTCORE_KEY_NONE, ';', ':',
+          { {0}, B(":"), B("\033[27;3;59~"), B("\033[27;4;58~"),
+            B("\033[27;5;59~"), B("\033[27;6;58~"), B("\033[27;7;59~") } },
+        { WSAP_VTCORE_KEY_NONE, '1', '!',
+          { {0}, B("!"), B("\033[27;3;49~"), B("\033[27;4;33~"),
+            B("\033[27;5;49~"), B("\033[27;6;33~"), B("\033[27;7;49~") } },
+        { WSAP_VTCORE_KEY_NONE, '2', '@',
+          { {0}, B("\033[27;2;64~"), B("\033[27;3;50~"), B("\033[27;4;64~"),
+            B("\033[27;5;50~"), B("\033[27;6;64~"), B("\033[27;7;50~") } },
+        { WSAP_VTCORE_KEY_NONE, '6', '^',
+          { {0}, B("\033[27;2;94~"), B("\033[27;3;54~"), B("\033[27;4;94~"),
+            B("\033[27;5;54~"), B("\033[27;6;94~"), B("\033[27;7;54~") } },
+        { WSAP_VTCORE_KEY_NONE, '9', '(',
+          { {0}, B("("), B("\033[27;3;57~"), B("\033[27;4;40~"),
+            B("\033[27;5;57~"), B("\033[27;6;40~"), B("\033[27;7;57~") } },
+    };
+    static const struct mok_row format1[] = {
+        { WSAP_VTCORE_KEY_ESCAPE, 0, 0,
+          { B("\033"), B("\033[27;2u"), B("\033[27;3u"), B("\033[27;4u"),
+            B("\033[27;5u"), B("\033[27;6u"), B("\033[27;7u") } },
+        { WSAP_VTCORE_KEY_TAB, 0, 0,
+          { B("\t"), B("\033[Z"), B("\033[9;3u"), B("\033[9;4u"),
+            B("\033[9;5u"), B("\033[9;6u"), B("\033[9;7u") } },
+        { WSAP_VTCORE_KEY_RETURN, 0, 0,
+          { B("\r"), B("\033[13;2u"), B("\033[13;3u"), B("\033[13;4u"),
+            B("\033[13;5u"), B("\033[13;6u"), B("\033[13;7u") } },
+        { WSAP_VTCORE_KEY_BACKSPACE, 0, 0,
+          { B("\177"), B("\033[127;2u"), B("\033[127;3u"), B("\033[127;4u"),
+            B("\010"), B("\033[8;6u"), B("\033[8;7u") } },
+        { WSAP_VTCORE_KEY_NONE, ' ', ' ',
+          { B(" "), B("\033[32;2u"), B("\033[32;3u"), B("\033[32;4u"),
+            B("\033[32;5u"), B("\033[32;6u"), B("\033[32;7u") } },
+        { WSAP_VTCORE_KEY_NONE, 'a', 'A',
+          { B("a"), B("\033[65;2u"), B("\033[97;3u"), B("\033[65;4u"),
+            B("\033[97;5u"), B("\033[65;6u"), B("\033[97;7u") } },
+        { WSAP_VTCORE_KEY_NONE, '1', '!',
+          { B("1"), B("!"), B("\033[49;3u"), B("\033[33;4u"),
+            B("\033[49;5u"), B("\033[33;6u"), B("\033[49;7u") } },
+    };
+    static const struct mok_row functional[] = {
+        { WSAP_VTCORE_KEY_UP, 0, 0,
+          { B("\033[A"), B("\033[1;2A"), B("\033[1;3A"), B("\033[1;4A"),
+            B("\033[1;5A"), B("\033[1;6A"), B("\033[1;7A") } },
+        { WSAP_VTCORE_KEY_F1, 0, 0,
+          { B("\033OP"), B("\033[1;2P"), B("\033[1;3P"), B("\033[1;4P"),
+            B("\033[1;5P"), B("\033[1;6P"), B("\033[1;7P") } },
+        { WSAP_VTCORE_KEY_F5, 0, 0,
+          { B("\033[15~"), B("\033[15;2~"), B("\033[15;3~"), B("\033[15;4~"),
+            B("\033[15;5~"), B("\033[15;6~"), B("\033[15;7~") } },
+        { WSAP_VTCORE_KEY_DELETE, 0, 0,
+          { B("\033[3~"), B("\033[3;2~"), B("\033[3;3~"), B("\033[3;4~"),
+            B("\033[3;5~"), B("\033[3;6~"), B("\033[3;7~") } },
+    };
+
+    check_mok_table("level0", "\033[>4;0m", level0, sizeof(level0) / sizeof(level0[0]));
+    check_mok_table("level0-decbkm", "\033[?67h", level0_decbkm,
+                    sizeof(level0_decbkm) / sizeof(level0_decbkm[0]));
+    check_mok_table("level1", "\033[>4;1m", level1, sizeof(level1) / sizeof(level1[0]));
+    check_mok_table("level2", "\033[>4;2m", level2, sizeof(level2) / sizeof(level2[0]));
+    check_mok_table("format1", "\033[>4;2m\033[>4;1f", format1,
+                    sizeof(format1) / sizeof(format1[0]));
+    check_mok_table("func-level0", "\033[>4;0m", functional,
+                    sizeof(functional) / sizeof(functional[0]));
+    check_mok_table("func-level1", "\033[>4;1m", functional,
+                    sizeof(functional) / sizeof(functional[0]));
+    check_mok_table("func-level2", "\033[>4;2m", functional,
+                    sizeof(functional) / sizeof(functional[0]));
+}
+
+static void test_menu_and_f13_to_f24(void)
+{
+    static const struct { enum wsap_vtcore_key key; const char *want; } keys[] = {
+        { WSAP_VTCORE_KEY_MENU, "\033[29~" },
+        { WSAP_VTCORE_KEY_F13, "\033[1;2P" },
+        { WSAP_VTCORE_KEY_F14, "\033[1;2Q" },
+        { WSAP_VTCORE_KEY_F15, "\033[1;2R" },
+        { WSAP_VTCORE_KEY_F16, "\033[1;2S" },
+        { WSAP_VTCORE_KEY_F17, "\033[15;2~" },
+        { WSAP_VTCORE_KEY_F18, "\033[17;2~" },
+        { WSAP_VTCORE_KEY_F19, "\033[18;2~" },
+        { WSAP_VTCORE_KEY_F20, "\033[19;2~" },
+        { WSAP_VTCORE_KEY_F21, "\033[20;2~" },
+        { WSAP_VTCORE_KEY_F22, "\033[21;2~" },
+        { WSAP_VTCORE_KEY_F23, "\033[23;2~" },
+        { WSAP_VTCORE_KEY_F24, "\033[24;2~" },
+    };
+    mode(0);
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        K(.key = keys[i].key);
+        expect_bytes(keys[i].want, strlen(keys[i].want));
+    }
+}
+
+static void test_paste_direction_marks(void)
+{
+    static const char kept[] = "a\u200eb\u200fc\u061cd\ufeffe";
+    static const char stripped[] = "a\u202a\u202b\u202c\u202d\u202eb\u2066\u2067\u2068\u2069c";
+    char buf[sizeof(stripped) + WSAP_VTCORE_PASTE_EXTRA];
+    struct wsap_vtcore_modes plain = {0};
+
+    struct wsap_vtcore_input_result r =
+        wsap_vtcore_input_encode_paste(&plain, kept, sizeof(kept) - 1, buf, sizeof(buf));
+    assert(r.status == WSAP_VTCORE_INPUT_BYTES && r.len == sizeof(kept) - 1);
+    assert(!memcmp(buf, kept, r.len));
+
+    r = wsap_vtcore_input_encode_paste(&plain, stripped, sizeof(stripped) - 1, buf, sizeof(buf));
+    assert(r.status == WSAP_VTCORE_INPUT_BYTES && r.len == 3);
+    assert(!memcmp(buf, "abc", 3));
+}
+
 int main(void)
 {
     test_newline_mode();
+    test_keypad_numlock_and_decckm();
+    test_ctrl_symbols_and_altgr();
+    test_modify_other_keys();
+    test_menu_and_f13_to_f24();
+    test_paste_direction_marks();
     mode(0);
     K(.key = WSAP_VTCORE_KEY_UP); expect("\033[A");
     K(.key = WSAP_VTCORE_KEY_HOME); expect("\033[H");
@@ -123,7 +498,7 @@ int main(void)
     K(.key = WSAP_VTCORE_KEY_RETURN, .mods = WSAP_VTCORE_MOD_ALT); expect("\033\r");
     K(.key = WSAP_VTCORE_KEY_TAB, .mods = WSAP_VTCORE_MOD_ALT); expect("\033\t");
     K(.key = WSAP_VTCORE_KEY_TAB, .mods = WSAP_VTCORE_MOD_ALT | WSAP_VTCORE_MOD_SHIFT); expect("\033[Z");
-    K(.key = WSAP_VTCORE_KEY_ESCAPE, .mods = WSAP_VTCORE_MOD_ALT); expect("\033");
+    K(.key = WSAP_VTCORE_KEY_ESCAPE, .mods = WSAP_VTCORE_MOD_ALT); expect("\033\033");
 
     K(.key = WSAP_VTCORE_KEY_LEFT, .mods = WSAP_VTCORE_MOD_ALT); expect("\033[1;3D");
 
@@ -195,6 +570,9 @@ int main(void)
     K(.key = WSAP_VTCORE_KEY_ISO_LEVEL5_SHIFT); expect("\033[57454;1u");
     K(.key = WSAP_VTCORE_KEY_CAPS_LOCK); expect("\033[57358;65u");
 
+    mode(15);
+    K(.key = WSAP_VTCORE_KEY_ISO_LEVEL3_SHIFT); expect("\033[57453;1u");
+
     mode(1 | 2 | 4);
     K(.key = WSAP_VTCORE_KEY_CAPS_LOCK); expect("");
     K(.key = WSAP_VTCORE_KEY_CAPS_LOCK, .action = WSAP_VTCORE_KEY_RELEASE); expect("");
@@ -237,7 +615,7 @@ int main(void)
     K(.codepoint = 0x05D1, .base = 'c', .mods = WSAP_VTCORE_MOD_CTRL); expect("\003");
     K(.codepoint = 0x0445, .base = '[', .mods = WSAP_VTCORE_MOD_CTRL); expect("\033");
     K(.codepoint = 0x0445, .base = '[', .mods = WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT);
-    expect("\033");
+    expect("\033\033");
     K(.codepoint = 0x0441, .base = 'c', .mods = WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT);
     expect("\033\003");
     typed(0x0441, 0); expect("\xd1\x81");
@@ -305,6 +683,7 @@ int main(void)
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_PRESS, .mods = WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_ALT);
     expect("\033[M\040\043\042");
     MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_RELEASE); expect("");
+    MOUSE(2, 1, .kind = WSAP_VTCORE_MOUSE_SCROLL, .button = WSAP_VTCORE_MOUSE_WHEEL_UP); expect("");
 
     /* Alternate scroll (mode 1007): on the alternate screen without mouse
      * reports, the wheel sends one cursor key for each line. */

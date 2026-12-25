@@ -126,6 +126,30 @@ if dev_terminfo_targets.length() > 0 and system == 'linux'
     endif
 endif
 
+if tic.found() and system == 'linux'
+    infocmp = find_program('infocmp', native: true, required: false)
+    if infocmp.found()
+        terminfo_keys_helper = executable(
+            'terminfo-keys-helper',
+            'pty/terminfo_keys_helper.c',
+            c_args: test_c_args,
+            dependencies: [term_dep],
+        )
+        test(
+            'terminfo-keys-test',
+            python,
+            args: [
+                files('pty/terminfo_keys_test.py'),
+                tic.full_path(),
+                infocmp.full_path(),
+                files('../assets/terminfo/wsap_term.terminfo'),
+                terminfo_keys_helper,
+            ],
+            suite: ['unit'],
+        )
+    endif
+endif
+
 # The Objective-C tests are standalone: a link group renames main through
 # c_args, which an Objective-C source does not receive. The window cadence test
 # drives a real Cocoa window and its Metal layer.

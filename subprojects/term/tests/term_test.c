@@ -1911,7 +1911,7 @@ static void test_saved_modes(void)
 static void test_mode_reports(void)
 {
     static const int priv[] = {
-        1, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1001, 1002, 1003, 1004,
+        1, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1002, 1003, 1004,
         1005, 1006, 1007, 1015, 1016, 1045, 1047, 1049, 2004, 2026, 2031,
     };
     struct report_log rl;
@@ -1940,6 +1940,8 @@ static void test_mode_reports(void)
      * zero. */
     write_seq(t, "\033[?1048h\033[?1048$p\033[?9999$p\033[9999$p");
     assert(logged(&rl, "\033[?1048;2$y\033[?9999;0$y\033[9999;0$y"));
+    write_seq(t, "\033[?1001h\033[?1001$p");
+    assert(logged(&rl, "\033[?1001;0$y"));
 
     /* DECNKM (mode 66) is the keypad mode of DECKPAM and DECKPNM. */
     write_seq(t, "\033=\033[?66$p\033>\033[?66$p");
@@ -4003,6 +4005,51 @@ static void test_line_size_resize(void)
     wsap_vtcore_free(t);
 }
 
+static void test_modify_other_keys(void)
+{
+    struct report_log rl;
+    struct wsap_vtcore *t = report_term(20, 4, &rl);
+
+    write_seq(t, "\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;0m\033[>4;0f"));
+
+    write_seq(t, "\033[>4;1m\033[?4m");
+    assert(logged(&rl, "\033[>4;1m"));
+    write_seq(t, "\033[>4;2m\033[?4m");
+    assert(logged(&rl, "\033[>4;2m"));
+    write_seq(t, "\033[>4;9m\033[?4m");
+    assert(logged(&rl, "\033[>4;2m"));
+
+    write_seq(t, "\033[>4;1f\033[>4g");
+    assert(logged(&rl, "\033[>4;1f"));
+    write_seq(t, "\033[>4;2f\033[>4g");
+    assert(logged(&rl, "\033[>4;0f"));
+
+    /* Requests for resources other than 4 produce no reply and keep resource 4. */
+    write_seq(t, "\033[>4;2m\033[>4;1f\033[>1;0m\033[?1m\033[>1g\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;2m\033[>4;1f"));
+
+    /* Both screens share the modifyOtherKeys level and format. */
+    write_seq(t, "\033[?1049h\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;2m\033[>4;1f"));
+    write_seq(t, "\033[>4;1m\033[>4;0f\033[?1049l\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;1m\033[>4;0f"));
+
+    write_seq(t, "\033[>4;2m\033[>4m\033[?4m");
+    assert(logged(&rl, "\033[>4;0m"));
+    write_seq(t, "\033[>4;2m\033[>m\033[?4m");
+    assert(logged(&rl, "\033[>4;0m"));
+    write_seq(t, "\033[>4;2m\033[>4n\033[?4m");
+    assert(logged(&rl, "\033[>4;0m"));
+
+    write_seq(t, "\033[>4;2m\033[>4;1f\033[!p\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;0m\033[>4;0f"));
+    write_seq(t, "\033[>4;2m\033[>4;1f\033c\033[?4m\033[>4g");
+    assert(logged(&rl, "\033[>4;0m\033[>4;0f"));
+
+    wsap_vtcore_free(t);
+}
+
 int main(void)
 {
     test_line_size_controls();
@@ -4110,6 +4157,7 @@ int main(void)
     test_rectangle_blink_conceal();
     test_unimplemented_da_features();
     test_keyboard_negotiation();
+    test_modify_other_keys();
     test_resize_reflow();
     test_resize_exposes_blank_rows();
     test_prompt_resize();
@@ -4218,6 +4266,12 @@ int main(void)
     assert(wsap_vtcore_modes(t).mouse_encoding == WSAP_VTCORE_MOUSE_ENC_SGR);
     write_seq(t, "\033[?1003h");
     assert(wsap_vtcore_modes(t).mouse == WSAP_VTCORE_MOUSE_ANY);
+    write_seq(t, "\033[?1015l");
+    assert(wsap_vtcore_modes(t).mouse_encoding == WSAP_VTCORE_MOUSE_ENC_SGR);
+    write_seq(t, "\033[?1005l");
+    assert(wsap_vtcore_modes(t).mouse_encoding == WSAP_VTCORE_MOUSE_ENC_SGR);
+    write_seq(t, "\033[?1016l");
+    assert(wsap_vtcore_modes(t).mouse_encoding == WSAP_VTCORE_MOUSE_ENC_SGR);
     write_seq(t, "\033[?1006l");
     assert(wsap_vtcore_modes(t).mouse_encoding == WSAP_VTCORE_MOUSE_ENC_X10);
     write_seq(t, "\033[?1015h");
