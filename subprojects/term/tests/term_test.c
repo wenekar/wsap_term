@@ -264,6 +264,29 @@ static void test_esc_control_strings_and_designators(void)
     wsap_vtcore_free(t);
 }
 
+static void test_ignored_control_strings_utf8_0x9c(void)
+{
+    static const char *const intros[] = { "\033X", "\033^", "\033_" };
+    for (size_t i = 0; i < sizeof(intros) / sizeof(intros[0]); i++) {
+        char seq[64];
+        /* U+201C encodes as E2 80 9C; byte 0x9C must not terminate the string. */
+        int n = snprintf(seq, sizeof(seq), "%sa\xe2\x80\x9c" "b\033\\ok", intros[i]);
+        assert(n > 0 && (size_t)n < sizeof(seq));
+
+        struct wsap_vtcore *t = tt_new(20, 2);
+        assert(t);
+        tt_write(t, seq, (size_t)n);
+        assert(row_is(t, 0, "ok"));
+        wsap_vtcore_free(t);
+
+        t = tt_new(20, 2);
+        assert(t);
+        write_seq(t, seq);
+        assert(row_is(t, 0, "ok"));
+        wsap_vtcore_free(t);
+    }
+}
+
 static void test_random_read_boundaries(void)
 {
     static const char embedded[] =
@@ -1630,8 +1653,8 @@ static void test_title_stack(void)
     write_seq(t, "\033[22t\033]2;one\007\033[23t");
     assert(logged(&rl, "<one><>"));
 
-    /* Ps 0, 1, and 2 use the same title. Ps 3 and a stack index do nothing. */
-    write_seq(t, "\033]0;one\007\033[22;0t\033]2;two\007\033[22;1t\033]1;three\007\033[22;2t");
+    /* Ps 0, 1, and 2 push and pop the window title. Ps 3 and a stack index do nothing. */
+    write_seq(t, "\033]0;one\007\033[22;0t\033]2;two\007\033[22;1t\033]2;three\007\033[22;2t");
     assert(logged(&rl, "<one><two><three>"));
     write_seq(t, "\033[22;3t\033[23;3t\033[22;0;1t\033[23;0;1t");
     assert(logged(&rl, ""));
@@ -1655,14 +1678,14 @@ static void test_title_stack(void)
     write_seq(t, "\033[22t\033c\033[23t");
     assert(logged(&rl, ""));
 
-    /* The core keeps the first 4096 bytes of a title, and cuts at a whole character. */
-    char *long_title = malloc(5000 + 16);
+    /* The core keeps at most 1024 bytes of a title and truncates on a UTF-8 boundary. */
+    char *long_title = malloc(2000 + 16);
     assert(long_title);
     memcpy(long_title, "\033]2;", 4);
-    memset(long_title + 4, 'x', 4095);
-    strcpy(long_title + 4 + 4095, "\xc3\xa9tail\007\033[22t\033]2;b\007\033[23t");
+    memset(long_title + 4, 'x', 1023);
+    strcpy(long_title + 4 + 1023, "\xc3\xa9tail\007\033[22t\033]2;b\007\033[23t");
     tt_puts(t, long_title);
-    assert(rl.title_len == 4095);
+    assert(rl.title_len == 1023);
     free(long_title);
     wsap_vtcore_free(t);
 
@@ -4085,6 +4108,7 @@ int main(void)
     test_lnm_mode_alone_is_not_sticky();
     test_newline_policy_survives_reset();
     test_esc_control_strings_and_designators();
+    test_ignored_control_strings_utf8_0x9c();
     test_string_payloads();
     test_recycled_scrollback_blanks();
     test_scroll_view_clamps_extreme_deltas();
@@ -4615,7 +4639,7 @@ int main(void)
     write_seq(t, "\033]2;Second Title\033\\");
     assert(!strcmp(title, "Second Title"));
     write_seq(t, "\033]1;Icon Name\007");
-    assert(!strcmp(title, "Icon Name"));
+    assert(!strcmp(title, "Second Title"));
     wsap_vtcore_free(t);
 
     t = tt_new(20, 4);

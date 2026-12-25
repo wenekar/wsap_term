@@ -616,6 +616,51 @@ static void history_epoch_follows_rewrites(void)
     wsap_vtcore_free(term);
 }
 
+static void long_open_line_followed_by_short_lines(void)
+{
+    enum { COLS = 80, ROWS = 24, FIRST = 2949 };
+    static char first_chunk[FIRST], second_chunk[2048], want[FIRST + 64];
+    for (int i = 0; i < FIRST; i++)
+        first_chunk[i] = (char)('a' + i % 26);
+
+    int second_len = snprintf(second_chunk, sizeof(second_chunk), "REST-OF-THE-LINE\r\n");
+    while (second_len < 1200)
+        second_len += snprintf(second_chunk + second_len,
+                               sizeof(second_chunk) - (size_t)second_len,
+                               "next line %d\r\n", second_len);
+    int want_len = snprintf(want, sizeof(want), "%.*sREST-OF-THE-LINE\n", FIRST, first_chunk);
+    assert(want_len > 0 && (size_t)want_len < sizeof(want));
+
+    struct wsap_vtcore_options opt = { .size = { .x = COLS, .y = ROWS }, .scrollback = 10000 };
+    struct wsap_vtcore *whole = wsap_vtcore_new(&opt);
+    struct wsap_vtcore *bytes = wsap_vtcore_new(&opt);
+    assert(whole && bytes);
+
+    assert(wsap_vtcore_feed(whole, first_chunk, FIRST, 0));
+    assert(wsap_vtcore_feed(whole, second_chunk, (size_t)second_len, 0));
+    for (int i = 0; i < ROWS; i++)
+        assert(wsap_vtcore_feed(whole, "\r\n", 2, 0));
+
+    for (int i = 0; i < FIRST; i++)
+        assert(wsap_vtcore_feed(bytes, first_chunk + i, 1, 0));
+    for (int i = 0; i < second_len; i++)
+        assert(wsap_vtcore_feed(bytes, second_chunk + i, 1, 0));
+    for (int i = 0; i < ROWS; i++) {
+        assert(wsap_vtcore_feed(bytes, "\r", 1, 0));
+        assert(wsap_vtcore_feed(bytes, "\n", 1, 0));
+    }
+
+    char *hw = wsap_vtcore_history_text(whole, 100000);
+    char *hb = wsap_vtcore_history_text(bytes, 100000);
+    assert(hw && hb);
+    assert(!strncmp(hw, want, (size_t)want_len));
+    assert(!strcmp(hw, hb));
+    wsap_vtcore_text_free(hw);
+    wsap_vtcore_text_free(hb);
+    wsap_vtcore_free(whole);
+    wsap_vtcore_free(bytes);
+}
+
 int main(void)
 {
     unicode_and_selection();
@@ -631,6 +676,7 @@ int main(void)
     scrollback_small_option();
     multi_line_batch_history();
     crlf_stream_lines();
+    long_open_line_followed_by_short_lines();
     wide_row_count();
     wide_rewrap_rows();
     wide_resize_stream();

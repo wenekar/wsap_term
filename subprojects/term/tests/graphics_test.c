@@ -252,10 +252,40 @@ static void test_history_anchors(void)
     wsap_vtcore_free(t);
 }
 
+static void test_kitty_frame_chunk_and_delete_number(void)
+{
+    struct receiver r = {0};
+    struct wsap_vtcore *t = graphics_term(&r);
+    wsap_vtcore_set_graphics(t, receive, &r);
+
+    feed(t, "\033_Ga=f,i=7,f=24,s=2,v=1,m=1;/wAA\033\\");
+    assert(r.calls == 0);
+    expect_reply(&r, "");
+    feed(t, "\033_Ga=f,m=0;AP8A\033\\");
+    assert(r.calls == 1 && r.last.action == WSAP_VTCORE_GRAPHICS_FRAME);
+    assert(r.last.image_id == 7 && r.last.format == WSAP_VTCORE_GRAPHICS_RGB);
+    assert(r.last.size.x == 2 && r.last.size.y == 1 && r.last.len == 6);
+    assert(memcmp(r.pixels, (uint8_t[]){255, 0, 0, 0, 255, 0}, 6) == 0);
+    expect_reply(&r, "\033_Gi=7;OK\033\\");
+
+    feed(t, "\033_Ga=d,d=n,I=12\033\\");
+    assert(r.calls == 2 && r.last.action == WSAP_VTCORE_GRAPHICS_DELETE);
+    assert(r.last.delete_mode == 'n' && r.last.image_number == 12);
+    expect_reply(&r, "\033_Gi=1012,I=12;OK\033\\");
+
+    feed(t, "\033_Ga=d,d=N,I=12\033\\");
+    assert(r.calls == 3 && r.last.action == WSAP_VTCORE_GRAPHICS_DELETE);
+    assert(r.last.delete_mode == 'N' && r.last.image_number == 12);
+    expect_reply(&r, "\033_Gi=1012,I=12;OK\033\\");
+
+    wsap_vtcore_free(t);
+}
+
 int main(void)
 {
     test_history_anchors();
     test_kitty();
+    test_kitty_frame_chunk_and_delete_number();
     test_recovery();
     test_sixel();
     return 0;

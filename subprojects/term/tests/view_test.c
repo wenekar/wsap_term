@@ -712,6 +712,142 @@ static void live_snapshot_ignores_the_view_offset(void)
     wsap_vtcore_free(t);
 }
 
+static void feed_colored_words(struct wsap_vtcore *t, int *word_id, int count)
+{
+    char buf[64];
+    for (int i = 0; i < count; i++, (*word_id)++) {
+        int w = *word_id;
+        int n = snprintf(buf, sizeof(buf), "\033[38;2;%d;%d;%dmword%d ",
+                         w & 255, (w >> 3) & 255, 9, w);
+        assert(wsap_vtcore_feed(t, buf, (size_t)n, 0));
+    }
+}
+
+static void growing_colored_line_page_scroll_matches_fresh(void)
+{
+    struct wsap_vtcore *t = small_history_term(80, 24, 1000);
+    struct wsap_vtcore_snapshot *reused = wsap_vtcore_snapshot_new();
+    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
+    assert(reused && fresh);
+
+    int word_id = 0;
+    assert(wsap_vtcore_feed(t, "\xc3\xa9", 2, 0));
+    feed_colored_words(t, &word_id, 1000);
+    wsap_vtcore_scroll(t, 72);
+    assert(wsap_vtcore_snapshot_update(reused, t));
+
+    feed_colored_words(t, &word_id, 2000);
+    /* Reuse freed heap chunks so runs without ASan or MALLOC_PERTURB_ do not
+     * silently read intact stale bytes from the freed style-run buffer. */
+    void *churn[16];
+    for (size_t i = 0; i < 16; i++) {
+        size_t sz = 1024u << (i / 2);
+        churn[i] = malloc(sz);
+        assert(churn[i]);
+        memset(churn[i], 0x5a, sz);
+    }
+    for (size_t i = 0; i < 16; i++)
+        free(churn[i]);
+    wsap_vtcore_scroll(t, -24);
+    assert(wsap_vtcore_snapshot_update(reused, t));
+    assert(wsap_vtcore_snapshot_update(fresh, t));
+
+    for (int y = 0; y < 24; y++) {
+        const struct wsap_vtcore_cell *a = wsap_vtcore_snapshot_row(reused, y);
+        const struct wsap_vtcore_cell *b = wsap_vtcore_snapshot_row(fresh, y);
+        assert(a && b);
+        for (int x = 0; x < 80; x++) {
+            assert(tt_same_cell_text(reused, a[x].text, fresh, b[x].text));
+            assert(a[x].fg == b[x].fg && a[x].bg == b[x].bg);
+            assert(a[x].attrs == b[x].attrs && a[x].width == b[x].width);
+        }
+    }
+
+    wsap_vtcore_snapshot_free(fresh);
+    wsap_vtcore_snapshot_free(reused);
+    wsap_vtcore_free(t);
+}
+
+static void two_resizes_between_snapshots_match_fresh(void)
+{
+    struct wsap_vtcore *t = small_history_term(24, 6, 100);
+    struct wsap_vtcore_snapshot *reused = wsap_vtcore_snapshot_new();
+    struct wsap_vtcore_snapshot *fresh = wsap_vtcore_snapshot_new();
+    assert(reused && fresh);
+
+    char buf[64];
+    for (int i = 1; i <= 9; i++) {
+        snprintf(buf, sizeof(buf), "old line %d\r\n", i);
+        tt_puts(t, buf);
+    }
+    wsap_vtcore_scroll(t, 4);
+    assert(wsap_vtcore_snapshot_update(reused, t));
+
+    assert(tt_resize(t, 24, 8));
+    tt_puts(t, "\033[H\033[J");
+    for (int i = 1; i <= 8; i++) {
+        snprintf(buf, sizeof(buf), "NEW line %d\r\n", i);
+        tt_puts(t, buf);
+    }
+    assert(tt_resize(t, 24, 6));
+    assert(wsap_vtcore_snapshot_update(reused, t));
+    assert(wsap_vtcore_snapshot_update(fresh, t));
+
+    for (int y = 0; y < 6; y++) {
+        char got[VIEW_TEXT_CAP], want[VIEW_TEXT_CAP];
+        tt_snapshot_row_text(reused, y, got, sizeof(got));
+        tt_snapshot_row_text(fresh, y, want, sizeof(want));
+        assert(!strcmp(got, want));
+        assert(wsap_vtcore_snapshot_row_key(reused, y) ==
+               wsap_vtcore_snapshot_row_key(fresh, y));
+    }
+
+    wsap_vtcore_snapshot_free(fresh);
+    wsap_vtcore_snapshot_free(reused);
+    wsap_vtcore_free(t);
+}
+
+static void feed_mode(struct wsap_vtcore *t, const char *s, size_t len, bool bytewise)
+{
+    if (!bytewise) {
+        assert(wsap_vtcore_feed(t, s, len, 0));
+        return;
+    }
+    for (size_t i = 0; i < len; i++)
+        assert(wsap_vtcore_feed(t, s + i, 1, 0));
+}
+
+static void scroll_after_anchor_eviction_matches_bytewise(void)
+{
+    static char burst[8192];
+    size_t burst_len = 0;
+    for (int i = 0; i < 200; i++) {
+        int n = snprintf(burst + burst_len, sizeof(burst) - burst_len, "more %d\r\n", i);
+        assert(n > 0 && burst_len + (size_t)n < sizeof(burst));
+        burst_len += (size_t)n;
+    }
+
+    int after_burst[2], after_step[2];
+    for (int mode = 0; mode < 2; mode++) {
+        struct wsap_vtcore *t = small_history_term(1, 1, 100);
+        char line[32];
+        for (int i = 0; i < 101; i++) {
+            int n = snprintf(line, sizeof(line), "line %d\r\n", i);
+            feed_mode(t, line, (size_t)n, mode == 1);
+        }
+        wsap_vtcore_scroll(t, 2);
+        feed_mode(t, burst, burst_len, mode == 1);
+        after_burst[mode] = wsap_vtcore_scrollback(t).offset;
+        wsap_vtcore_scroll(t, -1);
+        after_step[mode] = wsap_vtcore_scrollback(t).offset;
+        wsap_vtcore_free(t);
+    }
+
+    assert(after_burst[0] == after_burst[1]);
+    assert(after_step[0] == after_burst[0] - 1);
+    assert(after_step[0] == after_step[1]);
+}
+
 int main(void)
 {
     live_snapshot_ignores_the_view_offset();
@@ -726,6 +862,9 @@ int main(void)
     wrapped_anchor_survives_resize();
     wide_anchor_survives_resize();
     snapshots_agree_after_eviction_and_rewrap();
+    growing_colored_line_page_scroll_matches_fresh();
+    two_resizes_between_snapshots_match_fresh();
+    scroll_after_anchor_eviction_matches_bytewise();
     view_holds_text_while_output_arrives();
     view_at_the_top_keeps_the_oldest_text();
     view_survives_output_larger_than_history();

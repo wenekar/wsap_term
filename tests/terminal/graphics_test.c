@@ -1,7 +1,15 @@
+#define _GNU_SOURCE
+
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <zlib.h>
 
 #include "app/tabs/tabs.h"
 #include <wui_tk/font.h>
@@ -9,6 +17,7 @@
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "session/session.h"
+#include "terminal/graphics.h"
 #include "terminal/render/term_frame.h"
 #include "terminal/render/term_render.h"
 #include "terminal/terminal.h"
@@ -16,9 +25,83 @@
 #include <wui_tk/host_yasl.h>
 #include <wui_tk/view.h>
 
+static void feedn(struct wsap_vtcore *term, const char *s, size_t n)
+{
+    assert(wsap_vtcore_feed(term, s, n, 0));
+}
+
 static void feed(struct wsap_vtcore *term, const char *s)
 {
-    assert(wsap_vtcore_feed(term, s, strlen(s), 0));
+    feedn(term, s, strlen(s));
+}
+
+static size_t read_replies(int fd, char *buf, size_t cap)
+{
+    size_t used = 0;
+    while (used + 1 < cap) {
+        ssize_t n = read(fd, buf + used, cap - 1 - used);
+        if (n > 0) {
+            used += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        assert(n < 0 && errno == EAGAIN);
+        break;
+    }
+    buf[used] = '\0';
+    return used;
+}
+
+static void drain_replies(int fd)
+{
+    char scratch[512];
+    while (read_replies(fd, scratch, sizeof(scratch)) == sizeof(scratch) - 1)
+        ;
+}
+
+static char *encode_b64(const unsigned char *in, size_t n, size_t *out_len)
+{
+    static const char lut[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *out = malloc(((n + 2) / 3) * 4 + 1);
+    assert(out);
+    char *p = out;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = ((unsigned)in[i] << 16) |
+                     (i + 1 < n ? (unsigned)in[i + 1] << 8 : 0u) |
+                     (i + 2 < n ? (unsigned)in[i + 2] : 0u);
+        *p++ = lut[(v >> 18) & 63u];
+        *p++ = lut[(v >> 12) & 63u];
+        *p++ = i + 1 < n ? lut[(v >> 6) & 63u] : '=';
+        *p++ = i + 2 < n ? lut[v & 63u] : '=';
+    }
+    *p = '\0';
+    *out_len = (size_t)(p - out);
+    return out;
+}
+
+static void send_zlib_chunks(struct wsap_vtcore *term, const char *keys,
+                             int w, int h, const char *b64, size_t b64_len)
+{
+    for (size_t at = 0; at < b64_len; at += 4096) {
+        size_t piece = b64_len - at < 4096 ? b64_len - at : 4096;
+        int more = at + piece < b64_len ? 1 : 0;
+        char head[160];
+        int hn = at == 0
+            ? snprintf(head, sizeof(head), "\033_G%s,f=32,o=z,s=%d,v=%d,m=%d;",
+                       keys, w, h, more)
+            : snprintf(head, sizeof(head), "\033_Gm=%d;", more);
+        assert(hn > 0 && (size_t)hn < sizeof(head));
+        feedn(term, head, (size_t)hn);
+        feedn(term, b64 + at, piece);
+        feedn(term, "\033\\", 2);
+    }
+}
+
+static bool case_enabled(const char *only, const char *name)
+{
+    return !only || strcmp(only, name) == 0;
 }
 
 static wui_tk_rect2i paint(struct test_app *app, struct terminal *terminal,
@@ -215,10 +298,302 @@ int main(void)
     grid = paint(&app, terminal, &fb);
     assert(pixel(&fb, grid, 0, 2 * ch) != 0xFFFF0000u);
 
+    int reply_fds[2];
+    assert(pipe(reply_fds) == 0);
+    for (int i = 0; i < 2; i++) {
+        assert(fcntl(reply_fds[i], F_SETFD, FD_CLOEXEC) == 0);
+        assert(fcntl(reply_fds[i], F_SETFL,
+                     fcntl(reply_fds[i], F_GETFL) | O_NONBLOCK) == 0);
+    }
+    struct session *session = terminal_session(terminal);
+    assert(session_write_queue_bind(&session->input_writer, session->loop,
+                                    reply_fds[1]));
+
+    const char *only = getenv("WSAP_GRAPHICS_CASE");
+    int failures = 0;
+
+    /* Earlier checks ended on the alternate screen; return to the main screen
+     * before placing new test images. */
+    feed(term, "\033[?1049l");
+
+    if (case_enabled(only, "boundary-15")) {
+        /* Clear placements with lowercase d=a instead of RIS so named animated
+         * images stay stored while checking animation protocol behavior. */
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H\033[?25l"
+                   "\033_Ga=T,f=24,s=1,v=1,i=80,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=80,f=32,s=1,v=1,c=1,z=1000,q=2;AAAAAA==\033\\"
+                   "\033_Ga=a,i=80,c=2,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 4000);
+        if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+            fprintf(stderr,
+                    "FAIL boundary-15 compose-over-frame-1: pixel=%08x expected=ffff0000\n",
+                    pixel(&fb, grid, 0, 0));
+            failures++;
+        }
+
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H"
+                   "\033_Ga=T,f=24,s=1,v=1,i=81,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=81,f=24,s=1,v=1,z=1000,q=2;AP8A\033\\"
+                   "\033_Ga=f,i=81,f=32,s=1,v=1,c=2,z=1000,q=2;AAAAAA==\033\\"
+                   "\033_Ga=a,i=81,c=3,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 4100);
+        if (pixel(&fb, grid, 0, 0) != 0xFF00FF00u) {
+            fprintf(stderr,
+                    "FAIL boundary-15 compose-over-frame-2: pixel=%08x expected=ff00ff00\n",
+                    pixel(&fb, grid, 0, 0));
+            failures++;
+        }
+
+        /* Omitting z on a=f requests the protocol default gap of 40 ms. */
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H"
+                   "\033_Ga=T,f=24,s=1,v=1,i=82,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=82,f=24,s=1,v=1,q=2;AP8A\033\\"
+                   "\033_Ga=a,i=82,r=1,z=40,q=2\033\\"
+                   "\033_Ga=a,i=82,c=2,s=3,v=1,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5000);
+        uint32_t at_5000 = pixel(&fb, grid, 0, 0);
+        uint64_t next_5000 = terminal_graphics_next_ms(terminal, 5000);
+        grid = paint_at(&app, terminal, &fb, 5020);
+        uint32_t at_5020 = pixel(&fb, grid, 0, 0);
+        grid = paint_at(&app, terminal, &fb, 5045);
+        uint32_t at_5045 = pixel(&fb, grid, 0, 0);
+        if (at_5000 != 0xFF00FF00u || next_5000 != 5040 ||
+            at_5020 != 0xFF00FF00u || at_5045 != 0xFFFF0000u) {
+            fprintf(stderr,
+                    "FAIL boundary-15 default-40ms-gap: at5000=%08x next=%llu at5020=%08x at5045=%08x\n",
+                    at_5000, (unsigned long long)next_5000, at_5020, at_5045);
+            failures++;
+        }
+        feed(term, "\033_Ga=a,i=82,s=1,q=2\033\\");
+
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H"
+                   "\033_Ga=T,f=24,s=1,v=1,i=83,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=83,f=24,s=1,v=1,z=1000,q=2;AP8A\033\\"
+                   "\033_Ga=a,i=83,c=2,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5200);
+        assert(pixel(&fb, grid, 0, 0) == 0xFF00FF00u);
+        feed(term, "\033_Ga=d,d=f,i=83,r=2,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5216);
+        if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+            fprintf(stderr,
+                    "FAIL boundary-15 delete-frame: pixel=%08x expected=ffff0000\n",
+                    pixel(&fb, grid, 0, 0));
+            failures++;
+        }
+
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H"
+                   "\033_Ga=T,f=24,s=1,v=1,I=90,c=1,C=1,q=2;/wAA\033\\");
+        grid = paint_at(&app, terminal, &fb, 5300);
+        assert(pixel(&fb, grid, 0, 0) == 0xFFFF0000u);
+        feed(term, "\033_Ga=d,d=n,I=90,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5316);
+        if (pixel(&fb, grid, 0, 0) == 0xFFFF0000u) {
+            fprintf(stderr, "FAIL boundary-15 delete-by-number-soft (d=n): placement remained visible\n");
+            failures++;
+        }
+        feed(term, "\033_Ga=p,I=90,c=1,C=1,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5332);
+        if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+            fprintf(stderr, "FAIL boundary-15 delete-by-number-soft (d=n): image data was discarded\n");
+            failures++;
+        }
+        feed(term, "\033_Ga=d,d=N,I=90,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5348);
+        if (pixel(&fb, grid, 0, 0) == 0xFFFF0000u) {
+            fprintf(stderr, "FAIL boundary-15 delete-by-number-hard (d=N): placement remained visible\n");
+            failures++;
+        }
+        feed(term, "\033_Ga=p,I=90,c=1,C=1,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 5364);
+        if (pixel(&fb, grid, 0, 0) == 0xFFFF0000u) {
+            fprintf(stderr, "FAIL boundary-15 delete-by-number-hard (d=N): image data survived hard delete\n");
+            failures++;
+        }
+    }
+
+    if (case_enabled(only, "boundary-16")) {
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H\033[?25l"
+                   "\033_Ga=T,f=24,s=1,v=1,i=84,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=84,f=24,s=1,v=1,z=100,q=2;AP8A\033\\"
+                   "\033_Ga=a,i=84,r=1,z=100,q=2\033\\"
+                   "\033_Ga=a,i=84,s=3,v=1,q=2\033\\");
+        grid = paint_at(&app, terminal, &fb, 6000);
+        uint64_t visible_next = terminal_graphics_next_ms(terminal, 6000);
+        if (visible_next <= 6000 || visible_next > 6100) {
+            fprintf(stderr,
+                    "FAIL boundary-16 visible-deadline: next=%llu (expected in (6000, 6100])\n",
+                    (unsigned long long)visible_next);
+            failures++;
+        }
+        feed(term, "\033[?1049h");
+        grid = paint_at(&app, terminal, &fb, 6016);
+        uint64_t hidden_next = terminal_graphics_next_ms(terminal, 6016);
+        if (hidden_next != 0) {
+            fprintf(stderr,
+                    "FAIL boundary-16 hidden-alt-screen: next=%llu (expected 0)\n",
+                    (unsigned long long)hidden_next);
+            failures++;
+        }
+        feed(term, "\033[?1049l");
+        grid = paint_at(&app, terminal, &fb, 6200);
+        uint64_t restored_next = terminal_graphics_next_ms(terminal, 6200);
+        if (restored_next <= 6200 || restored_next > 6300) {
+            fprintf(stderr,
+                    "FAIL boundary-16 restored-main-screen: next=%llu (expected in (6200, 6300])\n",
+                    (unsigned long long)restored_next);
+            failures++;
+        }
+        feed(term, "\033_Ga=a,i=84,s=1,q=2\033\\");
+    }
+
+    if (case_enabled(only, "boundary-2-quota")) {
+        const int dim = 2048;
+        const size_t frame_bytes = (size_t)dim * (size_t)dim * 4u;
+        unsigned char *zeros = calloc(1, frame_bytes);
+        assert(zeros);
+        uLongf zlen = compressBound((uLong)frame_bytes);
+        unsigned char *zbuf = malloc((size_t)zlen);
+        assert(zbuf);
+        assert(compress2(zbuf, &zlen, zeros, (uLong)frame_bytes, 1) == Z_OK);
+        free(zeros);
+        size_t b64_len = 0;
+        char *b64 = encode_b64(zbuf, (size_t)zlen, &b64_len);
+        free(zbuf);
+
+        drain_replies(reply_fds[0]);
+        send_zlib_chunks(term, "a=t,i=73", dim, dim, b64, b64_len);
+        char reply[256];
+        (void)read_replies(reply_fds[0], reply, sizeof(reply));
+        assert(strstr(reply, ";OK") != NULL);
+        size_t decoded_total = frame_bytes;
+        bool got_enospc = false;
+
+        for (int f = 0; f < 6; f++) {
+            drain_replies(reply_fds[0]);
+            send_zlib_chunks(term, "a=f,i=73", dim, dim, b64, b64_len);
+            (void)read_replies(reply_fds[0], reply, sizeof(reply));
+            if (strstr(reply, "ENOSPC") != NULL) {
+                got_enospc = true;
+                break;
+            }
+            assert(strstr(reply, ";OK") != NULL);
+            decoded_total += frame_bytes;
+        }
+        free(b64);
+
+        if (!got_enospc || decoded_total > (64u << 20)) {
+            fprintf(stderr,
+                    "FAIL boundary-2 frame-quota: got_enospc=%d decoded_total=%zu MiB (limit 64 MiB)\n",
+                    got_enospc ? 1 : 0, decoded_total >> 20);
+            failures++;
+        }
+    }
+
+    if (case_enabled(only, "boundary-1")) {
+        static const uint32_t oob_1frame[] = {
+            2u, 2147483648u, 4000000000u, 4294967295u,
+        };
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H\033[?25l"
+                   "\033_Ga=T,f=24,s=1,v=1,i=70,c=1,C=1,q=2;/wAA\033\\");
+        uint64_t t_ms = 7000;
+        for (size_t i = 0; i < sizeof(oob_1frame) / sizeof(oob_1frame[0]); i++) {
+            uint32_t v = oob_1frame[i];
+            char seq[128];
+            char reply[256];
+            const char *const forms[] = {
+                "\033_Ga=a,i=70,r=%u,z=77\033\\",
+                "\033_Ga=a,i=70,c=%u\033\\",
+                "\033_Ga=a,i=70,c=%u,z=77\033\\",
+                "\033_Ga=f,i=70,c=%u,f=32,s=1,v=1;AAAAAA==\033\\",
+            };
+            for (size_t j = 0; j < sizeof(forms) / sizeof(forms[0]); j++) {
+                drain_replies(reply_fds[0]);
+                snprintf(seq, sizeof(seq), forms[j], v);
+                feed(term, seq);
+                (void)read_replies(reply_fds[0], reply, sizeof(reply));
+                if (!strstr(reply, "ENOENT")) {
+                    fprintf(stderr,
+                            "FAIL boundary-1 form=%zu val=%u: reply=\"%s\" (expected ENOENT)\n",
+                            j, v, reply);
+                    failures++;
+                }
+                t_ms += 16;
+                grid = paint_at(&app, terminal, &fb, t_ms);
+                (void)terminal_graphics_next_ms(terminal, t_ms);
+                if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+                    fprintf(stderr,
+                            "FAIL boundary-1 form=%zu val=%u: pixel=%08x expected=ffff0000\n",
+                            j, v, pixel(&fb, grid, 0, 0));
+                    failures++;
+                }
+            }
+        }
+
+        static const uint32_t oob_2frame[] = {
+            3u, 2147483648u, 4000000000u, 4294967295u,
+        };
+        feed(term, "\033_Ga=d,d=a,q=2\033\\\033[H"
+                   "\033_Ga=T,f=24,s=1,v=1,i=75,c=1,C=1,q=2;/wAA\033\\"
+                   "\033_Ga=f,i=75,f=24,s=1,v=1,z=1000,q=2;AP8A\033\\"
+                   "\033_Ga=a,i=75,r=1,z=1000,q=2\033\\"
+                   "\033_Ga=a,i=75,s=3,v=1,q=2\033\\");
+        for (size_t i = 0; i < sizeof(oob_2frame) / sizeof(oob_2frame[0]); i++) {
+            uint32_t v = oob_2frame[i];
+            char seq[128];
+            char reply[256];
+            drain_replies(reply_fds[0]);
+            snprintf(seq, sizeof(seq), "\033_Ga=a,i=75,s=3,v=1,c=%u\033\\", v);
+            feed(term, seq);
+            (void)read_replies(reply_fds[0], reply, sizeof(reply));
+            if (!strstr(reply, "ENOENT")) {
+                fprintf(stderr,
+                        "FAIL boundary-1 playing-c val=%u: reply=\"%s\" (expected ENOENT)\n",
+                        v, reply);
+                failures++;
+            }
+            t_ms += 16;
+            (void)terminal_graphics_next_ms(terminal, t_ms);
+            grid = paint_at(&app, terminal, &fb, t_ms);
+            if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+                fprintf(stderr,
+                        "FAIL boundary-1 playing-c val=%u: pixel=%08x expected=ffff0000\n",
+                        v, pixel(&fb, grid, 0, 0));
+                failures++;
+            }
+        }
+    }
+
+    if (case_enabled(only, "boundary-2-underflow")) {
+        static const char *const cleanup_seqs[] = {
+            "\033_Ga=T,f=24,s=1,v=1,i=71,c=1,C=1,q=2;AP8A\033\\",
+            "\033_Ga=d,d=I,i=71,q=2\033\\",
+            "\033_Ga=d,d=A,q=2\033\\",
+            "\033c",
+        };
+        for (size_t i = 0; i < sizeof(cleanup_seqs) / sizeof(cleanup_seqs[0]); i++) {
+            /* Use a 2x1 (8-byte) extra frame followed by a 1x1 (4-byte) image
+             * so an unaccounted frame subtraction stays wrapped past the quota. */
+            feed(term, "\033c\033[?25l"
+                       "\033_Ga=T,f=32,s=2,v=1,i=71,c=1,C=1,q=2;AAAAAAAAAAA=\033\\"
+                       "\033_Ga=f,f=32,s=2,v=1,i=71,q=2;AAAAAAAAAAA=\033\\");
+            feed(term, cleanup_seqs[i]);
+            feed(term, "\033[H\033_Ga=T,f=24,s=1,v=1,i=72,c=1,C=1,q=2;/wAA\033\\");
+            grid = paint_at(&app, terminal, &fb, 8000 + (uint64_t)i * 16u);
+            if (pixel(&fb, grid, 0, 0) != 0xFFFF0000u) {
+                fprintf(stderr,
+                        "FAIL boundary-2 underflow-step=%zu: pixel=%08x expected=ffff0000\n",
+                        i, pixel(&fb, grid, 0, 0));
+                failures++;
+            }
+        }
+    }
+
     if (history.destroy)
         history.destroy(history.data);
     free(fb.pixels);
     wui_tk_yasl_window_close(win);
     test_app_fini(&app);
-    return 0;
+    close(reply_fds[0]);
+    close(reply_fds[1]);
+    return failures ? 1 : 0;
 }

@@ -248,6 +248,117 @@ static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd
 #endif
 }
 
+static bool menu_has_open_link(wui_tk_yasl_window *w)
+{
+    wui_tk_menu *menu = wui_tk_yasl_ui_menu(w);
+    if (!menu || !wui_tk_menu_is_open(menu))
+        return false;
+    wui_tk_widget *level = wui_tk_menu_level_widget(menu, 0);
+    if (!level)
+        return false;
+    wui_tk_list *list = wui_tk_list_of(wui_tk_widget_child_at(level, 0));
+    if (!list)
+        return false;
+    int32_t count = wui_tk_list_count(list);
+    for (int32_t i = 0; i < count; i++) {
+        const wui_tk_list_item *item = wui_tk_list_item_at(list, i);
+        if (item && item->label && strcmp(item->label, "Open Link") == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool link_scheme_filter_test(wui_tk_yasl_window *w, struct terminal *content)
+{
+    app_tabs_select(w, 0);
+    drain(w);
+    assert(app_tabs_active(w) == content);
+    struct session *session = terminal_session(content);
+    struct wui_tk_surface *ui = wui_tk_yasl_ui_surface(w);
+    static const char links[] =
+        "\033c\033[H"
+        "\033]8;;file:///etc/hostname\033\\FILELINK\033]8;;\033\\\r\n"
+        "\033]8;;https://example.com\033\\HTTPLINK\033]8;;\033\\\r\n";
+    assert(wsap_vtcore_feed(session->term, links, sizeof(links) - 1, 0));
+    terminal_prepare(content, 2000);
+    wui_tk_surface_prepare(ui);
+
+    wui_tk_rect2i vrect = terminal_view_rect(content);
+    const wui_tk_grid_cell_metrics *met = terminal_font_metrics(content);
+    assert(met->cell_w > 0 && met->cell_h > 0);
+
+    wui_tk_vec2i file_pt = {
+        .x = vrect.x + met->cell_w + met->cell_w / 2,
+        .y = vrect.y + met->cell_h / 2,
+    };
+    wui_tk_vec2i https_pt = {
+        .x = vrect.x + met->cell_w + met->cell_w / 2,
+        .y = vrect.y + met->cell_h + met->cell_h / 2,
+    };
+
+    char *file_url = wsap_vtcore_link_at(session->term,
+                                         term_vec_from_geom(terminal_cell_at(content, file_pt)));
+    char *https_url = wsap_vtcore_link_at(session->term,
+                                          term_vec_from_geom(terminal_cell_at(content, https_pt)));
+    assert(file_url && strcmp(file_url, "file:///etc/hostname") == 0);
+    assert(https_url && strcmp(https_url, "https://example.com") == 0);
+    wsap_vtcore_text_free(file_url);
+    wsap_vtcore_text_free(https_url);
+
+    bool ok = true;
+
+    wui_tk_ui_event hover_file = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_MOTION, .pos = file_pt,
+    }, 2010);
+    wui_tk_surface_dispatch(ui, &hover_file);
+    if (content->view.hover_link || wui_tk_surface_cursor(ui) == WUI_TK_CURSOR_HAND) {
+        fprintf(stderr,
+                "FAIL boundary-20 file-link-hover: hover_link=%d cursor=%d (expected no link hover or hand cursor)\n",
+                content->view.hover_link ? 1 : 0, (int)wui_tk_surface_cursor(ui));
+        ok = false;
+    }
+
+    wui_tk_ui_event rclick_file = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_PRESS,
+        .pos = file_pt,
+        .button = WUI_TK_POINTER_BUTTON_SECONDARY,
+    }, 2020);
+    assert(wui_tk_surface_dispatch(ui, &rclick_file));
+    if (menu_has_open_link(w)) {
+        fprintf(stderr,
+                "FAIL boundary-20 file-link-menu: context menu offered \"Open Link\" for file:// URL\n");
+        ok = false;
+    }
+    wui_tk_yasl_menu_close(w);
+    wui_tk_surface_prepare(ui);
+
+    wui_tk_ui_event hover_https = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_MOTION, .pos = https_pt,
+    }, 2030);
+    wui_tk_surface_dispatch(ui, &hover_https);
+    if (!content->view.hover_link || wui_tk_surface_cursor(ui) != WUI_TK_CURSOR_HAND) {
+        fprintf(stderr,
+                "FAIL boundary-20 https-link-hover: hover_link=%d cursor=%d (expected link hover and hand cursor)\n",
+                content->view.hover_link ? 1 : 0, (int)wui_tk_surface_cursor(ui));
+        ok = false;
+    }
+
+    wui_tk_ui_event rclick_https = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_PRESS,
+        .pos = https_pt,
+        .button = WUI_TK_POINTER_BUTTON_SECONDARY,
+    }, 2040);
+    assert(wui_tk_surface_dispatch(ui, &rclick_https));
+    if (!menu_has_open_link(w)) {
+        fprintf(stderr,
+                "FAIL boundary-20 https-link-menu: context menu omitted \"Open Link\" for https:// URL\n");
+        ok = false;
+    }
+    wui_tk_yasl_menu_close(w);
+    wui_tk_surface_prepare(ui);
+    return ok;
+}
+
 int main(void)
 {
     struct test_app app;
@@ -698,6 +809,7 @@ int main(void)
     }
 
     bool paste_notify_ok = paste_over_limit_notifies_test(content, fds[0]);
+    bool link_scheme_ok = link_scheme_filter_test(w, content);
 
     wui_tk_yasl_window_close(other);
     wui_tk_yasl_window_close(w);
@@ -706,5 +818,5 @@ int main(void)
     close(other_fds[1]);
     close(fds[0]);
     close(fds[1]);
-    return paste_notify_ok ? 0 : 1;
+    return (paste_notify_ok && link_scheme_ok) ? 0 : 1;
 }

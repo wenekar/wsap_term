@@ -533,6 +533,61 @@ static void test_dcs_abort_esc(void)
     wsap_vtcore_free(t);
 }
 
+struct large_reply_capture {
+    char head[16];
+    char tail[16];
+    size_t len;
+    int calls;
+};
+
+static void capture_large_reply(void *ud, const char *data, size_t len)
+{
+    struct large_reply_capture *cap = ud;
+    cap->len = len;
+    cap->calls++;
+    size_t h = len < sizeof(cap->head) ? len : sizeof(cap->head);
+    if (h)
+        memcpy(cap->head, data, h);
+    if (len >= 2)
+        memcpy(cap->tail, data + len - 2, 2);
+}
+
+static void test_xtgettcap_reply_limit(void)
+{
+    enum { NAMES = 100000 };
+    const char name[] = "544e";
+    const size_t entry_max = strlen(";544e=777361705f7674636f7265");
+    size_t req_cap = 4 + (size_t)NAMES * 5 + 4;
+    char *req = malloc(req_cap);
+    assert(req);
+    size_t pos = 0;
+    memcpy(req, "\033P+q", 4);
+    pos = 4;
+    for (int i = 0; i < NAMES; i++) {
+        if (i)
+            req[pos++] = ';';
+        memcpy(req + pos, name, 4);
+        pos += 4;
+    }
+    memcpy(req + pos, "\033\\", 2);
+    pos += 2;
+
+    struct large_reply_capture cap = {0};
+    struct wsap_vtcore *t = tt_new_opts(80, 24, &(struct wsap_vtcore_callbacks){
+        .ud = &cap,
+        .reply = capture_large_reply,
+    });
+    assert(t);
+    assert(wsap_vtcore_feed(t, req, pos, 0));
+    free(req);
+
+    assert(cap.calls == 1);
+    assert(cap.len > 7 && cap.len <= 4096 + entry_max + 2);
+    assert(!memcmp(cap.head, "\033P1+r", 5));
+    assert(!memcmp(cap.tail, "\033\\", 2));
+    wsap_vtcore_free(t);
+}
+
 int main(void)
 {
     test_decrqss_sgr();
@@ -543,6 +598,7 @@ int main(void)
     test_xtgettcap();
     test_xtgettcap_multi();
     test_xtgettcap_malformed();
+    test_xtgettcap_reply_limit();
     test_xtsettcap();
     test_xtgetxres();
     test_decrsps_cir();

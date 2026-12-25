@@ -1,11 +1,15 @@
+#define _POSIX_C_SOURCE 200809L
 #include "term_api.h"
 #include "wsap_vtcore/unicode/unicode.h"
+#include "wsap_vtcore/unicode/utf8.h"
 #include <assert.h>
+#include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static void write_seq(struct wsap_vtcore *t, const char *s)
 {
@@ -20,10 +24,12 @@ static void capture_reply(void *ud, const char *s, size_t len)
 }
 
 static char title[256];
+static int title_count;
 static void capture_title(void *ud, const char *s)
 {
     (void)ud;
     snprintf(title, sizeof(title), "%s", s ? s : "");
+    title_count++;
 }
 
 static char clip_sel[16];
@@ -119,6 +125,7 @@ static void reset_captures(void)
 {
     reply[0] = 0;
     title[0] = clip_sel[0] = clip_data[0] = notify_title[0] = notify_body[0] = 0;
+    title_count = 0;
     clip_len = 0;
     clip_count = 0;
     notify_count = 0;
@@ -190,7 +197,6 @@ static void test_osc52(void)
     write_seq(t, "\033]52;c;?\007");
     write_seq(t, "\033]52;c;!!!invalid!!!\007");
     write_seq(t, "\033]52;aGVsbG8=\007");
-    write_seq(t, "\033]52;;aGVsbG8=\007");
     /* Bad padding and bad symbols are not decoded. */
     write_seq(t, "\033]52;c;Y===\007");
     write_seq(t, "\033]52;c;YQ=\007");
@@ -234,20 +240,86 @@ static void test_osc52(void)
     tt_write(t, named, 85);
     assert(clip_count == 0);
 
-    /* A payload above 100 KiB is ignored. */
+    wsap_vtcore_free(t);
+}
+
+static void test_osc52_empty_selection(void)
+{
+    struct wsap_vtcore *t = osc_test_term();
     reset_captures();
+    write_seq(t, "\033]52;;aGVsbG8=\007");
+    assert(clip_count == 1 && !strcmp(clip_sel, "c"));
+    assert(clip_len == 5 && !memcmp(clip_data, "hello", 5));
+    wsap_vtcore_free(t);
+}
+
+struct large_clip_capture {
+    char sel[16];
+    char *data;
+    size_t len;
+    int count;
+};
+
+static void capture_large_clip(void *ud, const char *sel, const char *data, size_t len)
+{
+    struct large_clip_capture *cap = ud;
+    snprintf(cap->sel, sizeof(cap->sel), "%s", sel ? sel : "");
+    free(cap->data);
+    cap->data = malloc(len ? len : 1);
+    assert(cap->data);
+    if (len)
+        memcpy(cap->data, data, len);
+    cap->len = len;
+    cap->count++;
+}
+
+static size_t base64_encode(const unsigned char *in, size_t len, char *out)
+{
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < len) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < len) v |= (unsigned)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = i + 1 < len ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = i + 2 < len ? tbl[v & 63] : '=';
+    }
+    return o;
+}
+
+static void test_osc52_large_payload(void)
+{
+    enum { PAYLOAD_LEN = 1024 * 1024 };
+    struct large_clip_capture cap = {0};
+    struct wsap_vtcore *t = tt_new_opts(80, 24, &(struct wsap_vtcore_callbacks){
+        .ud = &cap,
+        .clipboard = capture_large_clip,
+    });
+    assert(t);
+
+    unsigned char *raw = malloc(PAYLOAD_LEN);
+    size_t max_enc = ((size_t)PAYLOAD_LEN + 2) / 3 * 4;
     static const char intro[] = "\033]52;c;";
     size_t intro_len = sizeof(intro) - 1;
-    size_t seq_len = intro_len + 140000 + 1;
-    char *seq = malloc(seq_len);
-    assert(seq);
-    memcpy(seq, intro, intro_len);
-    memset(seq + intro_len, 'A', 140000);
-    seq[seq_len - 1] = '\007';
-    assert(wsap_vtcore_feed(t, seq, seq_len, 0));
-    free(seq);
-    assert(clip_count == 0);
+    char *seq = malloc(intro_len + max_enc + 2);
+    assert(raw && seq);
 
+    for (size_t i = 0; i < PAYLOAD_LEN; i++)
+        raw[i] = (unsigned char)((i * 37u + 13u) & 0xffu);
+    memcpy(seq, intro, intro_len);
+    size_t enc_len = base64_encode(raw, PAYLOAD_LEN, seq + intro_len);
+    seq[intro_len + enc_len] = '\007';
+
+    assert(wsap_vtcore_feed(t, seq, intro_len + enc_len + 1, 0));
+    assert(cap.count == 1 && !strcmp(cap.sel, "c"));
+    assert(cap.len == PAYLOAD_LEN && cap.data && !memcmp(cap.data, raw, PAYLOAD_LEN));
+
+    free(cap.data);
+    free(seq);
+    free(raw);
     wsap_vtcore_free(t);
 }
 
@@ -356,32 +428,30 @@ static void link_line(struct wsap_vtcore *t, int n)
 static void test_osc8_capacity(void)
 {
     struct wsap_vtcore *t = tt_new(8, 3);
-    assert(t && wsap_vtcore_set_scrollback_limit(t, 8190));
+    assert(t && wsap_vtcore_set_scrollback_limit(t, 20000));
 
-    /* Two printed rows remain on screen. The first two overflows occur
-     * before the oldest reference is evicted. Existing URIs still work. */
-    for (int i = 0; i < 8192; ++i)
+    /* More links occupy the screen and scrollback than the style table stores.
+     * The newest lines preserve their links, while the oldest lines lose theirs. */
+    for (int i = 0; i < 12288; ++i)
         link_line(t, i);
-    assert_link(t, 0, 0, "file:///entry/8190");
-    assert_link(t, 0, 1, NULL);
-    assert(tt_cell(t, 0, 1)->text == 'X');
-    tt_puts(t, "\033]8;;file:///entry/5\033\\Y\033]8;;\033\\");
-    assert_link(t, 0, 2, "file:///entry/5");
-    link_line(t, 8192);
-    assert_link(t, 1, 1, NULL);
-    link_line(t, 8193);
-    assert_link(t, 0, 1, "file:///entry/8193");
-
-    /* Evicting one line must never redirect another row to its replacement. */
-    for (int i = 8194; i < 12288; ++i)
-        link_line(t, i);
+    assert_link(t, 0, 0, "file:///entry/12286");
     assert_link(t, 0, 1, "file:///entry/12287");
-    wsap_vtcore_scroll_to(t, tt_history(t));
-    assert_link(t, 0, 0, "file:///entry/4096");
-    wsap_vtcore_scroll_to(t, 4096);
-    assert_link(t, 0, 0, "file:///entry/8190");
-    assert_link(t, 0, 1, NULL);
-    assert_link(t, 0, 2, "file:///entry/5");
+    int total = tt_history(t), without = 0;
+    bool kept = false;
+    for (int offset = total; offset > 0; --offset) {
+        char want[64], *url;
+        wsap_vtcore_scroll_to(t, offset);
+        assert(tt_view_cell(t, 0, 0)->text == 'X');
+        url = tt_link_at(t, 0, 0);
+        /* Each row preserves its own link or has none, and no unlinked row
+         * follows a row whose link remained. */
+        snprintf(want, sizeof(want), "file:///entry/%d", total - offset);
+        assert(url ? !strcmp(url, want) : !kept);
+        kept |= url != NULL;
+        without += !url;
+        free(url);
+    }
+    assert(without > 0 && without <= 12288 - 8191 + 1024);
     wsap_vtcore_scroll_to(t, 0);
 
     tt_puts(t, "\033[3J");
@@ -424,13 +494,13 @@ static void test_osc_misc(void)
     struct wsap_vtcore *t = osc_test_term();
     reset_captures();
 
-    write_seq(t, "\033]7;file://host/home/user/proj\007");
+    write_seq(t, "\033]7;file://localhost/home/user/proj\007");
     assert(text_is(wsap_vtcore_cwd, t, "/home/user/proj"));
 
     write_seq(t, "\033]7;file:///a%20b\033\\");
     assert(text_is(wsap_vtcore_cwd, t, "/a b"));
 
-    const char *bulk = "\033]7;file://h/bulk%20dir\007";
+    const char *bulk = "\033]7;file://localhost/bulk%20dir\007";
     tt_write(t, bulk, strlen(bulk));
     assert(text_is(wsap_vtcore_cwd, t, "/bulk dir"));
 
@@ -652,10 +722,10 @@ static void test_osc_shell_cwd(void)
     reset_captures();
     write_seq(t, "\033]9;9;/srv/a b\007");
     assert(text_is(wsap_vtcore_cwd, t, "/srv/a b"));
-    write_seq(t, "\033]9;9;\"C:\\Users\\me\"\033\\");
-    assert(text_is(wsap_vtcore_cwd, t, "C:\\Users\\me"));
+    write_seq(t, "\033]9;9;\"/srv/quoted dir\"\033\\");
+    assert(text_is(wsap_vtcore_cwd, t, "/srv/quoted dir"));
     write_seq(t, "\033]9;9;\007\033]9;9\007\033]9;9;\"\"\007");
-    assert(text_is(wsap_vtcore_cwd, t, "C:\\Users\\me"));
+    assert(text_is(wsap_vtcore_cwd, t, "/srv/quoted dir"));
     write_seq(t, "\033]1337;CurrentDir=/home/u/proj\007");
     assert(text_is(wsap_vtcore_cwd, t, "/home/u/proj"));
     write_seq(t, "\033]1337;CurrentDir=\007");
@@ -1225,9 +1295,264 @@ static void test_osc_marks_limit(void)
     wsap_vtcore_free(t);
 }
 
+struct full_title_capture {
+    char text[2048];
+    size_t len;
+    int count;
+};
+
+static void capture_full_title(void *ud, const char *s)
+{
+    struct full_title_capture *cap = ud;
+    cap->len = s ? strlen(s) : 0;
+    size_t copy = cap->len < sizeof(cap->text) - 1 ? cap->len : sizeof(cap->text) - 1;
+    if (copy)
+        memcpy(cap->text, s, copy);
+    cap->text[copy] = '\0';
+    cap->count++;
+}
+
+static void assert_clean_title_utf8(const char *s, size_t len)
+{
+    size_t off = 0;
+    while (off < len) {
+        uint32_t cp = 0;
+        int n = wsap_vtcore_utf8_decode_one(s + off, len - off, &cp);
+        assert(n > 0);
+        assert(cp >= 0x20u && cp != 0x7fu);
+        assert(cp < 0x80u || cp > 0x9fu);
+        assert(cp < 0x202au || cp > 0x202eu);
+        assert(cp < 0x2066u || cp > 0x2069u);
+        off += (size_t)n;
+    }
+}
+
+static void test_osc_title_limits(void)
+{
+    enum { RAW_TITLE_LEN = 100000 };
+    struct full_title_capture cap = {0};
+    struct wsap_vtcore *t = tt_new_opts(80, 24, &(struct wsap_vtcore_callbacks){
+        .ud = &cap,
+        .title = capture_full_title,
+    });
+    assert(t);
+
+    char *seq = malloc(4 + RAW_TITLE_LEN + 2);
+    assert(seq);
+    memcpy(seq, "\033]2;", 4);
+    memset(seq + 4, 'a', 1023);
+    seq[4 + 1023] = '\xc3';
+    seq[4 + 1024] = '\xa9';
+    memset(seq + 4 + 1025, 'b', RAW_TITLE_LEN - 1025);
+    seq[4 + RAW_TITLE_LEN] = '\007';
+    assert(wsap_vtcore_feed(t, seq, 4 + RAW_TITLE_LEN + 1, 0));
+    assert(cap.count == 1 && cap.len <= 1024 && cap.len == 1023);
+    assert_clean_title_utf8(cap.text, cap.len);
+
+    cap.count = 0;
+    memset(seq + 4, 'x', 1022);
+    memcpy(seq + 4 + 1022, "\xe4\xb8\xad", 3);
+    memset(seq + 4 + 1025, 'y', RAW_TITLE_LEN - 1025);
+    assert(wsap_vtcore_feed(t, seq, 4 + RAW_TITLE_LEN + 1, 0));
+    assert(cap.count == 1 && cap.len <= 1024 && cap.len == 1022);
+    assert_clean_title_utf8(cap.text, cap.len);
+    free(seq);
+
+    cap.count = 0;
+    write_seq(t, "\033]2;A\x7f"
+                 "\xc2\x80\xc2\x85\xc2\x9b\xc2\x9f" "B"
+                 "\xe2\x80\xaa\xe2\x80\xab\xe2\x80\xac\xe2\x80\xad\xe2\x80\xae" "C"
+                 "\xe2\x81\xa6\xe2\x81\xa7\xe2\x81\xa8\xe2\x81\xa9" "D\007");
+    assert(cap.count == 1 && cap.len == 4 && !strcmp(cap.text, "ABCD"));
+    assert_clean_title_utf8(cap.text, cap.len);
+
+    /* ST_OSC aborts on raw C0 bytes, so exercise C0 stripping directly. */
+    void wsap_vtcore_title_set(struct wsap_vtcore *t, const char *title);
+    cap.count = 0;
+    wsap_vtcore_title_set(t, "X\x01\x09\x0a\x1b\x1f" "Y");
+    assert(cap.count == 1 && cap.len == 2 && !strcmp(cap.text, "XY"));
+    assert_clean_title_utf8(cap.text, cap.len);
+
+    wsap_vtcore_free(t);
+}
+
+static bool first_label_eq_ci(const char *a, const char *b)
+{
+    while (*a && *a != '.' && *b && *b != '.') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return false;
+        a++;
+        b++;
+    }
+    return (*a == '\0' || *a == '.') && (*b == '\0' || *b == '.');
+}
+
+static void assert_cwd(const struct wsap_vtcore *t, const char *want)
+{
+    char *got = wsap_vtcore_cwd(t);
+    if (want) {
+        if (!got || strcmp(got, want)) {
+            fprintf(stderr, "cwd: got %s, want \"%s\"\n", got ? got : "(null)", want);
+            assert(!"cwd mismatch");
+        }
+    } else if (got) {
+        fprintf(stderr, "cwd: got \"%s\", want NULL\n", got);
+        assert(!"cwd mismatch");
+    }
+    wsap_vtcore_text_free(got);
+}
+
+static void test_osc_cwd_validation(void)
+{
+    char local_host[256] = {0};
+    assert(gethostname(local_host, sizeof(local_host) - 1) == 0);
+    local_host[sizeof(local_host) - 1] = '\0';
+    assert(local_host[0] != '\0');
+
+    char upper_host[256];
+    size_t hlen = strlen(local_host);
+    for (size_t i = 0; i < hlen; i++)
+        upper_host[i] = (char)toupper((unsigned char)local_host[i]);
+    upper_host[hlen] = '\0';
+
+    char fqdn_or_short[300];
+    const char *dot = strchr(local_host, '.');
+    if (dot) {
+        size_t label_len = (size_t)(dot - local_host);
+        memcpy(fqdn_or_short, local_host, label_len);
+        fqdn_or_short[label_len] = '\0';
+    } else {
+        snprintf(fqdn_or_short, sizeof(fqdn_or_short), "%s.example.org", local_host);
+    }
+
+    const char *foreign = first_label_eq_ci(local_host, "otherhost") ? "foreignhost" : "otherhost";
+
+    char seq_upper[384], seq_alt[384], seq_foreign[128], seq_foreign_fqdn[128];
+    snprintf(seq_upper, sizeof(seq_upper), "\033]7;file://%s/tmp/upper\007", upper_host);
+    snprintf(seq_alt, sizeof(seq_alt), "\033]7;file://%s/tmp/alt\007", fqdn_or_short);
+    snprintf(seq_foreign, sizeof(seq_foreign), "\033]7;file://%s/tmp/foreign\007", foreign);
+    snprintf(seq_foreign_fqdn, sizeof(seq_foreign_fqdn),
+             "\033]7;file://%s.example.org/tmp/foreign2\007", foreign);
+
+    struct wsap_vtcore *t = osc_test_term();
+    const struct {
+        const char *seq;
+        const char *want;
+    } cases[] = {
+        { "\033]7;file:///a%20b\007", "/a b" },
+        { "\033]7;FILE://LOCALHOST/tmp\007", "/tmp" },
+        { seq_upper, "/tmp/upper" },
+        { seq_alt, "/tmp/alt" },
+        { seq_foreign, "/tmp/alt" },
+        { seq_foreign_fqdn, "/tmp/alt" },
+        { "\033]7;file:///tmp%00/etc\007", "/tmp/alt" },
+        { "\033]7;file:///tmp%0a/etc\007", "/tmp/alt" },
+        { "\033]7;file:///tmp%1b/etc\007", "/tmp/alt" },
+        { "\033]7;file:///tmp%7f/etc\007", "/tmp/alt" },
+        { "\033]7;file://foo\007", "/tmp/alt" },
+        { "\033]7;file://\007", "/tmp/alt" },
+        { "\033]7;\007", NULL },
+        { "\033]9;9;/valid/nine\007", "/valid/nine" },
+        { "\033]9;9;relative/path\007", "/valid/nine" },
+        { "\033]9;9;\"C:\\Users\\me\"\007", "/valid/nine" },
+        { "\033]9;9;/bad\x7fpath\007", "/valid/nine" },
+        { "\033]1337;CurrentDir=/valid/iterm\007", "/valid/iterm" },
+        { "\033]1337;CurrentDir=relative/path\007", "/valid/iterm" },
+        { "\033]1337;CurrentDir=/bad\x7fpath\007", "/valid/iterm" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        write_seq(t, cases[i].seq);
+        assert_cwd(t, cases[i].want);
+    }
+
+    static const char *const overlong_prefixes[] = {
+        "\033]7;file:///",
+        "\033]9;9;/",
+        "\033]1337;CurrentDir=/",
+    };
+    char overlong[4200];
+    for (size_t i = 0; i < sizeof(overlong_prefixes) / sizeof(overlong_prefixes[0]); i++) {
+        write_seq(t, "\033]7;file:///keep\007");
+        assert_cwd(t, "/keep");
+        int n = snprintf(overlong, sizeof(overlong), "%s", overlong_prefixes[i]);
+        memset(overlong + n, 'x', 4096);
+        overlong[n + 4096] = '\007';
+        overlong[n + 4097] = '\0';
+        tt_write(t, overlong, (size_t)(n + 4097));
+        assert_cwd(t, "/keep");
+    }
+
+    wsap_vtcore_free(t);
+}
+
+static void test_osc22_pointer_shape_limit(void)
+{
+    struct wsap_vtcore *t = osc_test_term();
+    char seq[96], name64[65];
+    memset(name64, 'a', 64);
+    name64[64] = '\0';
+
+    snprintf(seq, sizeof(seq), "\033]22;%sa\007", name64);
+    write_seq(t, seq);
+    char *shape = wsap_vtcore_pointer_shape(t);
+    assert(!shape);
+
+    snprintf(seq, sizeof(seq), "\033]22;%s\007", name64);
+    write_seq(t, seq);
+    assert(text_is(wsap_vtcore_pointer_shape, t, name64));
+
+    snprintf(seq, sizeof(seq), "\033]22;%sb\007", name64);
+    write_seq(t, seq);
+    shape = wsap_vtcore_pointer_shape(t);
+    assert(!shape);
+
+    wsap_vtcore_free(t);
+}
+
+static void test_osc9_conemu_and_empty(void)
+{
+    struct wsap_vtcore *t = osc_test_term();
+    reset_captures();
+    write_seq(t, "\033]9;1;500\007");
+    write_seq(t, "\033]9;2;msg\007");
+    write_seq(t, "\033]9;5;x\007");
+    write_seq(t, "\033]9;\007");
+    assert(notify_count == 0);
+
+    write_seq(t, "\033]9;Build finished\007");
+    assert(notify_count == 1 && !strcmp(notify_body, "Build finished"));
+
+    write_seq(t, "\033]9;4;1;50\007");
+    assert(notify_count == 1);
+    assert(progress_count == 1 && progress_state == WSAP_VTCORE_PROGRESS_NORMAL &&
+           progress_percent == 50);
+
+    wsap_vtcore_free(t);
+}
+
+static void test_osc1_does_not_replace_title(void)
+{
+    struct wsap_vtcore *t = osc_test_term();
+    reset_captures();
+    write_seq(t, "\033]2;a\007");
+    assert(title_count == 1 && !strcmp(title, "a"));
+    write_seq(t, "\033]1;b\007");
+    assert(title_count == 1 && !strcmp(title, "a"));
+    write_seq(t, "\033]0;c\007");
+    assert(title_count == 2 && !strcmp(title, "c"));
+    wsap_vtcore_free(t);
+}
+
 int main(void)
 {
     test_osc52();
+    test_osc52_empty_selection();
+    test_osc52_large_payload();
+    test_osc_title_limits();
+    test_osc_cwd_validation();
+    test_osc22_pointer_shape_limit();
+    test_osc9_conemu_and_empty();
+    test_osc1_does_not_replace_title();
     test_osc8();
     test_osc8_capacity();
     test_osc8_underline_lifetime();

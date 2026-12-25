@@ -23,7 +23,10 @@ test_env = environment(no_preload_env + cc_env + {'NM': nm.full_path()})
 # A cross compiler cannot build or run them, so that test gets no CC.
 package_test_env = environment(no_preload_env + (meson.is_cross_build() ? {} : cc_env))
 
-test_args = {'write-fuzz-test': [get_option('write_fuzz_seeds').to_string()]}
+test_args = {
+  'write-fuzz-test': [get_option('write_fuzz_seeds').to_string()],
+  'diff-fuzz-test': ['500', '500'],
+}
 test_timeouts = {'model-test': 600}
 
 # Name, sources, extra suites, and whether the test also runs on the amalgamation.
@@ -32,6 +35,8 @@ wsap_vtcore_tests = [
   ['term-input-test', files('input_test.c'), [], true],
   ['term-test', files('term_test.c'), ['isa'], true],
   ['write-fuzz-test', files('write_fuzz_test.c'), ['isa'], false],
+  ['diff-fuzz-test', files('diff_fuzz_test.c'), [], false],
+  ['feed-lock-test', files('feed_lock_test.c'), [], true],
   ['spec-test', files('spec_test.c'), [], true],
   ['model-test', files('model_test.c', 'model.c'), ['isa'], true],
   ['model-row-test', files('model_row_test.c', 'model.c'), [], true],
@@ -127,6 +132,7 @@ test('term-header-test', bash,
 foreach entry : [
   ['snapshot-failure-test', 'snapshot_failure_test.c', ['realloc', 'malloc'], 30],
   ['alloc-failure-test', 'alloc_failure_test.c', ['malloc', 'calloc', 'realloc', 'free'], 300],
+  ['string-alloc-test', 'string_alloc_test.c', ['malloc', 'calloc', 'realloc', 'free'], 30],
   ['term-resize-failure-test', 'resize_failure_test.c', ['realloc', 'calloc'], 30],
   ['rows-exact-failure-test', 'rows_exact_failure_test.c', ['calloc', 'malloc'], 30],
 ]

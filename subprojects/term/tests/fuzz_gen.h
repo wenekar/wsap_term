@@ -242,14 +242,28 @@ static inline void gen(int ops, int cols, int rows)
             break;
         }
         case 42:
-            /* Left and right margins with the other operations. */
+            /* Exercise DECLRMM with both full-width and partial margins. */
             if (!gen_unmodeled)
                 break;
-            if (rn(3)) {
+            switch (rn(5)) {
+            case 0:
+                put(rn(2) ? "\033[?69h" : "\033[?69h\033[s");
+                break;
+            case 1:
+                if (rn(2))
+                    put("\033[?69h\033[1s");
+                else
+                    putf("\033[?69h\033[1;%ds", cols);
+                break;
+            case 2:
+            case 3: {
                 int left = 1 + rn(cols), right = left + rn(cols + 1 - left);
                 putf("\033[?69h\033[%d;%ds", left, right);
-            } else {
-                put("\033[?69l");
+                break;
+            }
+            default:
+                put(rn(2) ? "\033[?69l" : "\033[?69l\033[s\033[2;2H\033[u");
+                break;
             }
             break;
         case 43: {
