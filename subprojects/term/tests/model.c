@@ -1,6 +1,7 @@
 #include "model.h"
 #include "wsap_vtcore/unicode/unicode.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -60,7 +61,7 @@ struct keyboard {
     unsigned flags, saved[32], depth;
 };
 
-enum { GROUND, ESC, CSI, STR, STR_ESC, CHARSET, HASH, DOCS };
+enum { GROUND, ESC, ESC_INTER, CSI, STR, STR_ESC };
 enum { OSC, DCS, IGNORE };
 
 struct model {
@@ -73,8 +74,8 @@ struct model {
     bool alternate;
     struct row **inactive;
     int inactive_cols, inactive_rows;
-    struct saved normal_cursor, normal_saved;
-    bool normal_visible, normal_blink;
+    struct saved normal_cursor, other_saved;
+    bool normal_blink, normal_blink_mode;
     int normal_style;
 
     int x, y;
@@ -85,8 +86,9 @@ struct model {
     bool nrcs;
     struct saved saved;
     bool autowrap, origin, insert, lnm, reverse, app_cursor, app_keypad;
-    bool backarrow, bracketed, focus, sync, visible, blink;
+    bool backarrow, bracketed, focus, sync, visible, blink, blink_mode;
     bool revwrap, revwrap2, alt_scroll;
+    bool shell_marks, prompt_ends;
     bool xtsaved[XTSAVE_MODES], xtsave[XTSAVE_MODES];
     int style, mouse, mouse_enc, decsace;
     int top, bottom;
@@ -98,7 +100,7 @@ struct model {
     unsigned flags;
 
     int state, str_kind;
-    char slot, slot_inter;
+    char esc_inter[2];
     int param[32], nparam, csi_phase;
     uint32_t sub;
     char prefix, inter;
@@ -207,7 +209,7 @@ static void row_cut(struct row *r, int n, int cols)
 
 static bool pristine(const struct model *m)
 {
-    return m->pen.fg == WSAP_VTCORE_COLOR_FG && m->pen.bg == WSAP_VTCORE_COLOR_BG;
+    return m->pen.bg == WSAP_VTCORE_COLOR_BG;
 }
 
 static bool is_ri(uint32_t cp)
@@ -306,7 +308,7 @@ static void scroll_up_full(struct model *m)
     }
     m->scr[m->rows - 1] = row_new(m->cols);
     erase_row(m, m->rows - 1);
-    if (m->prompt > 0) m->prompt--;
+    if (m->prompt >= 0) m->prompt--;
     hist_push(m, top);
 }
 
@@ -815,17 +817,8 @@ static uint32_t scs_map(const struct model *m, int set, uint32_t cp)
 
 static void emit(struct model *m, uint32_t cp)
 {
-    if (cp >= 0x80 && cp <= 0x9f) {
-        static const char c1[32] = {
-            [4] = 'D', [5] = 'E', [8] = 'H', [13] = 'M', [14] = 'N', [15] = 'O',
-            [16] = 'P', [27] = '[', [28] = '\\', [29] = ']',
-        };
-        if (c1[cp - 0x80]) {
-            m->state = GROUND;
-            esc_dispatch(m, (unsigned char)c1[cp - 0x80]);
-        }
+    if (cp >= 0x80 && cp <= 0x9f)
         return;
-    }
     /* A single shift selects the set of the next character that starts a cell. */
     int set = m->g[m->ss ? m->ss : m->gl];
     m->ss = 0;
@@ -934,9 +927,10 @@ static void restore_cursor(struct model *m, const struct saved *s)
     if (y < top_limit(m)) y = top_limit(m);
     if (y > bottom_limit(m)) y = bottom_limit(m);
     move_to(m, s->x, y);
-    bool at_edge = m->x == s->x && m->y == s->y && m->x == row_last(m, m->scr[m->y]);
-    m->pending = at_edge && s->pending;
-    m->overwrite = at_edge && s->overwrite;
+    bool at_edge = (s->pending || s->overwrite) && m->x == s->x && m->y == s->y &&
+                   m->x == row_last(m, m->scr[m->y]);
+    m->pending = at_edge && m->autowrap;
+    m->overwrite = at_edge && !m->autowrap;
 }
 
 static struct saved initial_saved(void)
@@ -1019,6 +1013,7 @@ static void insert_chars(struct model *m, int n)
 static void shift_cols(struct model *m, int x, int n, bool insert)
 {
     int sx = m->x, sy = m->y;
+    bool pending = m->pending, overwrite = m->overwrite;
     for (int y = m->top; y <= m->bottom; y++) {
         m->x = x;
         m->y = y;
@@ -1027,7 +1022,8 @@ static void shift_cols(struct model *m, int x, int n, bool insert)
     }
     m->x = sx;
     m->y = sy;
-    m->pending = m->overwrite = false;
+    m->pending = pending;
+    m->overwrite = overwrite;
 }
 
 static void pen_reset(struct pen *p)
@@ -1045,29 +1041,39 @@ static void set_underline(uint16_t *attrs, int style)
     *attrs = (uint16_t)((*attrs & ~WSAP_VTCORE_ATTR_UNDERLINE_MASK) | flags[style]);
 }
 
+static int sgr_group_end(const struct model *m, int i)
+{
+    do i++; while (i < m->nparam && ((m->sub >> i) & 1u));
+    return i;
+}
+
 static int extended_color(const struct model *m, int i, wsap_vtcore_color *color, bool *ok)
 {
+    int end = sgr_group_end(m, i);
+    bool colon = end > i + 1;
+    if (!colon && end < m->nparam) {
+        end = sgr_group_end(m, end);
+        colon = end > i + 2;
+    }
+    int type = i + 1 < end ? m->param[i + 1] : 0;
+    int need = type == 5 ? 1 : type == 2 ? 3 : 0;
+    int first = i + 2;
+    if (!colon)
+        end = first + need < m->nparam ? first + need : m->nparam;
+    else if (type == 2 && end - first > 3)
+        first++;
     *ok = false;
-    if (i + 1 >= m->nparam) return 0;
-    if (i + 2 < m->nparam && m->param[i + 1] == 5) {
-        int index = m->param[i + 2];
-        if (index >= 0 && index <= 255) {
-            *color = wsap_vtcore_color_index(index);
+    if (need && first + need <= end) {
+        if (type == 2) {
+            *color = wsap_vtcore_color_rgb((uint8_t)m->param[first], (uint8_t)m->param[first + 1],
+                                           (uint8_t)m->param[first + 2]);
+            *ok = true;
+        } else if (m->param[first] >= 0 && m->param[first] <= 255) {
+            *color = wsap_vtcore_color_index(m->param[first]);
             *ok = true;
         }
-        return 2;
     }
-    if (m->param[i + 1] != 2) return 0;
-    int colon = 0;
-    while (i + 2 + colon < m->nparam &&
-           (m->sub & (1u << (i + 2 + colon))))
-        colon++;
-    int skip = colon >= 4 ? 1 : 0;
-    if (i + 4 + skip >= m->nparam) return 0;
-    *color = wsap_vtcore_color_rgb((uint8_t)m->param[i + 2 + skip], (uint8_t)m->param[i + 3 + skip],
-                            (uint8_t)m->param[i + 4 + skip]);
-    *ok = true;
-    return 4 + skip;
+    return end;
 }
 
 static void sgr(struct model *m)
@@ -1077,19 +1083,18 @@ static void sgr(struct model *m)
         pen_reset(p);
         return;
     }
-    for (int i = 0; i < m->nparam; i++) {
+    for (int i = 0, next; i < m->nparam; i = next) {
         int v = m->param[i];
         wsap_vtcore_color color;
         bool ok;
+        next = sgr_group_end(m, i);
         switch (v) {
         case 0: pen_reset(p); break;
         case 1: p->attrs |= WSAP_VTCORE_ATTR_BOLD; break;
         case 2: p->attrs |= WSAP_VTCORE_ATTR_FAINT; break;
         case 3: p->attrs |= WSAP_VTCORE_ATTR_ITALIC; break;
         case 4: {
-            int style = 1;
-            if (i + 1 < m->nparam && (m->sub & (1u << (i + 1))))
-                style = m->param[++i];
+            int style = next > i + 1 ? m->param[i + 1] : 1;
             set_underline(&p->attrs, style);
             break;
         }
@@ -1105,13 +1110,13 @@ static void sgr(struct model *m)
         case 27: p->inverse = false; break;
         case 28: p->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_CONCEAL; break;
         case 29: p->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_STRIKE; break;
-        case 38: i += extended_color(m, i, &color, &ok); if (ok) p->fg = color; break;
+        case 38: next = extended_color(m, i, &color, &ok); if (ok) p->fg = color; break;
         case 39: p->fg = WSAP_VTCORE_COLOR_FG; break;
-        case 48: i += extended_color(m, i, &color, &ok); if (ok) p->bg = color; break;
+        case 48: next = extended_color(m, i, &color, &ok); if (ok) p->bg = color; break;
         case 49: p->bg = WSAP_VTCORE_COLOR_BG; break;
         case 53: p->attrs |= WSAP_VTCORE_ATTR_OVERLINE; break;
         case 55: p->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_OVERLINE; break;
-        case 58: i += extended_color(m, i, &color, &ok); if (ok) p->ul = color; break;
+        case 58: next = extended_color(m, i, &color, &ok); if (ok) p->ul = color; break;
         case 59: p->ul = 0; break;
         default:
             if (v >= 30 && v <= 37) p->fg = wsap_vtcore_color_index(v - 30);
@@ -1173,10 +1178,11 @@ static void cara_cell(struct model *m, struct cell *c)
         c->attrs &= WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT | WSAP_VTCORE_ATTR_LINK;
         return;
     }
-    for (int i = 4; i < m->nparam; i++) {
+    for (int i = 4, next; i < m->nparam; i = next) {
         int v = m->param[i];
         wsap_vtcore_color color;
         bool ok;
+        next = sgr_group_end(m, i);
         switch (v) {
         case 0:
             c->fg = WSAP_VTCORE_COLOR_FG;
@@ -1188,9 +1194,7 @@ static void cara_cell(struct model *m, struct cell *c)
         case 2: c->attrs |= WSAP_VTCORE_ATTR_FAINT; break;
         case 3: c->attrs |= WSAP_VTCORE_ATTR_ITALIC; break;
         case 4: {
-            int style = 1;
-            if (i + 1 < m->nparam && (m->sub & (1u << (i + 1))))
-                style = m->param[++i];
+            int style = next > i + 1 ? m->param[i + 1] : 1;
             set_underline(&c->attrs, style);
             break;
         }
@@ -1205,13 +1209,13 @@ static void cara_cell(struct model *m, struct cell *c)
         case 23: c->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_ITALIC; break;
         case 24: set_underline(&c->attrs, 0); break;
         case 29: c->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_STRIKE; break;
-        case 38: i += extended_color(m, i, &color, &ok); if (ok) c->fg = color; break;
+        case 38: next = extended_color(m, i, &color, &ok); if (ok) c->fg = color; break;
         case 39: c->fg = WSAP_VTCORE_COLOR_FG; break;
-        case 48: i += extended_color(m, i, &color, &ok); if (ok) c->bg = color; break;
+        case 48: next = extended_color(m, i, &color, &ok); if (ok) c->bg = color; break;
         case 49: c->bg = WSAP_VTCORE_COLOR_BG; break;
         case 53: c->attrs |= WSAP_VTCORE_ATTR_OVERLINE; break;
         case 55: c->attrs &= (uint16_t)~WSAP_VTCORE_ATTR_OVERLINE; break;
-        case 58: i += extended_color(m, i, &color, &ok); break;
+        case 58: next = extended_color(m, i, &color, &ok); break;
         default:
             if (v >= 30 && v <= 37) c->fg = wsap_vtcore_color_index(v - 30);
             else if (v >= 40 && v <= 47) c->bg = wsap_vtcore_color_index(v - 40);
@@ -1241,24 +1245,24 @@ static int arg(const struct model *m, int i)
     return i < m->nparam ? m->param[i] : 0;
 }
 
+static int area_coord(const struct model *m, int i, int def, int first, int last)
+{
+    int v = arg(m, i);
+    v = (v > 0 ? v : def) - 1;
+    return v < last - first ? first + v : last;
+}
+
 /* The rectangle in parameters first to first + 3, in screen rows and
  * columns. Origin mode moves row 1 to the top margin and limits the rows to
  * the margins. */
 static bool area(const struct model *m, int first, int *top, int *left, int *bottom, int *right)
 {
-    long long row0 = top_limit(m), row1 = bottom_limit(m);
-    long long t = row0, l = 0, b = row1, r = m->cols - 1;
-    int v;
-    if ((v = arg(m, first)) > 0) t = row0 + v - 1;
-    if ((v = arg(m, first + 1)) > 0) l = v - 1;
-    if ((v = arg(m, first + 2)) > 0 && row0 + v - 1 < b) b = row0 + v - 1;
-    if ((v = arg(m, first + 3)) > 0 && v - 1 < r) r = v - 1;
-    if (t > b || l > r) return false;
-    *top = (int)t;
-    *left = (int)l;
-    *bottom = (int)b;
-    *right = (int)r;
-    return true;
+    int row0 = top_limit(m), row1 = bottom_limit(m);
+    *top = area_coord(m, first, 1, row0, row1);
+    *left = area_coord(m, first + 1, 1, 0, m->cols - 1);
+    *bottom = area_coord(m, first + 2, INT_MAX, row0, row1);
+    *right = area_coord(m, first + 3, INT_MAX, 0, m->cols - 1);
+    return *top <= *bottom && *left <= *right;
 }
 
 /* The columns of row y in an attribute change: the rectangle (DECSACE 2) or
@@ -1275,17 +1279,11 @@ static void area_span(const struct model *m, int y, int top, int left, int botto
  * origin mode, rows count from the top margin. */
 static void decsera(struct model *m)
 {
-    int top_lim = top_limit(m), bottom_lim = bottom_limit(m);
-    long top = (long)(m->param[0] > 0 ? m->param[0] : 1) - 1 + top_lim;
-    long left = (long)(m->nparam > 1 && m->param[1] > 0 ? m->param[1] : 1) - 1;
-    long bottom = m->nparam > 2 && m->param[2] > 0 ? (long)m->param[2] - 1 + top_lim : bottom_lim;
-    long right = m->nparam > 3 && m->param[3] > 0 ? (long)m->param[3] - 1 : m->cols - 1;
-    if (bottom > bottom_lim) bottom = bottom_lim;
-    if (right > m->cols - 1) right = m->cols - 1;
-    if (top > bottom || left > right) return;
-    for (int y = (int)top; y <= (int)bottom; y++) {
+    int top, left, bottom, right;
+    if (!area(m, 0, &top, &left, &bottom, &right)) return;
+    for (int y = top; y <= bottom; y++) {
         struct row *r = m->scr[y];
-        int x0 = (int)left, x1 = (int)right;
+        int x0 = left, x1 = right;
         if (x0 >= r->len) continue;
         if (x1 >= r->len) x1 = r->len - 1;
         if (x0 > 0 && r->c[x0].width == 0) x0--;
@@ -1382,14 +1380,12 @@ static void deccra(struct model *m)
 {
     int top, left, bottom, right;
     if (!area(m, 0, &top, &left, &bottom, &right)) return;
-    long long dt = top_limit(m), dl = 0;
-    int v, row1 = bottom_limit(m), col1 = m->cols - 1;
-    if ((v = arg(m, 5)) > 0) dt += v - 1;
-    if ((v = arg(m, 6)) > 0) dl += v - 1;
-    if (dt > row1 || dl > col1) return;
+    int row1 = bottom_limit(m), col1 = m->cols - 1;
+    int dt = area_coord(m, 5, 1, top_limit(m), row1);
+    int dl = area_coord(m, 6, 1, 0, col1);
     int h = bottom - top + 1, w = right - left + 1;
-    if (h > row1 - dt + 1) h = row1 - (int)dt + 1;
-    if (w > col1 - dl + 1) w = col1 - (int)dl + 1;
+    if (h > row1 - dt + 1) h = row1 - dt + 1;
+    if (w > col1 - dl + 1) w = col1 - dl + 1;
     struct cell *copy = malloc((size_t)h * (size_t)w * sizeof(*copy));
     int *ext = malloc((size_t)h * sizeof(*ext));
     if (!copy || !ext) abort();
@@ -1649,6 +1645,7 @@ static void reflow(struct model *m, int cols, int rows)
            !m->scr[active - 1]->size && !m->scr[active - 1]->mark)
         active--;
     struct reflow r = { .cols = cols, .rows = rows };
+    if (!m->prompt_ends) m->prompt = -1;
     int total_in = m->hist_len + active;
     struct cell *line = malloc(((size_t)old_cols + (size_t)m->saved.x + 2) * sizeof(*line));
     if (!line) abort();
@@ -1850,10 +1847,9 @@ static void set_alternate(struct model *m, bool on, int mode)
     m->inactive_rows = m->rows;
     if (on) {
         m->normal_cursor = save_cursor(m);
-        m->normal_saved = m->saved;
-        m->normal_visible = m->visible;
         m->normal_style = m->style;
         m->normal_blink = m->blink;
+        m->normal_blink_mode = m->blink_mode;
         if (other && mode != 1049 && cols == m->cols && rows == m->rows) {
             m->scr = other;
         } else {
@@ -1865,36 +1861,47 @@ static void set_alternate(struct model *m, bool on, int mode)
             free_rows(other, rows);
         }
         m->alternate = true;
-        m->x = m->y = 0;
-        m->pending = m->overwrite = false;
     } else {
+        struct saved now = save_cursor(m);
         m->scr = other;
         m->cols = cols;
         m->rows = rows;
         m->alternate = false;
-        m->saved = m->normal_saved;
-        m->visible = m->normal_visible;
         m->style = m->normal_style;
         m->blink = m->normal_blink;
-        restore_cursor(m, &m->normal_cursor);
+        m->blink_mode = m->normal_blink_mode;
         m->x = m->normal_cursor.x;
         m->y = m->normal_cursor.y;
         m->pending = m->normal_cursor.pending;
         m->overwrite = m->normal_cursor.overwrite;
-        resize(m, m->inactive_cols, m->inactive_rows);
+        if (m->inactive_cols != m->cols || m->inactive_rows != m->rows)
+            resize(m, m->inactive_cols, m->inactive_rows);
+        if (mode == 1049) {
+            m->pen = m->normal_cursor.pen;
+            m->origin = m->normal_cursor.origin;
+            memcpy(m->g, m->normal_cursor.g, sizeof(m->g));
+            m->gl = m->normal_cursor.gl;
+            m->gr = m->normal_cursor.gr;
+        } else {
+            m->x = now.x < m->cols ? now.x : m->cols - 1;
+            m->y = now.y < m->rows ? now.y : m->rows - 1;
+            m->pending = now.pending;
+            m->overwrite = now.overwrite;
+        }
         clamp_cursor(m);
         if (mode == 1047) {
             free_rows(m->inactive, m->inactive_rows);
             m->inactive = NULL;
         }
     }
-    m->top = 0;
-    m->bottom = m->rows - 1;
+    struct saved saved = m->saved;
+    m->saved = m->other_saved;
+    m->other_saved = saved;
 }
 
 static void soft_reset(struct model *m)
 {
-    m->saved = initial_saved();
+    m->saved = m->other_saved = initial_saved();
     m->app_cursor = m->app_keypad = m->backarrow = false;
     m->insert = m->origin = m->reverse = m->lnm = false;
     m->focus = m->sync = false;
@@ -1903,6 +1910,7 @@ static void soft_reset(struct model *m)
     m->bracketed = false;
     m->autowrap = m->visible = true;
     m->blink = true;
+    m->blink_mode = false;
     m->style = WSAP_VTCORE_CURSOR_BLOCK;
     m->top = 0;
     m->bottom = m->rows - 1;
@@ -1917,15 +1925,17 @@ static void soft_reset(struct model *m)
 
 static void full_reset(struct model *m)
 {
-    set_alternate(m, false, 47);
+    set_alternate(m, false, 1049);
     free_rows(m->inactive, m->inactive_rows);
     m->inactive = NULL;
+    wsap_vtcore_hist_clear(m);
     soft_reset(m);
     m->x = m->y = 0;
     m->pending = m->overwrite = false;
     m->last_n = 0;
     m->nrcs = false;
     m->prompt = -1;
+    m->shell_marks = m->prompt_ends = false;
     memset(m->xtsaved, 0, sizeof(m->xtsaved));
     tabs_default(m);
     for (int y = 0; y < m->rows; y++) erase_row(m, y);
@@ -1947,7 +1957,7 @@ static int mode_get(const struct model *m, int mode, bool priv)
     case 1045: return m->revwrap2;
     case 1048: return 0;
     case 1: return m->app_cursor;
-    case 12: return m->blink;
+    case 12: return m->blink_mode;
     case 25: return m->visible;
     case 42: return m->nrcs;
     case 67: return m->backarrow;
@@ -1978,7 +1988,7 @@ static void mode_set(struct model *m, int mode, bool on, bool priv)
     case 1007: m->alt_scroll = on; break;
     case 1045: m->revwrap2 = on; break;
     case 1: m->app_cursor = on; break;
-    case 12: m->blink = on; break;
+    case 12: m->blink_mode = on; break;
     case 25: m->visible = on; break;
     case 42: m->nrcs = on; break;
     case 67: m->backarrow = on; break;
@@ -2126,7 +2136,8 @@ static void csi_dispatch(struct model *m, unsigned char final)
         }
         int top = n - 1;
         int bottom = m->nparam > 1 && m->param[1] ? m->param[1] - 1 : m->rows - 1;
-        if (top < bottom && bottom < m->rows) {
+        if (bottom >= m->rows) bottom = m->rows - 1;
+        if (top < bottom) {
             m->top = top;
             m->bottom = bottom;
             move_to(m, 0, m->origin ? top : 0);
@@ -2140,7 +2151,6 @@ static void csi_dispatch(struct model *m, unsigned char final)
         break;
     case 'S': case 'T':
         if (m->nparam > 1) break;
-        m->pending = m->overwrite = false;
         scroll_region(m, m->top, m->bottom, n, final == 'T', true);
         break;
     case 'd': {
@@ -2158,7 +2168,17 @@ static void csi_dispatch(struct model *m, unsigned char final)
         if (m->inter == ' ') shift_cols(m, 0, n, true);
         else move_v(m, -n, false);
         break;
-    case 'B': case 'e': move_v(m, n, false); break;
+    case 'B': move_v(m, n, false); break;
+    case 'e': {
+        int step = n < m->rows ? n : m->rows;
+        int y = m->y + step;
+        if (m->origin) {
+            if (y < m->top) y = m->top;
+            if (y > m->bottom) y = m->bottom;
+        }
+        move_to(m, m->x, y);
+        break;
+    }
     case 'E': move_v(m, n, true); break;
     case 'F': move_v(m, -n, true); break;
     case 'a': case 'C': move_h(m, n); break;
@@ -2177,6 +2197,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
         else keyboard_csi(m);
         break;
     case 'I': case 'Z': {
+        int before = m->x;
         int times = n > m->cols ? m->cols : n, dir = final == 'I' ? 1 : -1;
         while (times-- > 0) {
             int x = m->x + dir;
@@ -2184,7 +2205,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
             m->x = x < 0 ? 0 : x >= m->cols ? m->cols - 1 : x;
         }
         clamp_cursor(m);
-        m->pending = m->overwrite = false;
+        if (m->x != before) m->pending = m->overwrite = false;
         break;
     }
     case 'g':
@@ -2202,7 +2223,7 @@ static void csi_dispatch(struct model *m, unsigned char final)
         else if (m->param[0] == 6) reply(m, "\033[%d;%dR", m->y - top_limit(m) + 1, m->x + 1);
         break;
     case 'J':
-        m->pending = m->overwrite = false;
+        if (m->param[0] != 3) m->pending = m->overwrite = false;
         if (m->prefix) erase_display_selective(m, m->param[0]);
         else erase_display(m, m->param[0]);
         break;
@@ -2244,8 +2265,8 @@ static void csi_dispatch(struct model *m, unsigned char final)
         insert_chars(m, n);
         break;
     case 'c':
-        if (m->prefix == '>') reply(m, "\033[>0;10;0c");
-        else if (!m->prefix && m->param[0] == 0) reply(m, "\033[?62;6;21;22;28c");
+        if (m->prefix == '>') reply(m, "\033[>0;10000;0c");
+        else if (!m->prefix && m->param[0] == 0) reply(m, "\033[?64;6;9;15;21;22;28;52c");
         else if (m->prefix == '=' && m->param[0] == 0) reply(m, "\033P!|00000000\033\\");
         break;
     case 't':
@@ -2284,7 +2305,6 @@ static void csi_dispatch(struct model *m, unsigned char final)
     case 'p':
         if (m->inter == '!') {
             soft_reset(m);
-            move_to(m, 0, 0);
         } else if (m->inter == '$' && m->nparam >= 1) {
             int set = mode_get(m, m->param[0], m->prefix == '?');
             reply(m, "\033[%s%d;%d$y", m->prefix == '?' ? "?" : "", m->param[0],
@@ -2298,20 +2318,23 @@ static void csi_dispatch(struct model *m, unsigned char final)
 
 /* OSC 133;A with a k option other than k=i is a secondary prompt. The
  * options start after "133;A;". */
-static bool osc_secondary_prompt(const char *s, size_t len)
+static const char *osc_shell_option(const char *s, size_t len, const char *key, size_t *out_len)
 {
     if (len > STR_KEEP)
         len = STR_KEEP;
+    size_t k = strlen(key);
     for (size_t i = 6; i < len;) {
         size_t end = i;
         while (end < len && s[end] != ';')
             end++;
         size_t n = end - i;
-        if (n >= 2 && s[i] == 'k' && s[i + 1] == '=' && !(n == 3 && s[i + 2] == 'i'))
-            return true;
+        if (n > k && !memcmp(s + i, key, k) && s[i + k] == '=') {
+            *out_len = n - k - 1;
+            return s + i + k + 1;
+        }
         i = end + 1;
     }
-    return false;
+    return NULL;
 }
 
 static void osc_finish(struct model *m)
@@ -2320,15 +2343,29 @@ static void osc_finish(struct model *m)
     size_t len = m->str_len;
     if (!m->alternate && len >= 5 && !strncmp(s, "133;", 4) &&
         (len == 5 || s[5] == ';')) {
-        if (s[4] == 'A' && !osc_secondary_prompt(s, len)) {
-            m->prompt = m->y;
+        if (s[4] == 'A') {
+            size_t vlen = 0;
+            const char *v = osc_shell_option(s, len, "k", &vlen);
+            if (v && !(vlen == 1 && *v == 'i')) {
+                if (m->prompt >= 0)
+                    m->prompt = m->y;
+                return;
+            }
+            v = osc_shell_option(s, len, "redraw", &vlen);
+            m->prompt = v && !(vlen == 1 && *v == '1') ? -1 : m->y;
+            m->prompt_ends = m->shell_marks;
+            m->shell_marks = false;
             m->scr[m->y]->mark = true;
-        }
-        if (s[4] == 'C') {
+        } else if (s[4] == 'B') {
+            m->shell_marks = m->prompt_ends = true;
+        } else if (s[4] == 'C') {
             m->prompt = -1;
+            m->shell_marks = true;
             m->scr[m->y]->mark = true;
+        } else if (s[4] == 'D') {
+            m->prompt = -1;
+            m->shell_marks = true;
         }
-        if (s[4] == 'D') m->prompt = -1;
     }
 }
 
@@ -2386,6 +2423,12 @@ static void str_finish(struct model *m)
     m->str_len = 0;
 }
 
+static void esc_begin(struct model *m)
+{
+    m->esc_inter[0] = m->esc_inter[1] = 0;
+    m->state = ESC;
+}
+
 static void esc_dispatch(struct model *m, unsigned char ch)
 {
     m->state = GROUND;
@@ -2405,13 +2448,6 @@ static void esc_dispatch(struct model *m, unsigned char ch)
     case ']': m->state = STR; m->str_kind = OSC; m->str_len = 0; break;
     case 'P': m->state = STR; m->str_kind = DCS; m->str_len = 0; break;
     case '_': case '^': case 'X': m->state = STR; m->str_kind = IGNORE; m->str_len = 0; break;
-    case '#': m->state = HASH; break;
-    case '%': m->state = DOCS; break;
-    case '(': case ')': case '*': case '+': case '-': case '.': case '/':
-        m->slot = (char)ch;
-        m->slot_inter = 0;
-        m->state = CHARSET;
-        break;
     case 'n': m->gl = 2; break;
     case 'o': m->gl = 3; break;
     case '~': m->gr = 1; break;
@@ -2421,8 +2457,8 @@ static void esc_dispatch(struct model *m, unsigned char ch)
     case 'O': m->ss = 3; break;
     case 'D': case 'E':
         m->pending = m->overwrite = false;
-        if (ch == 'E') m->x = 0;
         line_feed(m);
+        if (ch == 'E') m->x = 0;
         break;
     case 'M':
         m->pending = m->overwrite = false;
@@ -2442,6 +2478,44 @@ static void esc_dispatch(struct model *m, unsigned char ch)
     }
 }
 
+static void esc_inter_dispatch(struct model *m, unsigned char ch)
+{
+    static const char slots[] = "()*+-./";
+    const char *d = strchr(slots, m->esc_inter[0]);
+    m->state = GROUND;
+    if (d) {
+        int i = (int)(d - slots);
+        int set = scs_set(m, i >= 4, m->esc_inter[1], (char)ch);
+        if (set) m->g[i >= 4 ? i - 3 : i] = set;
+    } else if (m->esc_inter[0] == '#' && !m->esc_inter[1]) {
+        if (ch >= '3' && ch <= '6') {
+            static const uint8_t sizes[] = {
+                WSAP_VTCORE_LINE_DOUBLE_TOP, WSAP_VTCORE_LINE_DOUBLE_BOTTOM,
+                WSAP_VTCORE_LINE_SINGLE, WSAP_VTCORE_LINE_DOUBLE_WIDTH,
+            };
+            struct row *row = m->scr[m->y];
+            row->size = sizes[ch - '3'];
+            row->no_pad = false;
+            clamp_cursor(m);
+        } else if (ch == '8') {
+            m->top = 0;
+            m->bottom = m->rows - 1;
+            for (int y = 0; y < m->rows; y++) {
+                struct row *r = m->scr[y];
+                for (int x = 0; x < m->cols; x++) {
+                    r->c[x] = default_blank();
+                    r->c[x].cp[0] = 'E';
+                }
+                r->len = m->cols;
+                r->wrapped = false;
+                r->size = WSAP_VTCORE_LINE_SINGLE;
+                r->no_pad = false;
+            }
+            move_to(m, 0, 0);
+        }
+    }
+}
+
 static void utf8_interrupt(struct model *m)
 {
     if (m->need) {
@@ -2453,22 +2527,23 @@ static void utf8_interrupt(struct model *m)
 static void control(struct model *m, unsigned char c)
 {
     switch (c) {
-    case 0x1b: m->state = ESC; break;
+    case 0x1b: esc_begin(m); break;
     case '\n': case 0x0b: case 0x0c:
         m->pending = m->overwrite = false;
-        if (m->lnm || (m->flags & WSAP_VTCORE_FEED_ONLCR)) m->x = 0;
         line_feed(m);
+        if (m->lnm || (m->flags & WSAP_VTCORE_FEED_ONLCR)) m->x = 0;
         break;
     case '\r': m->pending = m->overwrite = false; m->x = 0; break;
     case '\b':
         cursor_back(m, 1);
         break;
     case '\t': {
-        m->pending = m->overwrite = false;
+        int before = m->x;
         int x = m->x + 1;
         while (x < m->cols - 1 && !m->tabs[x]) x++;
         m->x = x < m->cols ? x : m->cols - 1;
         clamp_cursor(m);
+        if (m->x != before) m->pending = m->overwrite = false;
         break;
     }
     case 0x0e: m->gl = 1; break;
@@ -2521,6 +2596,7 @@ static void csi_byte(struct model *m, unsigned char c)
     }
     if (m->csi_phase == 3) return;
     if (c >= '0' && c <= ';') {
+        if (m->csi_phase == 4) return;
         if (m->csi_phase == 2) {
             m->csi_phase = 3;
             return;
@@ -2533,7 +2609,7 @@ static void csi_byte(struct model *m, unsigned char c)
             *p = *p < 214748364 || (*p == 214748364 && digit <= 7) ? *p * 10 + digit : 0x7fffffff;
         } else {
             if (m->nparam == (int)(sizeof(m->param) / sizeof(m->param[0]))) {
-                m->csi_phase = 3;
+                m->csi_phase = 4;
                 return;
             }
             if (c == ':') m->sub |= 1u << m->nparam;
@@ -2552,6 +2628,21 @@ static void csi_byte(struct model *m, unsigned char c)
     }
 }
 
+static bool osc_linux_palette(struct model *m, unsigned char c)
+{
+    if (m->str_len > 7)
+        return false;
+    char first = m->str_len ? m->str[0] : (char)c;
+    if (first != 'R' && !(first == 'P' && (m->str_len == 0 || isxdigit(c))))
+        return false;
+    str_add(m, c);
+    if (first == 'R' || m->str_len == 8) {
+        m->str_len = 0;
+        m->state = GROUND;
+    }
+    return true;
+}
+
 static void feed_byte(struct model *m, unsigned char c)
 {
     if (c >= 0x80 && m->state != GROUND && m->state != STR) {
@@ -2564,71 +2655,28 @@ static void feed_byte(struct model *m, unsigned char c)
         ground(m, c);
         break;
     case ESC:
-        if (c < 0x20) {
+    case ESC_INTER:
+        if (c == 0x18 || c == 0x1a) {
             m->state = GROUND;
+        } else if (c < 0x20) {
             ground(m, c);
-        } else {
-            esc_dispatch(m, c);
+        } else if (c < 0x30) {
+            m->esc_inter[1] = m->esc_inter[1] ? 0x7f : m->esc_inter[0] ? (char)c : 0;
+            if (!m->esc_inter[0])
+                m->esc_inter[0] = (char)c;
+            m->state = ESC_INTER;
+        } else if (c != 0x7f) {
+            if (m->state == ESC)
+                esc_dispatch(m, c);
+            else
+                esc_inter_dispatch(m, c);
         }
         break;
     case CSI:
-        if (c == 0x1b) m->state = ESC;
+        if (c == 0x1b) esc_begin(m);
         else if (c == 0x18 || c == 0x1a) m->state = GROUND;
         else if (c < 0x20) control(m, c);
         else csi_byte(m, c);
-        break;
-    case CHARSET:
-        if (c < 0x20) {
-            m->state = GROUND;
-            ground(m, c);
-        } else if (c < 0x30) {
-            m->slot_inter = m->slot_inter ? 1 : (char)c;
-        } else if (c != 0x7f) {
-            m->state = GROUND;
-            const char *slots = "()*+-./";
-            int i = (int)(strchr(slots, m->slot) - slots);
-            int set = scs_set(m, i >= 4, m->slot_inter, (char)c);
-            if (set) m->g[i >= 4 ? i - 3 : i] = set;
-        }
-        break;
-    case HASH:
-        m->state = GROUND;
-        if (c >= '3' && c <= '6') {
-            static const uint8_t sizes[] = {
-                WSAP_VTCORE_LINE_DOUBLE_TOP, WSAP_VTCORE_LINE_DOUBLE_BOTTOM,
-                WSAP_VTCORE_LINE_SINGLE, WSAP_VTCORE_LINE_DOUBLE_WIDTH,
-            };
-            struct row *row = m->scr[m->y];
-            row->size = sizes[c - '3'];
-            /* A line-size change resets the history padding hint. A
-             * single-width row pads a short wrapped row. A double-size row
-             * sets the hint again when it loses its hidden cells. */
-            row->no_pad = false;
-            clamp_cursor(m);
-        }
-        if (c == '8') {
-            m->top = 0;
-            m->bottom = m->rows - 1;
-            for (int y = 0; y < m->rows; y++) {
-                struct row *r = m->scr[y];
-                for (int x = 0; x < m->cols; x++) {
-                    r->c[x] = default_blank();
-                    r->c[x].cp[0] = 'E';
-                }
-                r->len = m->cols;
-                r->wrapped = false;
-                r->size = WSAP_VTCORE_LINE_SINGLE;
-                r->no_pad = false;
-            }
-            move_to(m, 0, 0);
-        }
-        break;
-    case DOCS:
-        m->state = GROUND;
-        if (c != 'G' && c != '@' && c != '/') {
-            ground(m, '%');
-            ground(m, c);
-        }
         break;
     case STR:
         if (m->str_kind == IGNORE) {
@@ -2636,15 +2684,19 @@ static void feed_byte(struct model *m, unsigned char c)
             else if (c == 0x1b) m->state = STR_ESC;
             break;
         }
+        if (m->str_kind == OSC && osc_linux_palette(m, c))
+            break;
         if (c == 0x07) {
             str_finish(m);
             m->state = GROUND;
         } else if (c == 0x1b) {
             m->state = STR_ESC;
-        } else if (c < 0x20) {
+        } else if (c == 0x18 || c == 0x1a) {
             m->str_len = 0;
             m->state = GROUND;
-            ground(m, c);
+        } else if (c < 0x20) {
+            if (m->str_kind == DCS)
+                str_add(m, c);
         } else {
             str_add(m, c);
         }
@@ -2654,7 +2706,7 @@ static void feed_byte(struct model *m, unsigned char c)
             if (c == '\\' || c == 0x07 || c == 0x18 || c == 0x1a) {
                 m->state = GROUND;
             } else {
-                m->state = ESC;
+                esc_begin(m);
                 feed_byte(m, c);
             }
             break;
@@ -2664,7 +2716,7 @@ static void feed_byte(struct model *m, unsigned char c)
             m->state = GROUND;
         } else {
             m->str_len = 0;
-            m->state = ESC;
+            esc_begin(m);
             feed_byte(m, c);
         }
         break;
@@ -2685,7 +2737,7 @@ struct model *model_new(struct wsap_vtcore_vector2i size, int history, const cha
     m->bottom = m->rows - 1;
     m->g[0] = m->g[1] = m->g[2] = m->g[3] = 'B';
     m->gr = 2;
-    m->saved = initial_saved();
+    m->saved = m->other_saved = initial_saved();
     m->prompt = -1;
     pen_reset(&m->pen);
     tabs_default(m);
@@ -2794,7 +2846,7 @@ struct wsap_vtcore_cursor model_cursor(const struct model *m)
         .pos = { .x = m->x, .y = m->y },
         .style = (enum wsap_vtcore_cursor_style)m->style,
         .visible = m->visible,
-        .blink = m->blink,
+        .blink = m->blink || m->blink_mode,
     };
 }
 

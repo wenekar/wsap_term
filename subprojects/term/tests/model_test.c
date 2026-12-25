@@ -438,6 +438,10 @@ static int fixed_cases(void)
         { 8, 3, 5, "\033(0lqqk\033(Bx\x0e" "abc\x0f" "abc" },
         { 8, 3, 5, "abcdefgh\033[3;4H\033[31;1m\0337\033[0m\033[H\0338X" },
         { 6, 2, 5, "abcdef\xe3\x80z\xed\xa0\x80\x80" },
+        { 10, 6, 10, "\033[2;3H\0337\033[?47h\033[4;5H\0337\033[?47l\0338" },
+        { 12, 4, 20, "a\r\nb\r\nc\r\nd\r\ne\033c" },
+        { 10, 4, 20, "\033]133;A;redraw=0\033\\long prompt line\r\n$ " },
+        { 8, 3, 5, "abcdefgh\0337\033[?7l\0338xy" },
     };
     static const struct wsap_vtcore_vector2i sizes[] = {
         { .x = 5, .y = 3 }, { .x = 16, .y = 4 }, { .x = 7, .y = 3 }, { .x = 20, .y = 5 },

@@ -191,9 +191,14 @@ static void assert_tcap(struct wsap_vtcore *t, const char *name, const char *val
 {
     char hn[128], hv[512], req[256], want[1024];
     hex_encode(hn, name);
-    hex_encode(hv, value);
     snprintf(req, sizeof(req), "\033P+q%s\033\\", hn);
-    snprintf(want, sizeof(want), "\033P1+r%s=%s\033\\", hn, hv);
+    if (*value) {
+        hex_encode(hv, value);
+        snprintf(want, sizeof(want), "\033P1+r%s=%s\033\\", hn, hv);
+    } else {
+        /* Boolean capabilities reply with no '=' value. */
+        snprintf(want, sizeof(want), "\033P1+r%s\033\\", hn);
+    }
     response_len = 0;
     tt_write_bytes(t, req);
     expect_response(want);
@@ -206,6 +211,18 @@ static void test_xtgettcap(void)
     } caps[] = {
         { "kind", "\033[1;2B" }, { "TN", "wsap_vtcore" }, { "name", "wsap_vtcore" },
         { "Co", "256" }, { "colors", "256" }, { "RGB", "8/8/8" },
+        { "Hls", "\033]8;%?%p1%l%tid=%p1%s%;;%p2%s\033\\" },
+        { "Ms", "\033]52;%p1%s;%p2%s\007" },
+        { "Se", "\033[ q" },
+        { "Setulc", "\033[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%dm" },
+        { "Smulx", "\033[4:%p1%dm" },
+        { "Ss", "\033[%p1%d q" },
+        { "Su", "" },
+        { "Sync", "\033[?2026%?%p1%{1}%-%tl%eh%;" },
+        { "Tc", "" },
+        { "indn", "\033[%p1%dS" },
+        { "setrgbf", "\033[38;2;%p1%d;%p2%d;%p3%dm" },
+        { "setrgbb", "\033[48;2;%p1%d;%p2%d;%p3%dm" },
         { "kbs", "\177" }, { "kcbt", "\033[Z" },
         { "kcuu1", "\033OA" }, { "kcud1", "\033OB" }, { "kcuf1", "\033OC" }, { "kcub1", "\033OD" },
         { "khome", "\033OH" }, { "kend", "\033OF" }, { "kent", "\033OM" },
@@ -214,6 +231,11 @@ static void test_xtgettcap(void)
         { "kf5", "\033[15~" }, { "kf6", "\033[17~" }, { "kf7", "\033[18~" }, { "kf8", "\033[19~" },
         { "kf9", "\033[20~" }, { "kf10", "\033[21~" }, { "kf11", "\033[23~" }, { "kf12", "\033[24~" },
         { "kf13", "\033[1;2P" }, { "kf24", "\033[24;2~" },
+        { "kf49", "\033[1;3P" }, { "kf50", "\033[1;3Q" }, { "kf51", "\033[1;3R" },
+        { "kf52", "\033[1;3S" }, { "kf53", "\033[15;3~" }, { "kf54", "\033[17;3~" },
+        { "kf55", "\033[18;3~" }, { "kf56", "\033[19;3~" }, { "kf57", "\033[20;3~" },
+        { "kf58", "\033[21;3~" }, { "kf59", "\033[23;3~" }, { "kf60", "\033[24;3~" },
+        { "kf61", "\033[1;4P" }, { "kf62", "\033[1;4Q" }, { "kf63", "\033[1;4R" },
         { "kUP", "\033[1;2A" }, { "kDN", "\033[1;2B" }, { "kLFT", "\033[1;2D" }, { "kRIT", "\033[1;2C" },
         { "kmous", "\033[<" }, { "kri", "\033[1;2A" }, { "kxIN", "\033[I" }, { "kxOUT", "\033[O" },
     };
@@ -516,12 +538,45 @@ static void test_dcs_long_query(void)
 
 static void test_dcs_abort_c0(void)
 {
-    struct wsap_vtcore *t = new_term(80, 24);
-    response_len = 0;
-    tt_write_bytes(t, "\033P+q6b69\nX");
-    expect_no_response();
-    assert(row_is(t, 1, "X"));
-    wsap_vtcore_free(t);
+    static const char *const data_cases[] = {
+        "a\033Phid\r\nden\033\\b",
+        "a\033Phid\tden\033\\b",
+        "a\033P\r\n\tpayload\033\\b",
+    };
+    for (size_t i = 0; i < sizeof(data_cases) / sizeof(data_cases[0]); i++) {
+        for (int bytewise = 0; bytewise < 2; bytewise++) {
+            struct wsap_vtcore *t = new_term(80, 24);
+            response_len = 0;
+            if (bytewise)
+                tt_write_bytes(t, data_cases[i]);
+            else
+                tt_puts(t, data_cases[i]);
+            expect_no_response();
+            assert(row_is(t, 0, "ab"));
+            assert(row_is(t, 1, ""));
+            assert(tt_cursor_x(t) == 2 && tt_cursor_y(t) == 0);
+            wsap_vtcore_free(t);
+        }
+    }
+
+    static const char *const cancel_cases[] = {
+        "a\033P+q6b69\x18X",
+        "a\033P+q6b69\x1aX",
+    };
+    for (size_t i = 0; i < sizeof(cancel_cases) / sizeof(cancel_cases[0]); i++) {
+        for (int bytewise = 0; bytewise < 2; bytewise++) {
+            struct wsap_vtcore *t = new_term(80, 24);
+            response_len = 0;
+            if (bytewise)
+                tt_write_bytes(t, cancel_cases[i]);
+            else
+                tt_puts(t, cancel_cases[i]);
+            expect_no_response();
+            assert(row_is(t, 0, "aX"));
+            assert(row_is(t, 1, ""));
+            wsap_vtcore_free(t);
+        }
+    }
 }
 
 static void test_dcs_abort_esc(void)

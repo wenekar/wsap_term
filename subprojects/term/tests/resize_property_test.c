@@ -221,12 +221,150 @@ static int one_column_anchors(void)
     return 0;
 }
 
+static int prompt_redraw_marks_preserve_rows(void)
+{
+    static const char first[] =
+        "\033]133;A\033\\$ ls\r\n\033]133;C\033\\file\r\n\033]133;D;0\033\\";
+    static const struct {
+        const char *name;
+        bool has_first;
+        const char *body;
+        int rows;
+    } cases[] = {
+        { "no marks, two-line prompt", false,
+          "$ ls\r\nfile\r\nuser@host:/usr/share/doc/some/long/directory/name (main)\r\n$ ", 8 },
+        { "A;redraw=0, two-line prompt", true,
+          "\033]133;A;redraw=0\033\\user@host:/usr/share/doc/some/long/directory/name (main)\r\n$ ", 8 },
+        { "A;redraw=last, two-line prompt", true,
+          "\033]133;A;redraw=last\033\\user@host:/usr/share/doc/some/long/directory/name (main)\r\n$ ", 8 },
+        { "A then A;k=s on second line", true,
+          "\033]133;A\033\\user@host:/usr/share/doc/some/long/directory/name (main)\r\n"
+          "\033]133;A;k=s\033\\$ ", 8 },
+        { "multi-line command with A;k=s", true,
+          "\033]133;A\033\\$ for i in one two three four five six seven eight; do\r\n"
+          "\033]133;A;k=s\033\\> echo", 8 },
+        { "A only, output of a running command", false,
+          "\033]133;A\033\\$ cat file\r\n"
+          "user@host:/usr/share/doc/some/long/directory/name (main)\r\n", 8 },
+        { "A only, prompt scrolled off screen", false,
+          "\033]133;A\033\\$ seq 5\r\n"
+          "user@host:/usr/share/doc/some/long/directory/name (main)\r\n"
+          "line two of long output exceeding thirty columns easily\r\n"
+          "line three of long output exceeding thirty columns too\r\n"
+          "line four of long output exceeding thirty columns here\r\n", 4 },
+        { "A and C, output of a running command", false,
+          "\033]133;A\033\\$ cat file\r\n\033]133;C\033\\"
+          "user@host:/usr/share/doc/some/long/directory/name (main)\r\n", 8 },
+    };
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct wsap_vtcore_options opt = {
+            .size = { .x = 60, .y = cases[i].rows },
+            .scrollback = 100,
+        };
+        struct wsap_vtcore *t = wsap_vtcore_new(&opt);
+        if (!t)
+            return 1;
+        if (cases[i].has_first)
+            wsap_vtcore_feed(t, first, sizeof(first) - 1, 0);
+        wsap_vtcore_feed(t, cases[i].body, strlen(cases[i].body), 0);
+        char *before = logical_text(t);
+        if (!before) {
+            wsap_vtcore_free(t);
+            return 1;
+        }
+        if (!tt_resize(t, 30, cases[i].rows) || !tt_resize(t, 60, cases[i].rows)) {
+            wsap_vtcore_text_free(before);
+            wsap_vtcore_free(t);
+            return 1;
+        }
+        char *after = logical_text(t);
+        if (!after || strcmp(before, after)) {
+            fprintf(stderr, "prompt redraw \"%s\": rows lost across 60->30->60 resize\n"
+                    "before: <%s>\nafter:  <%s>\n",
+                    cases[i].name, before, after ? after : "(null)");
+            failed = 1;
+        }
+        wsap_vtcore_text_free(after);
+        wsap_vtcore_text_free(before);
+        wsap_vtcore_free(t);
+    }
+    return failed;
+}
+
+static int fg_only_resize_matches_default(void)
+{
+    struct wsap_vtcore_options opt = { .size = { .x = 40, .y = 6 }, .scrollback = 1000 };
+    struct wsap_vtcore *def = wsap_vtcore_new(&opt);
+    struct wsap_vtcore *red = wsap_vtcore_new(&opt);
+    if (!def || !red)
+        return 1;
+
+    tt_puts(red, "\033[31m");
+    for (int i = 0; i < 12; i++) {
+        char line[32];
+        int n = snprintf(line, sizeof(line), "err %d\r\n", i);
+        tt_write(def, line, (size_t)n);
+        tt_write(red, line, (size_t)n);
+    }
+    tt_puts(red, "\033[m");
+
+    int failed = 0;
+    if (!tt_resize(def, 20, 6) || !tt_resize(red, 20, 6)) {
+        failed = 1;
+    } else {
+        int hdef = wsap_vtcore_history_rows(def);
+        int hred = wsap_vtcore_history_rows(red);
+        char *tdef = logical_text(def);
+        char *tred = logical_text(red);
+        if (hdef != hred || !tdef || !tred || strcmp(tdef, tred)) {
+            fprintf(stderr, "fg-only resize: history %d vs %d\ndef: <%s>\nred: <%s>\n",
+                    hred, hdef, tdef ? tdef : "(null)", tred ? tred : "(null)");
+            failed = 1;
+        }
+        wsap_vtcore_text_free(tdef);
+        wsap_vtcore_text_free(tred);
+    }
+    wsap_vtcore_free(def);
+    wsap_vtcore_free(red);
+
+    def = wsap_vtcore_new(&opt);
+    red = wsap_vtcore_new(&opt);
+    if (!def || !red)
+        return 1;
+    for (int i = 0; i < 10; i++) {
+        char line[48];
+        int n = snprintf(line, sizeof(line), "err %d\033[K\r\n", i);
+        tt_write(def, line, (size_t)n);
+        n = snprintf(line, sizeof(line), "\033[31merr %d\033[K\r\n\033[m", i);
+        tt_write(red, line, (size_t)n);
+    }
+    char *h_def = wsap_vtcore_history_text(def, 100);
+    char *h_red = wsap_vtcore_history_text(red, 100);
+    if (!h_def || !h_red || strcmp(h_def, h_red)) {
+        fprintf(stderr, "fg-only EL history differs:\ndef: <%s>\nred: <%s>\n",
+                h_def ? h_def : "(null)", h_red ? h_red : "(null)");
+        failed = 1;
+    }
+    wsap_vtcore_text_free(h_def);
+    wsap_vtcore_text_free(h_red);
+    wsap_vtcore_free(def);
+    wsap_vtcore_free(red);
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     if (!snap || saved_cursor_follows_history(snap) || narrow_resize_keeps_cursor_row(snap) ||
         reflow_styled_line(snap) || one_column_anchors())
         return 1;
+    int new_failed = prompt_redraw_marks_preserve_rows();
+    new_failed |= fg_only_resize_matches_default();
+    if (new_failed) {
+        wsap_vtcore_snapshot_free(snap);
+        return 1;
+    }
     wsap_vtcore_snapshot_free(snap);
 
     int seeds = argc > 1 ? atoi(argv[1]) : 100;

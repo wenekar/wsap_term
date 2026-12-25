@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char response[64];
+static char response[128];
 static size_t response_len;
 static void respond(void *ud, const char *data, size_t len)
 {
@@ -249,12 +249,18 @@ static void test_esc_control_strings_and_designators(void)
     assert(row_is(t, 0, "ABCD"));
 
     write_seq(t, "\033%Gx\033%@y\033%/z");
-    assert(row_is(t, 0, "ABCDxyz"));
+    assert(row_is(t, 0, "ABCDxy"));
     write_seq(t, "\033%qx");
-    assert(row_is(t, 0, "ABCDxyz%qx"));
+    assert(row_is(t, 0, "ABCDxyx"));
 
     write_seq(t, "\033.Am\033*0n");
-    assert(row_is(t, 0, "ABCDxyz%qxmn"));
+    assert(row_is(t, 0, "ABCDxyxmn"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(16, 2);
+    write_seq(t, "abc\033(\0100q");
+    assert(tt_cell(t, 0, 0)->text == 'a' && tt_cell(t, 1, 0)->text == 'b' &&
+           tt_cell(t, 2, 0)->text == 0x2500);
     wsap_vtcore_free(t);
 
     t = tt_new(8, 2);
@@ -430,16 +436,20 @@ static void test_parameter_limits(void)
 
 static void test_unterminated_control_strings_do_not_swallow_text(void)
 {
-    struct wsap_vtcore *t = tt_new(20, 4);
+    title[0] = 0;
+    struct wsap_vtcore *t = tt_new_opts(20, 4, &title_cb);
     assert(t);
 
-    write_seq(t, "A\033]0;random bytes\tgit\r\nstatus");
-    assert(row_is(t, 0, "A       git"));
-    assert(row_is(t, 1, "status"));
+    /* C0 bytes inside OSC (except BEL, ESC, CAN, SUB) are ignored without
+     * cancelling the string; DCS retains them as payload until ST. */
+    write_seq(t, "A\033]0;random bytes\tgit\r\nstatus\007B");
+    assert(row_is(t, 0, "AB"));
+    assert(row_is(t, 1, ""));
+    assert(!strcmp(title, "random bytesgitstatus"));
 
-    write_seq(t, "\033Prandom bytes\tbranch\r\nnext");
-    assert(row_is(t, 1, "status  branch"));
-    assert(row_is(t, 2, "next"));
+    write_seq(t, "\033Prandom bytes\tbranch\r\nnext\033\\C");
+    assert(row_is(t, 0, "ABC"));
+    assert(row_is(t, 1, ""));
 
     wsap_vtcore_free(t);
 
@@ -451,10 +461,17 @@ static void test_unterminated_control_strings_do_not_swallow_text(void)
 
         struct wsap_vtcore *u = tt_new(20, 4);
         write_seq(u, overlong);
-        write_seq(u, "\r\n[sudo] password:");
+        write_seq(u, "\x18\r\n[sudo] password:");
         assert(row_is(u, 0, ""));
         assert(row_is(u, 1, "[sudo] password:"));
         wsap_vtcore_free(u);
+
+        struct wsap_vtcore *s = tt_new(20, 4);
+        write_seq(s, overlong);
+        write_seq(s, "\x1a\r\n[sudo] password:");
+        assert(row_is(s, 0, ""));
+        assert(row_is(s, 1, "[sudo] password:"));
+        wsap_vtcore_free(s);
 
         struct wsap_vtcore *d = tt_new(20, 4);
         write_seq(d, overlong);
@@ -469,9 +486,16 @@ static void test_c0_controls_after_esc_are_executed(void)
     struct wsap_vtcore *t = tt_new(20, 4);
     assert(t);
 
-    write_seq(t, "A\033\tB");
-    assert(row_is(t, 0, "A       B"));
+    /* C0 controls run inside ESC without leaving ESC; 'B' finishes ESC B. */
+    write_seq(t, "A\033\tBC");
+    assert(row_is(t, 0, "A       C"));
+    assert(tt_cursor_x(t) == 9 && tt_cursor_y(t) == 0);
+    wsap_vtcore_free(t);
 
+    t = tt_new(20, 4);
+    write_seq(t, "A\033\t[2DX");
+    assert(row_is(t, 0, "A     X"));
+    assert(tt_cursor_x(t) == 7 && tt_cursor_y(t) == 0);
     wsap_vtcore_free(t);
 }
 
@@ -530,7 +554,7 @@ static void test_resize_reflow(void)
     wsap_vtcore_free(t);
 
     t = tt_new(4, 4);
-    write_seq(t, "abcdefghijkl\033[?1049h12345678");
+    write_seq(t, "abcdefghijkl\033[?1049h\033[H12345678");
     tt_resize(t, 8, 4);
     assert(row_is(t, 0, "1234") && row_is(t, 1, "5678"));
     tt_resize(t, 16, 4);
@@ -753,7 +777,7 @@ static void test_editor_scrolling(void)
     write_seq(t, "\033[T\033[S");
     assert(row_is(t, 1, "A") && row_is(t, 3, "C"));
 
-    write_seq(t, "\033[5;2r\033[1;999999999999r\033[44m\033[999999999999S");
+    write_seq(t, "\033[5;2r\033[6;6r\033[44m\033[999999999999S");
     assert(row_is(t, 0, "HEAD") && row_is(t, 5, "FOOT"));
     for (int r = 1; r <= 4; r++) {
         assert(row_is(t, r, ""));
@@ -1313,9 +1337,9 @@ static void test_character_set_shifts(void)
     write_seq(t, "\r\n\033Nqq\033Oaa\033N\033[mq");
     EXPECT_CPS(t, 1, 0x2500, 'q', 0x03b1, 'a', 0x2500);
 
-    /* The C1 forms of SS2 and SS3 in UTF-8. */
+    /* UTF-8 C1 controls are ignored and do not trigger SS2 or SS3. */
     write_seq(t, "\r\n\xc2\x8eq\xc2\x8f" "aq");
-    EXPECT_CPS(t, 2, 0x2500, 0x03b1, 'q');
+    EXPECT_CPS(t, 2, 'q', 'a', 'q');
 
     /* LS1R, LS2R, and LS3R select GR. UTF-8 text does not use GR. */
     write_seq(t, "\r\n\033~\033}\033|\xc3\xa9q");
@@ -1401,9 +1425,9 @@ static void test_character_set_designations(void)
     write_seq(t, "\r\n\033(0\033(D\033(%%5\033-0q\033(B");
     EXPECT_CPS(t, 3, 0x2500);
 
-    /* A C0 control ends a designator and runs. */
+    /* A C0 control runs inside a designator without ending it. */
     write_seq(t, "\r\n\033(\r0q");
-    EXPECT_CPS(t, 4, '0', 'q');
+    EXPECT_CPS(t, 4, 0x2500);
 
     /* DEC Special Graphics changes 0x5F to 0x7E only. */
     write_seq(t, "\r\n\033(0^_`abcdefghijklmnopqrstuvwxyz{|}~\033(B");
@@ -1436,9 +1460,10 @@ static void test_character_set_utf8(void)
     write_seq(t, "\r\n\x0f\033[?42h\033(K\xc3\xa9qr");
     EXPECT_CPS(t, 3, 0xe9, 'q', 'r');
 
-    /* A C1 control from UTF-8 still runs while a set holds GL. */
+    /* A UTF-8 C1 control does not run while a set holds GL. */
     write_seq(t, "\r\n\x0f\033(0\xc2\x85q");
-    EXPECT_CPS(t, 5, 0x2500);
+    EXPECT_CPS(t, 4, 0x2500);
+    assert(tt_cursor_y(t) == 4 && tt_cursor_x(t) == 1);
     wsap_vtcore_free(t);
 }
 
@@ -1510,10 +1535,9 @@ static void test_character_set_save_restore(void)
     write_seq(t, "\033[2;1H\033*0\x0f\0337\033*B\033N\0338qq");
     EXPECT_CPS(t, 1, 0x2500, 'q');
 
-    /* A soft reset and a full reset restore ASCII in GL. A soft reset
-     * moves the cursor home. */
+    /* A soft reset restores ASCII in GL without moving the cursor. */
     write_seq(t, "\033*0\033n\033[!px");
-    EXPECT_CPS(t, 0, 'x');
+    EXPECT_CPS(t, 1, 0x2500, 'q', 'x');
     write_seq(t, "\033(0\033N\033c\033[3;1Hqq");
     EXPECT_CPS(t, 2, 'q', 'q');
 
@@ -1523,18 +1547,45 @@ static void test_character_set_save_restore(void)
     wsap_vtcore_free(t);
 }
 
+static enum wsap_vtcore_graphics_result dummy_graphics_receive(
+    void *ud, const struct wsap_vtcore_graphics *cmd, struct wsap_vtcore_graphics_reply *reply)
+{
+    (void)ud;
+    (void)cmd;
+    (void)reply;
+    return WSAP_VTCORE_GRAPHICS_OK;
+}
+
 static void test_device_attributes(void)
 {
     struct wsap_vtcore *t = tt_new_opts(80, 24, &reply_cb);
 
     write_seq(t, "\033[c");
-    assert(!strcmp(response, "\033[?62;6;21;22;28c"));
+    assert(!strcmp(response, "\033[?64;6;9;15;21;22;28;52c"));
     response_len = 0;
     write_seq(t, "\033[0c");
-    assert(!strcmp(response, "\033[?62;6;21;22;28c"));
+    assert(!strcmp(response, "\033[?64;6;9;15;21;22;28;52c"));
+
+    /* Registering a graphics receiver adds attribute 4 to DA1. */
+    wsap_vtcore_set_graphics(t, dummy_graphics_receive, NULL);
+    response_len = 0;
+    write_seq(t, "\033[c");
+    assert(!strcmp(response, "\033[?64;4;6;9;15;21;22;28;52c"));
+    wsap_vtcore_set_graphics(t, NULL, NULL);
+    response_len = 0;
+    write_seq(t, "\033[c");
+    assert(!strcmp(response, "\033[?64;6;9;15;21;22;28;52c"));
+
+    /* DA1 conformance level agrees with DECRQSS "p and DECXCPR page field. */
+    response_len = 0;
+    write_seq(t, "\033P$q\"p\033\\");
+    assert(!strcmp(response, "\033P1$r64;1\"p\033\\"));
+    response_len = 0;
+    write_seq(t, "\033[?6n");
+    assert(!strcmp(response, "\033[?1;1;1R"));
 
     write_seq(t, "\033[>c");
-    assert(!strcmp(response, "\033[>0;10;0c"));
+    assert(!strcmp(response, "\033[>0;10000;0c"));
 
     write_seq(t, "\033[=c");
     assert(!strcmp(response, "\033P!|00000000\033\\"));
@@ -2353,12 +2404,12 @@ static void test_new_row_keeps_active_colors(void)
     static const struct {
         const char *setup, *text;
         int row;
-        wsap_vtcore_color bg;
+        wsap_vtcore_color fg, bg;
     } cases[] = {
-        {"\033[3;1H\033[31;44m", "abcdX", 2, WSAP_VTCORE_COLOR_SLOT | 4},
-        {"\033[1;2r\033[2;1H\033[31;44m", "abc界", 1, WSAP_VTCORE_COLOR_SLOT | 4},
-        {"\033[3;1H\033[31m", "abcdX", 2, WSAP_VTCORE_COLOR_BG},
-        {"\033[3;1H\033[31m", "abcd\r\nX", 2, WSAP_VTCORE_COLOR_BG},
+        {"\033[3;1H\033[31;44m", "abcdX", 2, WSAP_VTCORE_COLOR_SLOT | 1, WSAP_VTCORE_COLOR_SLOT | 4},
+        {"\033[1;2r\033[2;1H\033[31;44m", "abc界", 1, WSAP_VTCORE_COLOR_SLOT | 1, WSAP_VTCORE_COLOR_SLOT | 4},
+        {"\033[3;1H\033[31m", "abcdX", 2, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG},
+        {"\033[3;1H\033[31m", "abcd\r\nX", 2, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct wsap_vtcore *t = tt_new(4, 3);
@@ -2367,8 +2418,9 @@ static void test_new_row_keeps_active_colors(void)
         struct wsap_vtcore_snapshot *s = wsap_vtcore_snapshot_new();
         assert(s && wsap_vtcore_snapshot_update(s, t));
         const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(s, cases[i].row);
+        assert(row[0].fg == wsap_vtcore_color_index(1));
         assert(row[3].text == ' ');
-        assert(row[3].fg == wsap_vtcore_color_index(1));
+        assert(row[3].fg == cases[i].fg);
         assert(row[3].bg == cases[i].bg);
         wsap_vtcore_snapshot_free(s);
         wsap_vtcore_free(t);
@@ -3128,7 +3180,7 @@ static void test_grow_past_reservation(void)
     int history_before = tt_history(t);
     assert(history_before > 0);
 
-    tt_write(t, "\033[?1049h", 8);
+    tt_write(t, "\033[?1049h\033[H", 11);
     tt_write(t, "alt", 3);
     tt_resize(t, 3000, 1100);
     assert(tt_rows(t) == 1100);
@@ -3404,7 +3456,7 @@ static void test_margin_cursor_motion(void)
         { "\033[1;3H\033[9D", 1 },   /* CUB */
         { "\033[1;3H\033[9C", 3 },   /* CUF */
         { "\033[1;6H\033[9C", 5 },   /* CUF right of the margin */
-        { "\033[1;3H\033[9a", 3 },   /* HPR */
+        { "\033[1;3H\033[9a", 5 },   /* HPR ignores margins outside origin mode */
         { "\033[1;2H\t", 3 },        /* HT */
         { "\033[1;4H\033E", 1 },     /* NEL */
         { "\033[1;4H\033[E", 1 },    /* CNL */
@@ -3434,6 +3486,373 @@ static void test_margin_cursor_motion(void)
     t = margin_grid();
     write_seq(t, "\033[?6h\033[2;3r");
     assert(tt_cursor_x(t) == 1 && tt_cursor_y(t) == 1);
+    wsap_vtcore_free(t);
+
+    /* VPR, HPR, and CBT ignore margins outside origin mode and respect them inside. */
+    t = tt_new(10, 6);
+    write_seq(t, "\033[1;3r\033[5ex");
+    assert(row_is(t, 5, "x") && tt_cursor_x(t) == 1 && tt_cursor_y(t) == 5);
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033[?69h\033[3;6s\033[1;4H\033[9ax");
+    assert(row_is(t, 0, "         x") && tt_cursor_x(t) == 9 && tt_cursor_y(t) == 0);
+    wsap_vtcore_free(t);
+
+    t = tt_new(40, 6);
+    write_seq(t, "\033[?69h\033[5;30s\033[4;7H\033[2Z");
+    assert(tt_cursor_x(t) == 0 && tt_cursor_y(t) == 3);
+    wsap_vtcore_free(t);
+
+    t = tt_new(40, 6);
+    write_seq(t, "\033[2;4r\033[?69h\033[5;30s\033[?6h\033[9e\033[99a");
+    assert(tt_cursor_x(t) == 29 && tt_cursor_y(t) == 3);
+    write_seq(t, "\033[9Z");
+    assert(tt_cursor_x(t) == 4 && tt_cursor_y(t) == 3);
+    wsap_vtcore_free(t);
+}
+
+static void test_alt_screen_cursor_visibility(void)
+{
+    struct wsap_vtcore *t = tt_new_opts(20, 5, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[?25l\033[?1049h\033[?25h\033[?1049l\033[?25$p");
+    assert(!strcmp(response, "\033[?25;1$y"));
+    assert(wsap_vtcore_cursor(t).visible);
+    wsap_vtcore_free(t);
+
+    t = tt_new_opts(20, 5, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[?1049h\033[?25l\033[?1049l\033[?25$p");
+    assert(!strcmp(response, "\033[?25;2$y"));
+    assert(!wsap_vtcore_cursor(t).visible);
+    wsap_vtcore_free(t);
+}
+
+static void test_decstr_preserves_cursor(void)
+{
+    struct wsap_vtcore *t = tt_new_opts(20, 5, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[3;5H\033[!p\033[6n");
+    assert(!strcmp(response, "\033[3;5R"));
+    assert(tt_cursor_x(t) == 4 && tt_cursor_y(t) == 2);
+    wsap_vtcore_free(t);
+}
+
+static void test_margin_clamping(void)
+{
+    struct wsap_vtcore *t = tt_new_opts(20, 5, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[2;3r\033[1;100r\033P$qr\033\\");
+    assert(!strcmp(response, "\033P1$r1;5r\033\\"));
+    wsap_vtcore_free(t);
+
+    t = tt_new_opts(20, 5, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[?69h\033[3;100s\033P$qs\033\\");
+    assert(!strcmp(response, "\033P1$r3;20s\033\\"));
+    wsap_vtcore_free(t);
+}
+
+static void test_sgr_colon_and_incomplete_colors(void)
+{
+    static const struct {
+        const char *params, *reply;
+    } cases[] = {
+        { "1:2", "\033P1$r0;1m\033\\" },
+        { "7:1", "\033P1$r0;7m\033\\" },
+        { "4:3:1", "\033P1$r0;4:3m\033\\" },
+        { "53:1", "\033P1$r0;53m\033\\" },
+        { "0:1", "\033P1$rm\033\\" },
+        { "1;0:1", "\033P1$rm\033\\" },
+        { "38:5", "\033P1$rm\033\\" },
+        { "38;5", "\033P1$rm\033\\" },
+        { "38;1", "\033P1$rm\033\\" },
+        { "38:1", "\033P1$rm\033\\" },
+        { "38:3:0:1:2:3", "\033P1$rm\033\\" },
+        { "38;2;1;2", "\033P1$rm\033\\" },
+        { "38:2::1:2:3:0:0", "\033P1$r0;38:2:1:2:3m\033\\" },
+        { "38:5;1", "\033P1$r0;1m\033\\" },
+        { "38:2:1:2;1", "\033P1$r0;1m\033\\" },
+        { "48:5:300;1", "\033P1$r0;1m\033\\" },
+        { "48;5;300;1", "\033P1$r0;1m\033\\" },
+        { "58:2::7:8:9;1", "\033P1$r0;1;58:2:7:8:9m\033\\" },
+        { "38;2;1;2;3;4", "\033P1$r0;4;38:2:1:2:3m\033\\" },
+        { "38:2::1:2:3;4", "\033P1$r0;4;38:2:1:2:3m\033\\" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char seq[64];
+        snprintf(seq, sizeof(seq), "\033[%sm\033P$qm\033\\", cases[i].params);
+        for (int bytewise = 0; bytewise < 2; bytewise++) {
+            struct wsap_vtcore *t = tt_new_opts(20, 3, &reply_cb);
+            response_len = 0;
+            if (bytewise)
+                write_seq(t, seq);
+            else
+                tt_puts(t, seq);
+            if (strcmp(response, cases[i].reply)) {
+                fprintf(stderr, "SGR %s (%s): got \"%s\" want \"%s\"\n",
+                        cases[i].params, bytewise ? "bytes" : "whole", response, cases[i].reply);
+                assert(!"SGR mismatch");
+            }
+            wsap_vtcore_free(t);
+        }
+    }
+
+    static const struct {
+        const char *params;
+        uint16_t attrs;
+        wsap_vtcore_color fg;
+    } cara_cases[] = {
+        { "1:2", WSAP_VTCORE_ATTR_BOLD, WSAP_VTCORE_COLOR_FG },
+        { "4:3:1", WSAP_VTCORE_ATTR_CURLY_UNDERLINE, WSAP_VTCORE_COLOR_FG },
+        { "53:1", WSAP_VTCORE_ATTR_OVERLINE, WSAP_VTCORE_COLOR_FG },
+        { "38:3:0:1:2:3", 0, WSAP_VTCORE_COLOR_FG },
+        { "38:5", 0, WSAP_VTCORE_COLOR_FG },
+        { "38;5", 0, WSAP_VTCORE_COLOR_FG },
+        { "38;2;1;2", 0, WSAP_VTCORE_COLOR_FG },
+        { "38:2::1:2:3:0:0", 0, 0xFF010203u },
+        { "38:5;1", WSAP_VTCORE_ATTR_BOLD, WSAP_VTCORE_COLOR_FG },
+    };
+    for (size_t i = 0; i < sizeof(cara_cases) / sizeof(cara_cases[0]); i++) {
+        char seq[64];
+        snprintf(seq, sizeof(seq), "X\033[1;1;1;1;%s$r", cara_cases[i].params);
+        for (int bytewise = 0; bytewise < 2; bytewise++) {
+            struct wsap_vtcore *t = tt_new(10, 3);
+            if (bytewise)
+                write_seq(t, seq);
+            else
+                tt_puts(t, seq);
+            const struct wsap_vtcore_cell *c = tt_cell(t, 0, 0);
+            assert(c->attrs == cara_cases[i].attrs);
+            assert(c->fg == cara_cases[i].fg);
+            wsap_vtcore_free(t);
+        }
+    }
+}
+
+static void test_csi_many_params(void)
+{
+    char cup[256], sgr[256], sgr_excess[256], sgr_exact[256];
+    int n = snprintf(cup, sizeof(cup), "a\033[5;7");
+    for (int i = 0; i < 40; i++)
+        n += snprintf(cup + n, sizeof(cup) - (size_t)n, ";0");
+    snprintf(cup + n, sizeof(cup) - (size_t)n, "Hx");
+
+    n = snprintf(sgr, sizeof(sgr), "\033[1;4");
+    for (int i = 0; i < 38; i++)
+        n += snprintf(sgr + n, sizeof(sgr) - (size_t)n, ";24");
+    snprintf(sgr + n, sizeof(sgr) - (size_t)n, "mx\033P$qm\033\\");
+
+    n = snprintf(sgr_excess, sizeof(sgr_excess), "\033[0");
+    for (int i = 0; i < 31; i++)
+        n += snprintf(sgr_excess + n, sizeof(sgr_excess) - (size_t)n, ";0");
+    snprintf(sgr_excess + n, sizeof(sgr_excess) - (size_t)n, ";1m\033P$qm\033\\");
+
+    n = snprintf(sgr_exact, sizeof(sgr_exact), "\033[0");
+    for (int i = 0; i < 30; i++)
+        n += snprintf(sgr_exact + n, sizeof(sgr_exact) - (size_t)n, ";0");
+    snprintf(sgr_exact + n, sizeof(sgr_exact) - (size_t)n, ";1m\033P$qm\033\\");
+
+    for (int bytewise = 0; bytewise < 2; bytewise++) {
+        struct wsap_vtcore *t = tt_new_opts(10, 6, &reply_cb);
+        if (bytewise)
+            write_seq(t, cup);
+        else
+            tt_puts(t, cup);
+        assert(row_is(t, 4, "      x"));
+        assert(tt_cursor_x(t) == 7 && tt_cursor_y(t) == 4);
+        wsap_vtcore_free(t);
+
+        t = tt_new_opts(10, 6, &reply_cb);
+        response_len = 0;
+        if (bytewise)
+            write_seq(t, sgr);
+        else
+            tt_puts(t, sgr);
+        assert(tt_cell(t, 0, 0)->attrs == WSAP_VTCORE_ATTR_BOLD);
+        assert(!strcmp(response, "\033P1$r0;1m\033\\"));
+        wsap_vtcore_free(t);
+
+        t = tt_new_opts(10, 6, &reply_cb);
+        response_len = 0;
+        if (bytewise)
+            write_seq(t, sgr_excess);
+        else
+            tt_puts(t, sgr_excess);
+        assert(!strcmp(response, "\033P1$rm\033\\"));
+        wsap_vtcore_free(t);
+
+        t = tt_new_opts(10, 6, &reply_cb);
+        response_len = 0;
+        if (bytewise)
+            write_seq(t, sgr_exact);
+        else
+            tt_puts(t, sgr_exact);
+        assert(!strcmp(response, "\033P1$r0;1m\033\\"));
+        wsap_vtcore_free(t);
+    }
+}
+
+static void test_margin_index_before_cr(void)
+{
+    for (int bytewise = 0; bytewise < 2; bytewise++) {
+        struct wsap_vtcore *t = tt_new(10, 8);
+        const char *nel = "\033[2;5r\033[?69h\033[2;5s\033[5;3Hx\033[5;6H\033E";
+        if (bytewise)
+            write_seq(t, nel);
+        else
+            tt_puts(t, nel);
+        assert(row_is(t, 3, "") && row_is(t, 4, "  x"));
+        assert(tt_cursor_x(t) == 1 && tt_cursor_y(t) == 4);
+        wsap_vtcore_free(t);
+
+        t = tt_new(10, 6);
+        const char *wrap = "\033[?69h\033[4;5s\033[6;4Hx\033[6;7Habcde";
+        if (bytewise)
+            write_seq(t, wrap);
+        else
+            tt_puts(t, wrap);
+        assert(row_is(t, 4, "") && row_is(t, 5, "   e  abcd"));
+        assert(tt_cursor_x(t) == 4 && tt_cursor_y(t) == 5);
+        wsap_vtcore_free(t);
+
+        static const char *const ctrls[] = { "\n", "\x0b", "\x0c" };
+        for (size_t i = 0; i < sizeof(ctrls) / sizeof(ctrls[0]); i++) {
+            char seq[96];
+            snprintf(seq, sizeof(seq), "\033[20h\033[2;5r\033[?69h\033[2;5s\033[5;3Hx\033[5;7H%s",
+                     ctrls[i]);
+            t = tt_new(10, 8);
+            if (bytewise)
+                write_seq(t, seq);
+            else
+                tt_puts(t, seq);
+            assert(row_is(t, 3, "") && row_is(t, 4, "  x"));
+            assert(tt_cursor_x(t) == 1 && tt_cursor_y(t) == 4);
+            wsap_vtcore_free(t);
+        }
+
+        /* Two LFs in LNM: the first indexes outside the margins without
+         * scrolling, then returns to the left margin; the second scrolls once. */
+        t = tt_new(10, 8);
+        const char *two_lf = "\033[20h\033[2;5r\033[?69h\033[2;5s\033[5;3Hx\033[5;7H\n\n";
+        if (bytewise)
+            write_seq(t, two_lf);
+        else
+            tt_puts(t, two_lf);
+        assert(row_is(t, 2, "") && row_is(t, 3, "  x") && row_is(t, 4, ""));
+        assert(tt_cursor_x(t) == 1 && tt_cursor_y(t) == 4);
+        wsap_vtcore_free(t);
+    }
+}
+
+static void test_declrmm_cursor_and_margins(void)
+{
+    struct wsap_vtcore *t = tt_new_opts(10, 6, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[3;4H\033[?69l\033[6n");
+    assert(!strcmp(response, "\033[3;4R"));
+    response_len = 0;
+    write_seq(t, "\033[?69h\033[6n");
+    assert(!strcmp(response, "\033[3;4R"));
+    wsap_vtcore_free(t);
+
+    t = tt_new_opts(10, 6, &reply_cb);
+    response_len = 0;
+    write_seq(t, "\033[?69h\033[5;7s\033[?69h\033[3;3s\033P$qs\033\\");
+    assert(!strcmp(response, "\033P1$r5;7s\033\\"));
+    response_len = 0;
+    write_seq(t, "\033[3;4H\033[?69l\033[6n");
+    assert(!strcmp(response, "\033[3;4R"));
+    response_len = 0;
+    write_seq(t, "\033P$qs\033\\");
+    assert(!strcmp(response, "\033P1$r1;10s\033\\"));
+    wsap_vtcore_free(t);
+}
+
+static void test_rect_coordinate_clamping(void)
+{
+    struct wsap_vtcore *t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[37;9;3;9;6$x");
+    assert(row_is(t, 4, "EEEEEEEEEE") && row_is(t, 5, "EE%%%%EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[37;2;15;3;15$x");
+    assert(row_is(t, 1, "EEEEEEEEE%") && row_is(t, 2, "EEEEEEEEE%"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[2;4r\033[?69h\033[3;6s\033[?6h\033[37;9;9;9;9$x");
+    assert(row_is(t, 2, "EEEEEEEEEE") && row_is(t, 3, "EEEEE%EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[9;3;9;6$z");
+    assert(row_is(t, 4, "EEEEEEEEEE") && row_is(t, 5, "EE    EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[2;15;3;15$z");
+    assert(row_is(t, 1, "EEEEEEEEE") && row_is(t, 2, "EEEEEEEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[2;4r\033[?69h\033[3;6s\033[?6h\033[9;9;9;9$z");
+    assert(row_is(t, 2, "EEEEEEEEEE") && row_is(t, 3, "EEEEE EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[9;3;9;6${");
+    assert(row_is(t, 4, "EEEEEEEEEE") && row_is(t, 5, "EE    EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[2;15;3;15${");
+    assert(row_is(t, 1, "EEEEEEEEE") && row_is(t, 2, "EEEEEEEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033#8\033[2;4r\033[?69h\033[3;6s\033[?6h\033[9;9;9;9${");
+    assert(row_is(t, 2, "EEEEEEEEEE") && row_is(t, 3, "EEEEE EEEE"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033[6;1HABCD\033[9;1;9;4;1;1;1;1$v");
+    assert(row_is(t, 0, "ABCD"));
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033[1;1HZ\033[1;1;1;1;1;9;15;1$v");
+    assert(tt_cell(t, 9, 5)->text == 'Z');
+    wsap_vtcore_free(t);
+
+    t = tt_new(10, 6);
+    write_seq(t, "\033[2;4r\033[?69h\033[3;6s\033[?6hQ\033[1;1;1;1;1;9;9;1$v");
+    assert(tt_cell(t, 5, 3)->text == 'Q');
+    wsap_vtcore_free(t);
+}
+
+static void test_ris_clears_scrollback(void)
+{
+    struct wsap_vtcore *t = tt_new(12, 4);
+    for (int i = 0; i < 10; i++)
+        write_seq(t, "line\r\n");
+    assert(wsap_vtcore_history_rows(t) > 0);
+    wsap_vtcore_scroll(t, 3);
+    assert(wsap_vtcore_scrollback(t).offset == 3);
+    write_seq(t, "\033c");
+    assert(wsap_vtcore_history_rows(t) == 0);
+    assert(wsap_vtcore_scrollback(t).total == 0);
+    assert(wsap_vtcore_scrollback(t).offset == 0);
+
+    for (int i = 0; i < 10; i++)
+        write_seq(t, "more\r\n");
+    assert(wsap_vtcore_history_rows(t) > 0);
+    write_seq(t, "\033[?1049h\033c");
+    assert(!wsap_vtcore_modes(t).alternate);
+    assert(wsap_vtcore_history_rows(t) == 0);
+    assert(wsap_vtcore_scrollback(t).total == 0);
     wsap_vtcore_free(t);
 }
 
@@ -4160,6 +4579,15 @@ int main(void)
     test_editor_scrolling();
     test_top_region_scrollback();
     test_device_attributes();
+    test_alt_screen_cursor_visibility();
+    test_decstr_preserves_cursor();
+    test_margin_clamping();
+    test_sgr_colon_and_incomplete_colors();
+    test_csi_many_params();
+    test_margin_index_before_cr();
+    test_declrmm_cursor_and_margins();
+    test_rect_coordinate_clamping();
+    test_ris_clears_scrollback();
     test_window_size_reports();
     test_extended_cursor_report();
     test_title_stack();
@@ -4311,9 +4739,11 @@ int main(void)
     assert(wsap_vtcore_modes(t).mouse == WSAP_VTCORE_MOUSE_OFF);
     response_len = 0;
     write_seq(t, "\033]10;?\007");
-    assert(!strcmp(response, "\033]10;rgb:ffff/ffff/ffff\033\\"));
+    assert(!strcmp(response, "\033]10;rgb:ffff/ffff/ffff\007"));
+    write_seq(t, "\033P+q6e6f53756368436170\033\\");
+    assert(!strcmp(response, "\033P0+r6e6f53756368436170\033\\"));
     write_seq(t, "\033P+q696e646e\033\\");
-    assert(!strcmp(response, "\033P0+r696e646e\033\\"));
+    assert(!strcmp(response, "\033P1+r696e646e=1b5b257031256453\033\\"));
     write_seq(t, "\033P+q6b696e64\033\\");
     assert(!strcmp(response, "\033P1+r6b696e64=1b5b313b3242\033\\"));
     wsap_vtcore_free(t);
@@ -4477,12 +4907,31 @@ int main(void)
     assert(row_is(t, 0, "ab   cde"));
     wsap_vtcore_free(t);
 
-    t = tt_new(10, 4);
+    t = tt_new_opts(10, 4, &reply_cb);
     assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK);
+    assert(wsap_vtcore_cursor(t).blink == true);
+
+    /* DECRST 12 preserves a cursor configured to blink (general and fast paths). */
+    write_seq(t, "\033[?12h\033[?12l");
+    assert(wsap_vtcore_cursor(t).blink == true);
+    response_len = 0;
+    write_seq(t, "\033P$q q\033\\");
+    assert(!strcmp(response, "\033P1$r1 q\033\\"));
+    tt_puts(t, "\033[?12h\033[?12l");
     assert(wsap_vtcore_cursor(t).blink == true);
 
     write_seq(t, "\033[2 q");
     assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK);
+    assert(wsap_vtcore_cursor(t).blink == false);
+
+    /* DECSET 12 blinks a steady cursor until DECRST 12 resets the mode. */
+    write_seq(t, "\033[?12h");
+    assert(wsap_vtcore_cursor(t).blink == true);
+    write_seq(t, "\033[?12l");
+    assert(wsap_vtcore_cursor(t).blink == false);
+    tt_puts(t, "\033[?12h");
+    assert(wsap_vtcore_cursor(t).blink == true);
+    tt_puts(t, "\033[?12l");
     assert(wsap_vtcore_cursor(t).blink == false);
 
     write_seq(t, "\033[3 q");
@@ -4534,6 +4983,17 @@ int main(void)
     assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK && wsap_vtcore_cursor(t).blink);
     write_seq(t, "\033[!p");
     assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE && !wsap_vtcore_cursor(t).blink);
+
+    /* Steady default cursor blinks only while mode 12 is set; alternate screen
+     * saves and restores mode 12, and DECSTR clears it. */
+    write_seq(t, "\033[?12h");
+    assert(wsap_vtcore_cursor(t).blink == true);
+    write_seq(t, "\033[?1049h\033[?12l");
+    assert(wsap_vtcore_cursor(t).blink == false);
+    write_seq(t, "\033[?1049l");
+    assert(wsap_vtcore_cursor(t).blink == true);
+    write_seq(t, "\033[!p");
+    assert(wsap_vtcore_cursor(t).blink == false);
     wsap_vtcore_free(t);
 
     t = tt_new(20, 4);

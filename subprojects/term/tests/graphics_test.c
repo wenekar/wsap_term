@@ -78,12 +78,12 @@ static void test_kitty(void)
     struct wsap_vtcore *t = graphics_term(&r);
     const char query[] = "\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\\033[c";
     feed(t, query);
-    expect_reply(&r, "\033[?62;6;21;22;28c");
+    expect_reply(&r, "\033[?64;6;9;15;21;22;28;52c");
     wsap_vtcore_set_graphics(t, receive, &r);
     for (size_t i = 0; i < sizeof query - 1; i++)
         assert(wsap_vtcore_feed(t, query + i, 1, 0));
     assert(r.calls == 1 && r.last.action == WSAP_VTCORE_GRAPHICS_QUERY);
-    expect_reply(&r, "\033_Gi=31;OK\033\\\033[?62;4;6;21;22;28c");
+    expect_reply(&r, "\033_Gi=31;OK\033\\\033[?64;4;6;9;15;21;22;28;52c");
 
     feed(t, "\033_Ga=T,f=24,s=2,v=1,i=4294967295,p=7,z=-3,C=1,m=1\033\\"
             "\033_Gm=1;/wAA\033\\");

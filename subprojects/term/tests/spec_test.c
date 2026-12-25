@@ -4,16 +4,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MAX_SPEC_ROWS 8
+
 struct spec {
     const char *name, *input;
+    size_t input_len;
     int cols, rows;
-    const char *line[4];
+    const char *line[MAX_SPEC_ROWS];
     int x, y;
     int attr_x, attr_y;
     uint16_t attrs;
     wsap_vtcore_color fg, bg;
     int history;
     const char *reply;
+    const char *title;
+    bool no_title;
 };
 
 #define ROWS3(a, b, c) .line = { a, b, c }
@@ -36,7 +41,8 @@ static const struct spec cases[] = {
     CASE("backspace clears pending wrap", "abcdefgh\bZ", "abcdefZh", "", "", 7, 0),
     CASE("tab", "a\tZ", "a      Z", "", "", 7, 0),
     CASE("tab stops at the last column", "\t\tZ", "       Z", "", "", 7, 0),
-    CASE("tab clears pending wrap", "abcdefgh\tZ", "abcdefgZ", "", "", 7, 0),
+    CASE("tab preserves pending wrap", "abcdefgh\tZ", "abcdefgh", "Z", "", 1, 1),
+    CASE("CHT preserves pending wrap", "abcdefgh\033[IZ", "abcdefgh", "Z", "", 1, 1),
     { .name = "tab does not erase", .input = "abcdefghijk\r\tZ", .cols = 12, .rows = 2,
       .line = { "abcdefghZjk" }, AT(9, 0), NO_EXTRA },
     CASE("tab clear all", "\033[3g\tZ", "       Z", "", "", 7, 0),
@@ -59,8 +65,16 @@ static const struct spec cases[] = {
     CASE("UTF-8 ended by a control", "\xc3\rZ", "Z", "", "", 1, 0),
     CASE("UTF-8 ended by ESC", "\xc3\033[CZ", "# Z", "", "", 3, 0),
     CASE("UTF-8 ended by DEL", "\xc3\x7fZ", "#Z", "", "", 2, 0),
-    CASE("UTF-8 C1 NEL", "ab\xc2\x85Z", "ab", "Z", "", 1, 1),
-    CASE("UTF-8 C1 CSI", "\xc2\x9b" "3CZ", "   Z", "", "", 4, 0),
+    CASE("UTF-8 C1 IND is ignored", "a\xc2\x84" "b", "ab", "", "", 2, 0),
+    CASE("UTF-8 C1 NEL is ignored", "ab\xc2\x85Z", "abZ", "", "", 3, 0),
+    CASE("UTF-8 C1 HTS is ignored", "ab\xc2\x88\r\tZ", "ab     Z", "", "", 7, 0),
+    CASE("UTF-8 C1 RI is ignored", "\033[2;1Ha\xc2\x8d" "b", "", "ab", "", 2, 1),
+    CASE("UTF-8 C1 SS2 is ignored", "\033*0\xc2\x8eq", "q", "", "", 1, 0),
+    CASE("UTF-8 C1 SS3 is ignored", "\033+0\xc2\x8fq", "q", "", "", 1, 0),
+    CASE("UTF-8 C1 DCS is ignored", "a\xc2\x90x\033\\b", "axb", "", "", 3, 0),
+    CASE("UTF-8 C1 CSI is ignored", "\xc2\x9b" "3CZ", "3CZ", "", "", 3, 0),
+    CASE("UTF-8 C1 ST is ignored", "a\xc2\x9c" "b", "ab", "", "", 2, 0),
+    CASE("UTF-8 C1 OSC is ignored", "a\xc2\x9d" "0;t\007b", "a0;tb", "", "", 5, 0),
     CASE("wide glyph", "a中b", "a?_b", "", "", 4, 0),
     CASE("wide glyph wraps with a pad", "abcdefg中", "abcdefg", "?_", "", 2, 1),
     CASE("combining mark at column 0 has no base", "abcdefgh\r\n\xcc\x81Z",
@@ -129,6 +143,8 @@ static const struct spec cases[] = {
     CASE("restore restores the character set", "\033(0\0337\033(B\0338x", "?", "", "", 1, 0),
     CASE("soft reset clears the saved cursor", "\033[2;3H\033(0\0337\033[!p\0338x", "x", "", "", 1, 0),
     CASE("reset", "abc\033cZ", "Z", "", "", 1, 0),
+    { .name = "RIS clears scrollback", .input = "a\r\nb\r\nc\r\nd\033c", .cols = 8, .rows = 3,
+      ROWS3("", "", ""), AT(0, 0), .attr_x = -1, .history = 0 },
     CASE("screen alignment", "\033#8", "EEEEEEEE", "EEEEEEEE", "EEEEEEEE", 0, 0),
     { .name = "alignment resets both margins",
       .input = "\033[?69h\033[3;6s\033[2;3r\033[?6h\033#8\033[6n\033P$qr\033\\\033P$qs\033\\",
@@ -136,13 +152,20 @@ static const struct spec cases[] = {
       .reply = "\033[1;1R\033P1$r1;3r\033\\\033P1$r1;8s\033\\" },
 
     CASE("autowrap off", "\033[?7labcdefghi", "abcdefgi", "", "", 7, 0),
-    CASE("alternate", "abc\033[?1049hZ", "Z", "", "", 1, 0),
+    CASE("alternate", "abc\033[?1049hZ", "   Z", "", "", 4, 0),
     CASE("alternate restores", "abc\033[?1049hZ\033[?1049lQ", "abcQ", "", "", 4, 0),
-    CASE("47 retains alternate text", "\033[?47hALT\033[?47l\033[?47h", "ALT", "", "", 0, 0),
-    CASE("1047 keeps text on entry", "\033[?47hALT\033[?47l\033[?1047h", "ALT", "", "", 0, 0),
-    CASE("1047 clears on exit", "\033[?1047hALT\033[?1047l\033[?47h", "", "", "", 0, 0),
-    CASE("1049 clears on entry", "\033[?47hALT\033[?47l\033[?1049h", "", "", "", 0, 0),
+    CASE("47 retains alternate text", "\033[?47hALT\033[?47l\033[?47h", "ALT", "", "", 3, 0),
+    CASE("1047 keeps text on entry", "\033[?47hALT\033[?47l\033[?1047h", "ALT", "", "", 3, 0),
+    CASE("1047 clears on exit", "\033[?1047hALT\033[?1047l\033[?47h", "", "", "", 3, 0),
+    CASE("1049 clears on entry", "\033[?47hALT\033[?47l\033[?1049h", "", "", "", 3, 0),
     CASE("reset clears the inactive screen", "\033[?47hALT\033[?47l\033c\033[?47h", "", "", "", 0, 0),
+    CASE("47 entry keeps cursor position", "abc\r\nabc\033[?47h", "", "", "", 3, 1),
+    CASE("1047 exit keeps cursor position", "\033[?1047hop\033[?1047l", "", "", "", 2, 0),
+    { .name = "1049 preserves scroll margins",
+      .input = "\033[2;3r\033[?1049h\033[?1049l\033P$qr\033\\", .cols = 8, .rows = 3,
+      ROWS3("", "", ""), AT(0, 0), NO_EXTRA, .reply = "\033P1$r2;3r\033\\" },
+    CASE("normal and alternate screens keep separate DECSC slots",
+         "\033[2;3H\0337\033[?47h\033[3;5H\0337\033[?47l\0338", "", "", "", 2, 1),
     CASE("origin", "\033[2;3r\033[?6h\033[HZ", "", "Z", "", 1, 1),
     CASE("margin", "\033[2;3r\033[3;1Ha\033D", "", "a", "", 1, 2),
     CASE("line feed mode", "ab\033[20h\nZ", "ab", "Z", "", 1, 1),
@@ -152,6 +175,22 @@ static const struct spec cases[] = {
     CASE("high byte cancels CSI", "\033[3\xffZ", "#Z", "", "", 2, 0),
     CASE("DEL inside CSI is ignored", "\033[\1772CZ", "  Z", "", "", 3, 0),
     CASE("OSC is swallowed", "a\033]0;title\007b", "ab", "", "", 2, 0),
+    { .name = "OSC ignores embedded C0 tab", .input = "a\033]2;one\ttwo\007b",
+      .cols = 8, .rows = 3, ROWS3("ab", "", ""), AT(2, 0), NO_EXTRA, .title = "onetwo" },
+    { .name = "OSC CAN cancels string", .input = "a\033]2;one\x18two\007b",
+      .cols = 8, .rows = 3, ROWS3("atwob", "", ""), AT(5, 0), NO_EXTRA, .no_title = true },
+    { .name = "OSC SUB cancels string", .input = "a\033]2;one\x1a" "two\007b",
+      .cols = 8, .rows = 3, ROWS3("atwob", "", ""), AT(5, 0), NO_EXTRA, .no_title = true },
+    CASE("Linux console OSC R", "a\033]Rb", "ab", "", "", 2, 0),
+    CASE("Linux console OSC P", "a\033]P1ff0000b", "ab", "", "", 2, 0),
+    CASE("Linux console OSC P short BEL", "a\033]P1ff\007b", "ab", "", "", 2, 0),
+    CASE("RIS followed by Linux console OSC R", "\033c\033]R\r\ntext", "", "text", "", 4, 1),
+    CASE("ESC SP F ignored", "a\033 Fb", "ab", "", "", 2, 0),
+    CASE("ESC $ B ignored", "a\033$Bb", "ab", "", "", 2, 0),
+    CASE("ESC % x ignored", "a\033%xb", "ab", "", "", 2, 0),
+    { .name = "ESC NUL before CSI", .input = "abc\033\000[2Dx", .input_len = 9,
+      .cols = 8, .rows = 3, ROWS3("axc", "", ""), AT(2, 0), NO_EXTRA },
+    CASE("ESC ( BS 0 designates line drawing", "abc\033(\0100q", "ab?", "", "", 3, 0),
     CASE("DCS is swallowed", "a\033Pxyz\033\\b", "ab", "", "", 2, 0),
     CASE("APC is swallowed", "a\033_x\033\\b", "ab", "", "", 2, 0),
 
@@ -276,7 +315,18 @@ static const struct spec cases[] = {
     CASE("DECBI left of the left margin", "abcdefgh\033[?69h\033[3;6s\033[1;2H\0336Z",
          "Zbcdefgh", "", "", 1, 0),
     CASE("DECFI moves right", "ab\r\0339Z", "aZ", "", "", 2, 0),
-    CASE("DECFI at the right margin scrolls left", "abcdefgh\0339Z", "bcdefghZ", "", "", 7, 0),
+    CASE("DECFI at the right margin scrolls left", "abcdefgh\0339Z", "bcdefgh", "Z", "", 1, 1),
+    CASE("SU preserves pending wrap", "\r\nabcdefgh\033[SZ", "abcdefgh", "", "Z", 1, 2),
+    CASE("SD preserves pending wrap", "abcdefgh\033[TZ", "", "Zbcdefgh", "", 1, 1),
+    CASE("SL preserves pending wrap", "abcdefgh\033[ @Z", "bcdefgh", "Z", "", 1, 1),
+    CASE("SR preserves pending wrap", "abcdefgh\033[ AZ", " abcdefg", "Z", "", 1, 1),
+    CASE("DECIC preserves pending wrap", "abcdefgh\033['}Z", "abcdefg", "Z", "", 1, 1),
+    CASE("DECDC preserves pending wrap", "abcdefgh\033['~Z", "abcdefg", "Z", "", 1, 1),
+    CASE("ED 3 preserves pending wrap", "abcdefgh\033[3JZ", "abcdefgh", "Z", "", 1, 1),
+    CASE("DECRC clears pending wrap when DECAWM is off",
+         "abcdefgh\0337\033[?7l\0338xy", "abcdefgy", "", "", 7, 0),
+    CASE("DECRC enables pending wrap when DECAWM is on",
+         "\033[?7labcdefgh\0337\033[?7h\0338xy", "abcdefgh", "xy", "", 2, 1),
     CASE("DECFI at the right margin with margins", "abcdefgh\033[?69h\033[3;6s\033[1;6H\0339",
          "abdef gh", "", "", 5, 0),
     CASE("DECFI at the last column right of the margins",
@@ -316,11 +366,12 @@ static const struct spec cases[] = {
       .input = "\033[?69h\033[?6h\033[3;8H\0337\033[3;6s\033[1;2r\0338\033[6nX",
       .cols = 8, .rows = 3, ROWS3("", "     X", ""), AT(5, 1), NO_EXTRA, .reply = "\033[2;4R" },
     { .name = "DA1", .input = "\033[c\033[0c", .cols = 8, .rows = 3, ROWS3("", "", ""),
-      AT(0, 0), NO_EXTRA, .reply = "\033[?62;6;21;22;28c\033[?62;6;21;22;28c" },
+      AT(0, 0), NO_EXTRA,
+      .reply = "\033[?64;6;9;15;21;22;28;52c\033[?64;6;9;15;21;22;28;52c" },
     { .name = "DA1 with a nonzero parameter", .input = "\033[1c", .cols = 8, .rows = 3,
       ROWS3("", "", ""), AT(0, 0), NO_EXTRA, .reply = "" },
     { .name = "DA2", .input = "\033[>c", .cols = 8, .rows = 3, ROWS3("", "", ""),
-      AT(0, 0), NO_EXTRA, .reply = "\033[>0;10;0c" },
+      AT(0, 0), NO_EXTRA, .reply = "\033[>0;10000;0c" },
     { .name = "DECRQSS SGR", .input = "\033[1;31m\033P$qm\033\\", .cols = 8, .rows = 3,
       ROWS3("", "", ""), AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1;31m\033\\" },
     { .name = "DECRQSS underline color", .input = "\033[58;5;3m\033P$qm\033\\",
@@ -332,9 +383,224 @@ static const struct spec cases[] = {
       ROWS3("", "", ""), AT(0, 0), NO_EXTRA, .reply = "\033[4;1$y\033[?7;1$y" },
 };
 
+/* Reference expectations verified against xterm 415. Accepted core differences
+ * are annotated inline: CR/NEL/CNL move to the left margin outside origin mode,
+ * SGR colon groups apply their first code as in kitty and foot, and default
+ * DECRQSS m omits the leading 0. */
+static const struct spec xterm_ref_cases[] = {
+    { .name = "xterm: cursor visibility across 1049",
+      .input = "\033[?25l\033[?1049h\033[?25h\033[?1049l\033[?25$p",
+      .cols = 20, .rows = 5, AT(0, 0), NO_EXTRA, .reply = "\033[?25;1$y" },
+    { .name = "xterm: DECSTR preserves cursor position",
+      .input = "\033[3;5H\033[!p\033[6n",
+      .cols = 20, .rows = 5, AT(4, 2), NO_EXTRA, .reply = "\033[3;5R" },
+    { .name = "xterm: DECSTBM clamps oversize bottom",
+      .input = "\033[2;3r\033[1;100r\033P$qr\033\\",
+      .cols = 20, .rows = 5, AT(0, 0), NO_EXTRA, .reply = "\033P1$r1;5r\033\\" },
+    { .name = "xterm: DECSLRM clamps oversize right",
+      .input = "\033[?69h\033[3;100s\033P$qs\033\\",
+      .cols = 20, .rows = 5, AT(0, 0), NO_EXTRA, .reply = "\033P1$r3;20s\033\\" },
+    { .name = "xterm: HT preserves pending wrap",
+      .input = "abcdefghij\tX",
+      .cols = 10, .rows = 6, .line = { "abcdefghij", "X" }, AT(1, 1), NO_EXTRA },
+    { .name = "xterm: CHT preserves pending wrap",
+      .input = "abcdefghij\033[IX",
+      .cols = 10, .rows = 6, .line = { "abcdefghij", "X" }, AT(1, 1), NO_EXTRA },
+    { .name = "xterm: mode 47 entry keeps cursor",
+      .input = "abc\r\nabc\033[?47h",
+      .cols = 10, .rows = 6, AT(3, 1), NO_EXTRA },
+    { .name = "xterm: mode 1047 exit keeps cursor",
+      .input = "\033[?1047hop\033[?1047l",
+      .cols = 10, .rows = 6, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: mode 1049 preserves margins",
+      .input = "\033[2;4r\033[?1049h\033[?1049l\033P$qr\033\\",
+      .cols = 10, .rows = 6, AT(0, 0), NO_EXTRA, .reply = "\033P1$r2;4r\033\\" },
+    { .name = "xterm: separate DECSC slots on normal exit",
+      .input = "\033[2;3H\0337\033[?47h\033[4;5H\0337\033[?47l\0338",
+      .cols = 10, .rows = 6, AT(2, 1), NO_EXTRA },
+    { .name = "xterm: alternate DECSC slot after visiting normal screen",
+      .input = "\033[?47h\033[5;7H\0337\033[?47l\033[2;3H\0337\033[?47h\0338",
+      .cols = 10, .rows = 6, AT(6, 4), NO_EXTRA },
+    { .name = "xterm: DECRC on fresh alternate screen goes home",
+      .input = "\033[2;3H\0337\033[?1049h\033[4;4H\0338",
+      .cols = 10, .rows = 6, AT(0, 0), NO_EXTRA },
+    { .name = "xterm: mode 1048 uses per-screen DECSC slots",
+      .input = "\033[?47h\033[5;7H\033[?1048h\033[?47l\033[2;3H\033[?1048h\033[?47h\033[?1048l",
+      .cols = 10, .rows = 6, AT(6, 4), NO_EXTRA },
+    { .name = "xterm: UTF-8 C1 CSI ignored",
+      .input = "abc\xc2\x9b" "2Dx",
+      .cols = 10, .rows = 3, .line = { "abc2Dx" }, AT(6, 0), NO_EXTRA },
+    { .name = "xterm: UTF-8 C1 NEL ignored",
+      .input = "abc\xc2\x85x",
+      .cols = 10, .rows = 3, .line = { "abcx" }, AT(4, 0), NO_EXTRA },
+    { .name = "xterm: UTF-8 C1 OSC ignored",
+      .input = "a\xc2\x9d" "0;title\007b",
+      .cols = 10, .rows = 3, .line = { "a0;titleb" }, AT(9, 0), NO_EXTRA },
+    { .name = "xterm: ESC SP F",
+      .input = "a\033 Fb",
+      .cols = 10, .rows = 3, .line = { "ab" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: ESC $ B",
+      .input = "a\033$Bb",
+      .cols = 10, .rows = 3, .line = { "ab" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: ESC % x",
+      .input = "a\033%xb",
+      .cols = 10, .rows = 3, .line = { "ab" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: ESC NUL [2D",
+      .input = "abc\033\000[2Dx", .input_len = 9,
+      .cols = 10, .rows = 3, .line = { "axc" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: ESC LF [2D",
+      .input = "abc\033\n[2Dx",
+      .cols = 10, .rows = 3, .line = { "abc", " x" }, AT(2, 1), NO_EXTRA },
+    { .name = "xterm: ESC ( BS 0",
+      .input = "abc\033(\0100q",
+      .cols = 10, .rows = 3, .line = { "ab?" }, AT(3, 0), NO_EXTRA },
+    { .name = "xterm: Linux OSC R",
+      .input = "a\033]Rbcd\r\nnext",
+      .cols = 10, .rows = 3, .line = { "abcd", "next" }, AT(4, 1), NO_EXTRA },
+    { .name = "xterm: Linux OSC P",
+      .input = "a\033]P1ff0000bcd\r\nnext",
+      .cols = 10, .rows = 3, .line = { "abcd", "next" }, AT(4, 1), NO_EXTRA },
+    { .name = "xterm: DCS with CR LF",
+      .input = "a\033Phid\r\nden\033\\b",
+      .cols = 10, .rows = 3, .line = { "ab" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: DCS with HT",
+      .input = "a\033Phid\tden\033\\b",
+      .cols = 10, .rows = 3, .line = { "ab" }, AT(2, 0), NO_EXTRA },
+    { .name = "xterm: 42 CSI parameters",
+      .input = "\033[5;7;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0Hx",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "      x" }, AT(7, 4), NO_EXTRA },
+    /* Accepted difference: first code of a colon group applies (kitty/foot). */
+    { .name = "xterm: SGR 1:2 does not leak faint",
+      .input = "\033[1:2m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1m\033\\" },
+    { .name = "xterm: SGR 4:3:1 does not leak bold",
+      .input = "\033[4:3:1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;4:3m\033\\" },
+    /* Accepted difference: first code of a colon group applies (kitty/foot). */
+    { .name = "xterm: SGR 53:1 does not leak bold",
+      .input = "\033[53:1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;53m\033\\" },
+    { .name = "xterm: SGR 38;5 incomplete",
+      .input = "\033[38;5m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38:5 incomplete",
+      .input = "\033[38:5m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38;2;1;2 incomplete",
+      .input = "\033[38;2;1;2m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38:2::1:2:3:0:0 tolerance fields",
+      .input = "\033[38:2::1:2:3:0:0m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;38:2:1:2:3m\033\\" },
+    { .name = "xterm: SGR 38:3:0:1:2:3 CMY ignored",
+      .input = "\033[38:3:0:1:2:3m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38:5;1 keeps following bold",
+      .input = "\033[38:5;1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1m\033\\" },
+    { .name = "xterm: SGR 38:2:1:2;1 keeps following bold",
+      .input = "\033[38:2:1:2;1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1m\033\\" },
+    { .name = "xterm: SGR 38;1 ignored",
+      .input = "\033[38;1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38:1 ignored",
+      .input = "\033[38:1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 48:5:300;1 keeps following bold",
+      .input = "\033[48:5:300;1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1m\033\\" },
+    { .name = "xterm: SGR 58:2::7:8:9;1 underline color and bold",
+      .input = "\033[58:2::7:8:9;1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;1;58:2:7:8:9m\033\\" },
+    /* Accepted difference: first code of a colon group applies (kitty/foot). */
+    { .name = "xterm: SGR 1;0:1 resets without leaking bold",
+      .input = "\033[1;0:1m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$rm\033\\" },
+    { .name = "xterm: SGR 38;2;1;2;3;4 RGB and underline",
+      .input = "\033[38;2;1;2;3;4m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;4;38:2:1:2:3m\033\\" },
+    { .name = "xterm: SGR 38:2::1:2:3;4 colon RGB and underline",
+      .input = "\033[38:2::1:2:3;4m\033P$qm\033\\",
+      .cols = 10, .rows = 3, AT(0, 0), NO_EXTRA, .reply = "\033P1$r0;4;38:2:1:2:3m\033\\" },
+    { .name = "xterm: mode 69l keeps cursor position",
+      .input = "\033[3;4H\033[?69l",
+      .cols = 10, .rows = 6, AT(3, 2), NO_EXTRA },
+    { .name = "xterm: repeated mode 69h preserves margins",
+      .input = "\033[?69h\033[5;7s\033[?69h\033[3;3s\033P$qs\033\\",
+      .cols = 10, .rows = 6, AT(0, 0), NO_EXTRA, .reply = "\033P1$r5;7s\033\\" },
+    /* Accepted difference: CR/NEL move to the left margin (col 1 instead of xterm col 0). */
+    { .name = "xterm: NEL right of margin does not scroll region",
+      .input = "\033[2;5r\033[?69h\033[2;5s\033[5;3Hx\033[5;6H\033E",
+      .cols = 10, .rows = 8, .line = { "", "", "", "", "  x" }, AT(1, 4), NO_EXTRA },
+    { .name = "xterm: wrap bottom row right of margin",
+      .input = "\033[?69h\033[4;5s\033[6;4Hx\033[6;7Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "", "   e  abcd" }, AT(4, 5), NO_EXTRA },
+    { .name = "xterm: wrap middle row right of margin",
+      .input = "\033[?69h\033[4;5s\033[3;4Hx\033[3;7Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "   x  abcd", "   e" }, AT(4, 3), NO_EXTRA },
+    { .name = "xterm: wrap region bottom right of margin",
+      .input = "\033[2;4r\033[?69h\033[4;5s\033[4;4Hx\033[4;7Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "", "   e  abcd" }, AT(4, 3), NO_EXTRA },
+    { .name = "xterm: wrap below region right of margin",
+      .input = "\033[2;4r\033[?69h\033[4;5s\033[6;4Hx\033[6;7Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "", "   e  abcd" }, AT(4, 5), NO_EXTRA },
+    { .name = "xterm: wrap inside left and right margins",
+      .input = "\033[?69h\033[4;5s\033[6;4Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "", "   ab", "   cd", "   e" }, AT(4, 5), NO_EXTRA },
+    /* Accepted difference: NEL moves to left margin (col 3), overwriting x instead of xterm col 0. */
+    { .name = "xterm: NEL right of margin on bottom row",
+      .input = "\033[?69h\033[4;5s\033[6;4Hx\033[6;7H\033Ey",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "", "   y" }, AT(4, 5), NO_EXTRA },
+    { .name = "xterm: wrap below scroll region without lr margins",
+      .input = "\033[2;4r\033[6;8Habcde",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "", "de     abc" }, AT(2, 5), NO_EXTRA },
+    { .name = "xterm: CBT ignores left margin outside origin mode",
+      .input = "\033[?69h\033[5;30s\033[4;7H\033[2Z",
+      .cols = 40, .rows = 6, AT(0, 3), NO_EXTRA },
+    { .name = "xterm: VPR ignores bottom margin outside origin mode",
+      .input = "\033[1;3r\033[5ex",
+      .cols = 10, .rows = 6, .line = { "", "", "", "", "", "x" }, AT(1, 5), NO_EXTRA },
+    { .name = "xterm: HPR ignores right margin outside origin mode",
+      .input = "\033[?69h\033[3;6s\033[1;4H\033[9ax",
+      .cols = 10, .rows = 6, .line = { "         x" }, AT(9, 0), NO_EXTRA },
+    { .name = "xterm: SU preserves pending wrap",
+      .input = "\r\nabcdefghij\033[Sx",
+      .cols = 10, .rows = 6, .line = { "abcdefghij", "", "x" }, AT(1, 2), NO_EXTRA },
+    { .name = "xterm: SL preserves pending wrap",
+      .input = "abcdefghij\033[ @x",
+      .cols = 10, .rows = 6, .line = { "bcdefghij", "x" }, AT(1, 1), NO_EXTRA },
+    { .name = "xterm: DECIC preserves pending wrap",
+      .input = "abcdefghij\033['}x",
+      .cols = 10, .rows = 6, .line = { "abcdefghi", "x" }, AT(1, 1), NO_EXTRA },
+    { .name = "xterm: ED 3 preserves pending wrap",
+      .input = "abcdefghij\033[3Jx",
+      .cols = 10, .rows = 6, .line = { "abcdefghij", "x" }, AT(1, 1), NO_EXTRA },
+    { .name = "xterm: DECRC follows current DECAWM",
+      .input = "abcdefghij\0337\033[?7l\0338xy",
+      .cols = 10, .rows = 6, .line = { "abcdefghiy" }, AT(9, 0), NO_EXTRA },
+    { .name = "xterm: DECFRA clamps top past page",
+      .input = "\033#8\033[37;9;3;9;6$x",
+      .cols = 10, .rows = 6,
+      .line = { "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EE%%%%EEEE" },
+      AT(0, 0), NO_EXTRA },
+    { .name = "xterm: DECERA clamps top past page",
+      .input = "\033#8\033[9;3;9;6$z",
+      .cols = 10, .rows = 6,
+      .line = { "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EE    EEEE" },
+      AT(0, 0), NO_EXTRA },
+    { .name = "xterm: DECSERA clamps top past page",
+      .input = "\033#8\033[9;3;9;6${",
+      .cols = 10, .rows = 6,
+      .line = { "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EEEEEEEEEE", "EE    EEEE" },
+      AT(0, 0), NO_EXTRA },
+};
+
 struct replies {
     char s[512];
     size_t len;
+    char title[128];
+    int title_calls;
 };
 
 static void on_reply(void *ud, const char *bytes, size_t len)
@@ -344,6 +610,13 @@ static void on_reply(void *ud, const char *bytes, size_t len)
         memcpy(r->s + r->len, bytes, len);
         r->len += len;
     }
+}
+
+static void on_title(void *ud, const char *title)
+{
+    struct replies *r = ud;
+    snprintf(r->title, sizeof(r->title), "%s", title ? title : "");
+    r->title_calls++;
 }
 
 static char cell_char(const struct wsap_vtcore_snapshot *s, const struct wsap_vtcore_cell *c)
@@ -361,11 +634,11 @@ static int run(const struct spec *c, struct wsap_vtcore_snapshot *s, bool bytes)
     struct replies got = {0};
     struct wsap_vtcore_options opt = {
         .size = { .x = c->cols, .y = c->rows }, .scrollback = 100,
-        .callbacks = { .ud = &got, .reply = on_reply },
+        .callbacks = { .ud = &got, .reply = on_reply, .title = on_title },
     };
     struct wsap_vtcore *t = wsap_vtcore_new(&opt);
     if (!t) return 1;
-    size_t len = strlen(c->input);
+    size_t len = c->input_len ? c->input_len : strlen(c->input);
     if (bytes)
         for (size_t i = 0; i < len; i++) wsap_vtcore_feed(t, c->input + i, 1, 0);
     else
@@ -379,7 +652,7 @@ static int run(const struct spec *c, struct wsap_vtcore_snapshot *s, bool bytes)
         bad = 1;
     }
     if (!wsap_vtcore_snapshot_update(s, t)) return 1;
-    for (int y = 0; y < c->rows && y < 4; y++) {
+    for (int y = 0; y < c->rows && y < MAX_SPEC_ROWS; y++) {
         const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(s, y);
         char text[64];
         int n = 0;
@@ -410,6 +683,15 @@ static int run(const struct spec *c, struct wsap_vtcore_snapshot *s, bool bytes)
         fprintf(stderr, "%s (%s): reply differs\n", c->name, mode);
         bad = 1;
     }
+    if (c->title && (!got.title_calls || strcmp(got.title, c->title))) {
+        fprintf(stderr, "%s (%s): title \"%s\" (%d calls); expected \"%s\"\n", c->name, mode,
+                got.title, got.title_calls, c->title);
+        bad = 1;
+    }
+    if (c->no_title && got.title_calls) {
+        fprintf(stderr, "%s (%s): unexpected title \"%s\"\n", c->name, mode, got.title);
+        bad = 1;
+    }
     wsap_vtcore_free(t);
     return bad;
 }
@@ -421,6 +703,8 @@ int main(void)
     int failed = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         failed += run(&cases[i], s, false) | run(&cases[i], s, true);
+    for (size_t i = 0; i < sizeof(xterm_ref_cases) / sizeof(xterm_ref_cases[0]); i++)
+        failed += run(&xterm_ref_cases[i], s, false) | run(&xterm_ref_cases[i], s, true);
 
     struct wsap_vtcore_options opt = { .size = { .x = 8, .y = 2 } };
     struct wsap_vtcore *t = wsap_vtcore_new(&opt);

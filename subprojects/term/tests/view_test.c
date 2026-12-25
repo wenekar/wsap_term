@@ -318,7 +318,7 @@ static void view_follows_the_alternate_screen(void)
     wsap_vtcore_scroll(t, 3);
     assert(tt_view_offset(t) == 3);
 
-    tt_puts(t, "\033[?1049hALT");
+    tt_puts(t, "\033[?1049h\033[HALT");
     assert_offset_agrees(t);
     assert(tt_view_offset(t) == 0);
     assert(view_row_is(t, 0, "ALT"));
@@ -367,11 +367,14 @@ static void view_returns_to_bottom_on_erase(void)
 
     t = tt_new(12, 5);
     feed_lines(t, "L", 15);
+    assert(wsap_vtcore_history_rows(t) > 0);
     wsap_vtcore_scroll(t, 3);
-    int before = tt_view_offset(t);
+    assert(tt_view_offset(t) == 3);
     tt_puts(t, "\033c");
     assert_offset_agrees(t);
-    assert(tt_view_offset(t) == before);
+    assert(wsap_vtcore_history_rows(t) == 0);
+    assert(tt_history(t) == 0);
+    assert(tt_view_offset(t) == 0);
     wsap_vtcore_free(t);
 }
 

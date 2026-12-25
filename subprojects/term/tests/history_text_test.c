@@ -207,7 +207,7 @@ static void toggle_wrapped_history(void)
     feed(term, "q");
     expect_history(term, 10, "ijkl");
     check_selected_text(term, "jklmno");
-    feed(term, "\033[?1049halt");
+    feed(term, "\033[?1049h\033[Halt");
     tt_select(term, 0, 0, 2, 0);
     assert(wsap_vtcore_set_scrollback_limit(term, 0));
     check_selected_text(term, "alt");
@@ -661,6 +661,26 @@ static void long_open_line_followed_by_short_lines(void)
     wsap_vtcore_free(bytes);
 }
 
+static void ris_clears_scrollback(void)
+{
+    struct wsap_vtcore *term = new_term(12);
+    feed(term, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    assert(wsap_vtcore_history_rows(term) == 3);
+    uint64_t epoch = wsap_vtcore_history_epoch(term);
+    feed(term, "\033c");
+    assert(wsap_vtcore_history_rows(term) == 0);
+    assert(wsap_vtcore_scrollback(term).total == 0);
+    assert(wsap_vtcore_history_epoch(term) != epoch);
+    expect_history(term, 100, "");
+
+    /* RIS on the alternate screen also clears normal-screen scrollback. */
+    feed(term, "a\r\nb\r\nc\r\nd\033[?1049h\033c");
+    assert(wsap_vtcore_history_rows(term) == 0);
+    assert(wsap_vtcore_scrollback(term).total == 0);
+    expect_history(term, 100, "");
+    wsap_vtcore_free(term);
+}
+
 int main(void)
 {
     unicode_and_selection();
@@ -668,6 +688,7 @@ int main(void)
     wrapped_rows();
     wrapped_range_keeps_tail();
     history_epoch_follows_rewrites();
+    ris_clears_scrollback();
     scrollback_limit();
     limit_keeps_retained_view();
     toggle_wrapped_history();

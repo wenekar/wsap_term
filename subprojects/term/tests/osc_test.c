@@ -16,11 +16,16 @@ static void write_seq(struct wsap_vtcore *t, const char *s)
     tt_write_bytes(t, s);
 }
 
-static char reply[256];
+static char reply[512];
+static size_t reply_len;
 static void capture_reply(void *ud, const char *s, size_t len)
 {
     (void)ud;
-    snprintf(reply, sizeof(reply), "%.*s", (int)len, s);
+    if (reply_len + len >= sizeof(reply))
+        len = sizeof(reply) - 1 - reply_len;
+    memcpy(reply + reply_len, s, len);
+    reply_len += len;
+    reply[reply_len] = '\0';
 }
 
 static char title[256];
@@ -113,6 +118,7 @@ static uint32_t cursor_color(struct wsap_vtcore *t)
 
 static void assert_query(struct wsap_vtcore *t, const char *query, const char *want)
 {
+    reply_len = 0;
     reply[0] = 0;
     write_seq(t, query);
     if (strcmp(reply, want)) {
@@ -121,8 +127,20 @@ static void assert_query(struct wsap_vtcore *t, const char *query, const char *w
     }
 }
 
+static void assert_query_whole(struct wsap_vtcore *t, const char *query, const char *want)
+{
+    reply_len = 0;
+    reply[0] = 0;
+    tt_puts(t, query);
+    if (strcmp(reply, want)) {
+        fprintf(stderr, "whole reply to %s: got \"%s\" want \"%s\"\n", query, reply, want);
+        assert(!"reply mismatch");
+    }
+}
+
 static void reset_captures(void)
 {
+    reply_len = 0;
     reply[0] = 0;
     title[0] = clip_sel[0] = clip_data[0] = notify_title[0] = notify_body[0] = 0;
     title_count = 0;
@@ -194,7 +212,17 @@ static void test_osc52(void)
     assert(clip_count == 1 && clip_len == 0);
 
     reset_captures();
-    write_seq(t, "\033]52;c;?\007");
+    /* Clipboard reads return an empty reply with the query terminator so
+     * programs do not block and clipboard contents stay private. */
+    assert_query(t, "\033]52;c;?\007", "\033]52;c;\007");
+    assert_query(t, "\033]52;p;?\007", "\033]52;p;\007");
+    assert_query(t, "\033]52;xyz;?\007", "\033]52;c;\007");
+    assert_query(t, "\033]52;;?\007", "\033]52;c;\007");
+    assert_query(t, "\033]52;c;?\033\\", "\033]52;c;\033\\");
+    assert_query(t, "\033]52;p;?\033\\", "\033]52;p;\033\\");
+    assert_query(t, "\033]52;xyz;?\033\\", "\033]52;c;\033\\");
+    assert_query_whole(t, "\033]52;c;?\007", "\033]52;c;\007");
+    assert_query_whole(t, "\033]52;p;?\033\\", "\033]52;p;\033\\");
     write_seq(t, "\033]52;c;!!!invalid!!!\007");
     write_seq(t, "\033]52;aGVsbG8=\007");
     /* Bad padding and bad symbols are not decoded. */
@@ -543,28 +571,47 @@ static void test_osc_colors(void)
     assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == 0xFFFFFFFFu && theme.fg == 0xFFFFFFFFu);
     assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == 0xFF1E1E2Eu && theme.bg == 0xFF1E1E2Eu);
     assert(cursor_color(t) == 0xFF89B4FAu && theme.cursor == 0xFF89B4FAu);
-    assert_query(t, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\033\\");
+    assert_query(t, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\007");
+    assert_query_whole(t, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\007");
+    assert_query_whole(t, "\033]10;?\033\\", "\033]10;rgb:ffff/ffff/ffff\033\\");
+
+    /* Multiple parameters apply to consecutive dynamic color codes. */
+    assert_query(t, "\033]10;?;?\007",
+                 "\033]10;rgb:ffff/ffff/ffff\007\033]11;rgb:1e1e/1e1e/2e2e\007");
+    assert_query(t, "\033]10;?;?\033\\",
+                 "\033]10;rgb:ffff/ffff/ffff\033\\\033]11;rgb:1e1e/1e1e/2e2e\033\\");
+    assert_query(t, "\033]10;?;?;?\007",
+                 "\033]10;rgb:ffff/ffff/ffff\007\033]11;rgb:1e1e/1e1e/2e2e\007"
+                 "\033]12;rgb:8989/b4b4/fafa\007");
+    write_seq(t, "\033]10;#ff0000;#00ff00\007");
+    assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == 0xFFFF0000u);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == 0xFF00FF00u);
+    write_seq(t, "\033]110\007\033]111\007");
+    assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == theme.fg);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == theme.bg);
 
     write_seq(t, "\033]10;#ff0000\007");
     assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == 0xFFFF0000u);
-    assert_query(t, "\033]10;?\007", "\033]10;rgb:ffff/0000/0000\033\\");
+    assert_query(t, "\033]10;?\007", "\033]10;rgb:ffff/0000/0000\007");
     write_seq(t, "\033]110\007");
     assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == theme.fg);
     assert_query(t, "\033]10;?\033\\", "\033]10;rgb:ffff/ffff/ffff\033\\");
 
     write_seq(t, "\033]11;#00ff00\033\\");
     assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == 0xFF00FF00u);
-    assert_query(t, "\033]11;?\007", "\033]11;rgb:0000/ffff/0000\033\\");
+    assert_query(t, "\033]11;?\007", "\033]11;rgb:0000/ffff/0000\007");
+    assert_query(t, "\033]11;?\033\\", "\033]11;rgb:0000/ffff/0000\033\\");
     write_seq(t, "\033]111\007");
     assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == theme.bg);
-    assert_query(t, "\033]11;?\007", "\033]11;rgb:1e1e/1e1e/2e2e\033\\");
+    assert_query(t, "\033]11;?\007", "\033]11;rgb:1e1e/1e1e/2e2e\007");
 
     write_seq(t, "\033]12;#0000ff\007");
     assert(cursor_color(t) == 0xFF0000FFu);
-    assert_query(t, "\033]12;?\007", "\033]12;rgb:0000/0000/ffff\033\\");
+    assert_query(t, "\033]12;?\007", "\033]12;rgb:0000/0000/ffff\007");
+    assert_query(t, "\033]12;?\033\\", "\033]12;rgb:0000/0000/ffff\033\\");
     write_seq(t, "\033]112\033\\");
     assert(cursor_color(t) == theme.cursor);
-    assert_query(t, "\033]12;?\007", "\033]12;rgb:8989/b4b4/fafa\033\\");
+    assert_query(t, "\033]12;?\007", "\033]12;rgb:8989/b4b4/fafa\007");
 
     uint32_t ansi5 = tt_color(t, wsap_vtcore_color_index(5));
     assert(ansi5 == theme.ansi[5]);
@@ -574,7 +621,8 @@ static void test_osc_colors(void)
 
     /* An indexed query names the slot. Bad and out-of-range indexes give no
      * reply and change nothing. */
-    assert_query(t, "\033]4;5;?\007", "\033]4;5;rgb:ffff/0000/0000\033\\");
+    assert_query(t, "\033]4;5;?\007", "\033]4;5;rgb:ffff/0000/0000\007");
+    assert_query(t, "\033]4;5;?\033\\", "\033]4;5;rgb:ffff/0000/0000\033\\");
     assert_query(t, "\033]4;300;?\007", "");
     assert_query(t, "\033]4;x;?\007", "");
     assert_query(t, "\033]104;x\007", "");
@@ -583,17 +631,47 @@ static void test_osc_colors(void)
     write_seq(t, "\033]10;#123456\007");
     assert(tt_color(other, wsap_vtcore_color_index(5)) == theme.ansi[5]);
     assert(tt_color(other, WSAP_VTCORE_COLOR_FG) == theme.fg);
-    assert_query(other, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\033\\");
+    assert_query(other, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\007");
     assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == 0xFF123456u);
 
     write_seq(t, "\033]104;5\007");
     assert(tt_color(t, wsap_vtcore_color_index(5)) == ansi5);
-    write_seq(t, "\033]4;1;#010203;2;#040506\007");
+    uint32_t idx255 = tt_color(other, wsap_vtcore_color_index(255));
+    write_seq(t, "\033]11;#234567\007\033]12;#345678\007");
+    write_seq(t, "\033]4;1;#010203;2;#040506;255;#abcdef\007");
     assert(tt_color(t, wsap_vtcore_color_index(1)) == 0xFF010203u);
     assert(tt_color(t, wsap_vtcore_color_index(2)) == 0xFF040506u);
+    assert(tt_color(t, wsap_vtcore_color_index(255)) == 0xFFABCDEFu);
+    /* OSC 104 without parameters resets indices 0 to 255 only. */
     write_seq(t, "\033]104\007");
     assert(tt_color(t, wsap_vtcore_color_index(1)) == theme.ansi[1]);
     assert(tt_color(t, wsap_vtcore_color_index(2)) == theme.ansi[2]);
+    assert(tt_color(t, wsap_vtcore_color_index(255)) == idx255);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == 0xFF123456u);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == 0xFF234567u);
+    assert(cursor_color(t) == 0xFF345678u);
+
+    /* RIS resets the palette, dynamic colors, and pointer shape. */
+    write_seq(t, "\033]4;2;#abcdef\007\033]10;#112233\007\033]11;#445566\007"
+                 "\033]12;#778899\007\033]22;crosshair\007");
+    assert(text_is(wsap_vtcore_pointer_shape, t, "crosshair"));
+    write_seq(t, "\033c");
+    assert(tt_color(t, wsap_vtcore_color_index(2)) == theme.ansi[2]);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_FG) == theme.fg);
+    assert(tt_color(t, WSAP_VTCORE_COLOR_BG) == theme.bg);
+    assert(cursor_color(t) == theme.cursor);
+    char want_ansi2[64];
+    uint8_t r2 = (uint8_t)((theme.ansi[2] >> 16) & 0xffu);
+    uint8_t g2 = (uint8_t)((theme.ansi[2] >> 8) & 0xffu);
+    uint8_t b2 = (uint8_t)(theme.ansi[2] & 0xffu);
+    snprintf(want_ansi2, sizeof(want_ansi2),
+             "\033]4;2;rgb:%02x%02x/%02x%02x/%02x%02x\007", r2, r2, g2, g2, b2, b2);
+    assert_query(t, "\033]4;2;?\007", want_ansi2);
+    assert_query(t, "\033]10;?\007", "\033]10;rgb:ffff/ffff/ffff\007");
+    assert_query(t, "\033]11;?\007", "\033]11;rgb:1e1e/1e1e/2e2e\007");
+    assert_query(t, "\033]12;?\007", "\033]12;rgb:8989/b4b4/fafa\007");
+    char *shape = wsap_vtcore_pointer_shape(t);
+    assert(!shape);
 
     wsap_vtcore_free(other);
     wsap_vtcore_free(t);
