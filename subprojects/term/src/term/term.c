@@ -48,6 +48,8 @@ struct wsap_vtcore_modes wsap_vtcore_modes(const struct wsap_vtcore *t)
     wsap_vtcore_write_begin((struct wsap_vtcore *)t);
     struct wsap_vtcore_modes m = {
         .keyboard = t->keyboard[t->alternate].flags,
+        .modify_other_keys = t->modify_other_keys,
+        .format_other_keys = t->format_other_keys,
         .mouse = (enum wsap_vtcore_mouse)t->mouse_mode,
         .mouse_encoding = (enum wsap_vtcore_mouse_encoding)t->mouse_encoding,
         .grid = { .x = t->cols, .y = t->rows },

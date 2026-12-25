@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -529,8 +531,18 @@ bool terminal_scrollbar_visible(const struct terminal *t)
 
 void terminal_paste(struct terminal *t, const char *text, size_t len)
 {
-    if (!t || !session_paste(&t->session, text, len))
+    if (!t)
         return;
+    errno = 0;
+    if (!session_paste(&t->session, text, len)) {
+        if (errno == EMSGSIZE) {
+            char body[64];
+            snprintf(body, sizeof(body), "Paste exceeds the %u MiB input limit.",
+                     (unsigned)(WUI_TK_TEXT_LIMIT_INPUT / (1024u * 1024u)));
+            wui_tk_platform_notify("Paste too large", body);
+        }
+        return;
+    }
     wsap_vtcore_select_clear(t->session.term);
     wsap_vtcore_scroll_to(t->session.term, 0);
     if (t->window)

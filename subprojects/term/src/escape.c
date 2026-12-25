@@ -459,6 +459,8 @@ static void soft_reset(struct wsap_vtcore *t)
     t->saved = wsap_vtcore_saved_cursor_initial();
     t->decsace = 0;
     memset(t->keyboard, 0, sizeof(t->keyboard));
+    t->modify_other_keys = 0;
+    t->format_other_keys = false;
     reset_sgr(t);
     t->base_pad = t->cur_pad = 0;
     t->charsets = charset_state_initial();
@@ -659,7 +661,9 @@ static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
         t->left_margin = 0; t->right_margin = t->cols - 1;
         sc_home(t);
     } else if (mode_is_mouse_enc(mode)) {
-        t->mouse_encoding = enabled ? mode : 0;
+        /* Reset only the named encoding, matching xterm. */
+        if (enabled || t->mouse_encoding == mode)
+            t->mouse_encoding = enabled ? mode : 0;
     } else if (mode == 80 && t->graphics_receive) {
         t->sixel_fixed = enabled;
     } else if (mode == 8452 && t->graphics_receive) {
@@ -715,6 +719,28 @@ static WSAP_VTCORE_NOINLINE void report_cursor(struct wsap_vtcore *t, bool dec)
              t->cursor_y - cursor_top(t) + 1, t->cursor_x - cursor_left(t) + 1,
              dec ? ";1" : "");
     send_response(t, reply);
+}
+
+/* Only resource 4 is implemented. An omitted Pp selects all resources for
+ * mutating requests (XTMODKEYS, XTFMTKEYS, CSI > n); queries (XTQMODKEYS,
+ * XTQFMTKEYS) require resource 4 explicitly. */
+static WSAP_VTCORE_NOINLINE void modify_keys(struct wsap_vtcore *t, const struct csi *csi)
+{
+    bool query = csi->prefix == '?' && csi->final == 'm';
+    int resource = csi->params[0], value = csi->nparams > 1 ? csi->params[1] : 0;
+    char reply[32];
+    if (csi->intermediate || csi->subparams || (csi->prefix != '>' && !query) ||
+        (resource != 4 && (resource || query || csi->final == 'g')))
+        return;
+    if (query || csi->final == 'g') {
+        snprintf(reply, sizeof(reply), "\033[>4;%u%c",
+                 query ? t->modify_other_keys : t->format_other_keys, query ? 'm' : 'f');
+        send_response(t, reply);
+    } else if (csi->final == 'f') {
+        t->format_other_keys = value == 1;
+    } else {
+        t->modify_other_keys = csi->final == 'n' || value <= 0 ? 0 : value > 1 ? 2 : 1;
+    }
 }
 
 /* Window operations (CSI Ps ; Ps t). With an unknown cell size, pixel reports
@@ -825,6 +851,8 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
     if (WSAP_VTCORE_EXPECT(csi->final == 'm', 1)) {
         if (WSAP_VTCORE_EXPECT(!csi->prefix && !csi->intermediate, 1))
             handle_sgr(t, csi);
+        else
+            modify_keys(t, csi);
         return;
     }
     if (WSAP_VTCORE_EXPECT(csi->final == 'H' || csi->final == 'f', 0)) {
@@ -834,6 +862,8 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
             int64_t c = (int64_t)(csi->nparams > 1 && csi->params[1] > 0 ? csi->params[1] - 1 : 0) + cursor_left(t);
             if (c > cursor_right(t)) c = cursor_right(t);
             sc_move(t, (int)c, (int)r);
+        } else if (csi->final == 'f') {
+            modify_keys(t, csi);
         }
         return;
     }
@@ -855,6 +885,10 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
         } else {
             return;
         }
+    }
+    if (csi->prefix == '>' && (csi->final == 'g' || csi->final == 'n')) {
+        modify_keys(t, csi);
+        return;
     }
     if (csi->prefix) {
         if (csi->final != 'u' &&

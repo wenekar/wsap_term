@@ -225,6 +225,8 @@ static const struct legacy_desc legacy_desc[WSAP_VTCORE_KEY_COUNT] = {
     [WSAP_VTCORE_KEY_F11] = { .tilde = 23, .final = '~' },
     [WSAP_VTCORE_KEY_F12] = { .tilde = 24, .final = '~' },
 
+    [WSAP_VTCORE_KEY_MENU] = { .tilde = 29, .final = '~' },
+
     [WSAP_VTCORE_KEY_KP_0] = { .keypad_ss3 = 'p' },
     [WSAP_VTCORE_KEY_KP_1] = { .keypad_ss3 = 'q' },
     [WSAP_VTCORE_KEY_KP_2] = { .keypad_ss3 = 'r' },
@@ -251,7 +253,7 @@ static const struct legacy_desc legacy_desc[WSAP_VTCORE_KEY_COUNT] = {
     [WSAP_VTCORE_KEY_KP_END]       = { .equiv = WSAP_VTCORE_KEY_END },
     [WSAP_VTCORE_KEY_KP_INSERT]    = { .equiv = WSAP_VTCORE_KEY_INSERT },
     [WSAP_VTCORE_KEY_KP_DELETE]    = { .equiv = WSAP_VTCORE_KEY_DELETE },
-    [WSAP_VTCORE_KEY_KP_BEGIN]     = { .tilde = 0, .final = 'E' },
+    [WSAP_VTCORE_KEY_KP_BEGIN]     = { .tilde = 0, .final = 'E', .app_cursor = true },
 };
 
 enum input_mod_key {
@@ -445,84 +447,153 @@ static bool encode_kitty(const struct wsap_vtcore_keyboard_state *s,
     return true;
 }
 
-static uint32_t control_base_char(const struct wsap_vtcore_key_event *ev)
+static uint32_t key_char(const struct wsap_vtcore_key_event *ev)
 {
-    uint32_t ch = ((ev->mods & WSAP_VTCORE_MOD_SHIFT) && ev->shifted)
-        ? ev->shifted : ev->codepoint;
-    if (ch < 0x80)
-        return ch;
-    // A non-Latin layout gives no ASCII key. Use the US-layout key of the same physical key.
-    return ev->base < 0x80 ? ev->base : 0;
+    return (ev->mods & WSAP_VTCORE_MOD_SHIFT) && ev->shifted ? ev->shifted : ev->codepoint;
+}
+
+/* Maps printable keys to xterm and Kitty Ctrl bytes, or returns -1 when Ctrl
+ * leaves the character unchanged. */
+static int control_byte(const struct wsap_vtcore_key_event *ev)
+{
+    uint32_t ch = key_char(ev);
+    /* Non-Latin layouts produce no ASCII character, so fall back to the US key
+     * at the same physical position. */
+    if (ch >= 0x80) ch = ev->base;
+    if (ch >= '@' && ch <= '~') return (int)(ch & 0x1f);
+    if (ch >= '2' && ch <= '8') return (int[]){ 0, 27, 28, 29, 30, 31, 127 }[ch - '2'];
+    if (ch == ' ') return 0;
+    if (ch == '/' || ch == '-') return 0x1f;
+    return ch == '?' ? 0x7f : -1;
+}
+
+/* Ctrl toggles between BS and DEL relative to DECBKM, matching xterm. */
+static char backspace_byte(const struct wsap_vtcore_key_event *ev,
+                           const struct wsap_vtcore_modes *m)
+{
+    return m->backarrow_bs != !!(ev->mods & WSAP_VTCORE_MOD_CTRL) ? '\x08' : '\x7f';
+}
+
+/* Returns the code point reported by modifyOtherKeys, or 0 to keep legacy
+ * bytes. Level 1 reports keys whose legacy form loses Ctrl or Shift; level 2
+ * reports modified keys without their own parameters, matching xterm 413. */
+static uint32_t other_key_code(const struct wsap_vtcore_key_event *ev,
+                               const struct wsap_vtcore_modes *m)
+{
+    unsigned mods = ev->mods & 63;
+    if (!m->modify_other_keys || !mods || ev->keypad) return 0;
+    bool all = m->modify_other_keys == 2, ctrl = (mods & WSAP_VTCORE_MOD_CTRL) != 0;
+    bool shift_only = mods == WSAP_VTCORE_MOD_SHIFT;
+    switch (ev->key) {
+    case WSAP_VTCORE_KEY_RETURN:
+        return all || (mods & (WSAP_VTCORE_MOD_CTRL | WSAP_VTCORE_MOD_SHIFT)) ? '\r' : 0;
+    case WSAP_VTCORE_KEY_TAB:       return !shift_only && (all || ctrl) ? '\t' : 0;
+    case WSAP_VTCORE_KEY_ESCAPE:    return all ? 27 : 0;
+    case WSAP_VTCORE_KEY_BACKSPACE:
+        return all && mods != WSAP_VTCORE_MOD_CTRL ? (uint32_t)backspace_byte(ev, m) : 0;
+    default: break;
+    }
+    if (legacy_desc[ev->key].final || kitty_desc[ev->key].code) return 0;
+    uint32_t ch = key_char(ev);
+    if (shift_only) return all && (ch == ' ' || (ch >= '@' && ch <= '~')) ? ch : 0;
+    return all || (ctrl && control_byte(ev) < 0) ? ch : 0;
+}
+
+/* Num Lock overrides DECKPAM, matching xterm. Kitty keyboard mode has no
+ * application keypad. */
+static bool application_keypad(const struct wsap_vtcore_key_event *ev,
+                               const struct wsap_vtcore_modes *m)
+{
+    return m->app_keypad && !m->keyboard && !(ev->mods & WSAP_VTCORE_MOD_NUM) &&
+           (unsigned)ev->keypad < WSAP_VTCORE_KEY_COUNT && legacy_desc[ev->keypad].keypad_ss3;
 }
 
 static bool encode_legacy(const struct wsap_vtcore_key_event *ev,
                           const struct wsap_vtcore_modes *m,
                           struct seqbuf *sb)
 {
-    if (m->app_keypad && (unsigned)ev->keypad < WSAP_VTCORE_KEY_COUNT &&
-        legacy_desc[ev->keypad].keypad_ss3) {
+    if (application_keypad(ev, m)) {
         sb_bytes(sb, "\033O", 2);
         sb_ch(sb, legacy_desc[ev->keypad].keypad_ss3);
         return true;
     }
 
-    uint32_t ch = control_base_char(ev);
-    if ((ev->mods & WSAP_VTCORE_MOD_CTRL) && ch) {
-        if ((ch >= 'a' && ch <= 'z') || (ch >= '@' && ch <= '_')) {
-            sb_ch(sb, (char)(ch & 0x1f));
-            return true;
-        }
-        if (ch == ' ') { sb_ch(sb, 0); return true; }
-        if (ch == '-') { sb_ch(sb, 0x1f); return true; }
-    }
-
     unsigned csi = ev->mods & 63;
-    unsigned p = csi + 1;
     bool shift = (ev->mods & WSAP_VTCORE_MOD_SHIFT) != 0;
 
     enum wsap_vtcore_key k = ev->key;
+    /* Emit terminfo kf13..kf24 as Shift+F1..Shift+F12. */
+    if (k >= WSAP_VTCORE_KEY_F13 && k <= WSAP_VTCORE_KEY_F24) {
+        k = (enum wsap_vtcore_key)(WSAP_VTCORE_KEY_F1 + (k - WSAP_VTCORE_KEY_F13));
+        csi |= WSAP_VTCORE_MOD_SHIFT;
+    }
+    unsigned p = csi + 1;
     if (legacy_desc[k].equiv != WSAP_VTCORE_KEY_NONE)
         k = legacy_desc[k].equiv;
 
-    if ((unsigned)k < WSAP_VTCORE_KEY_COUNT) {
-        const struct legacy_desc *d = &legacy_desc[k];
-        if (d->final) {
-            if (d->tilde) {
-                sb_bytes(sb, "\033[", 2);
-                sb_u32(sb, d->tilde);
-                if (csi) {
-                    sb_ch(sb, ';');
-                    sb_u32(sb, p);
-                }
-                sb_ch(sb, '~');
-                return true;
-            }
+    const struct legacy_desc *d = &legacy_desc[k];
+    if (d->final) {
+        if (d->tilde) {
+            sb_bytes(sb, "\033[", 2);
+            sb_u32(sb, d->tilde);
             if (csi) {
-                sb_bytes(sb, "\033[1;", 4);
+                sb_ch(sb, ';');
                 sb_u32(sb, p);
-                sb_ch(sb, d->final);
-                return true;
             }
-            sb_ch(sb, '\033');
-            sb_ch(sb, d->app_cursor && !m->app_cursor ? '[' : 'O');
+            sb_ch(sb, '~');
+            return true;
+        }
+        if (csi) {
+            sb_bytes(sb, "\033[1;", 4);
+            sb_u32(sb, p);
             sb_ch(sb, d->final);
             return true;
         }
+        sb_ch(sb, '\033');
+        sb_ch(sb, d->app_cursor && !m->app_cursor ? '[' : 'O');
+        sb_ch(sb, d->final);
+        return true;
     }
+
+    uint32_t other = m->keyboard ? 0 : other_key_code(ev, m);
+    if (other) {
+        sb_bytes(sb, "\033[", 2);
+        if (!m->format_other_keys) sb_bytes(sb, "27;", 3);
+        sb_u32(sb, m->format_other_keys ? other : p);
+        sb_ch(sb, ';');
+        sb_u32(sb, m->format_other_keys ? p : other);
+        sb_ch(sb, m->format_other_keys ? 'u' : '~');
+        return true;
+    }
+
+    /* Omit the Alt ESC prefix to match xterm; bash inserts "[Z" after ESC CSI Z. */
+    if (k == WSAP_VTCORE_KEY_TAB && shift) {
+        sb_bytes(sb, "\033[Z", 3);
+        return true;
+    }
+
+    if (ev->mods & WSAP_VTCORE_MOD_ALT)
+        sb_ch(sb, '\033');
 
     switch (k) {
     case WSAP_VTCORE_KEY_RETURN:
         sb_bytes(sb, "\r\n", m->newline ? 2 : 1);
         return true;
     case WSAP_VTCORE_KEY_BACKSPACE:
-        sb_ch(sb, m->backarrow_bs ? '\x08' : '\x7f');
+        sb_ch(sb, backspace_byte(ev, m));
         return true;
     case WSAP_VTCORE_KEY_TAB:
-        if (shift) { sb_bytes(sb, "\033[Z", 3); }
-        else       { sb_ch(sb, '\t'); }
+        sb_ch(sb, '\t');
         return true;
     case WSAP_VTCORE_KEY_ESCAPE:    sb_ch(sb, '\033'); return true;
     default:                 break;
+    }
+
+    if ((ev->mods & WSAP_VTCORE_MOD_CTRL) && ev->codepoint) {
+        int control = control_byte(ev);
+        if (control >= 0) sb_ch(sb, (char)control);
+        else              sb_utf8(sb, key_char(ev));
+        return true;
     }
 
     if ((ev->text || ev->text_len) && !ev->text_deferred) {
@@ -549,28 +620,6 @@ bool wsap_vtcore_keyboard_key_down(const struct wsap_vtcore_keyboard_state *s, e
            ((s->down[key >> 6] >> (key & 63)) & 1);
 }
 
-static inline bool legacy_is_escape(const struct wsap_vtcore_key_event *ev,
-                                    const struct wsap_vtcore_modes *m)
-{
-    if (m->app_keypad && (unsigned)ev->keypad < WSAP_VTCORE_KEY_COUNT &&
-        legacy_desc[ev->keypad].keypad_ss3)
-        return true;
-    if ((ev->mods & WSAP_VTCORE_MOD_CTRL) && control_base_char(ev) == '[')
-        return true;
-    enum wsap_vtcore_key k = ev->key;
-    if (legacy_desc[k].equiv != WSAP_VTCORE_KEY_NONE)
-        k = legacy_desc[k].equiv;
-    if ((unsigned)k < WSAP_VTCORE_KEY_COUNT && legacy_desc[k].final)
-        return true;
-    if (k == WSAP_VTCORE_KEY_ESCAPE)
-        return true;
-    if (k == WSAP_VTCORE_KEY_TAB && (ev->mods & WSAP_VTCORE_MOD_SHIFT))
-        return true;
-    if (ev->text == '\033')
-        return true;
-    return false;
-}
-
 struct wsap_vtcore_input_result wsap_vtcore_input_encode_key(const struct wsap_vtcore_keyboard_state *s,
                                          const struct wsap_vtcore_key_event *ev,
                                          const struct wsap_vtcore_modes *m,
@@ -590,9 +639,6 @@ struct wsap_vtcore_input_result wsap_vtcore_input_encode_key(const struct wsap_v
     if (!handled) {
         if (ev->action == WSAP_VTCORE_KEY_RELEASE)
             return out;
-
-        if ((ev->mods & WSAP_VTCORE_MOD_ALT) && !legacy_is_escape(ev, m))
-            sb_ch(&sb, '\033');
 
         handled = encode_legacy(ev, m, &sb);
     }
@@ -640,7 +686,9 @@ struct wsap_vtcore_input_result wsap_vtcore_input_encode_mouse(const struct wsap
     struct wsap_vtcore_vector2i cell = ev->pos;
     if (cell.x < 0 || cell.y < 0 || cell.x >= m->grid.x || cell.y >= m->grid.y)
         return out;
-    if (m->mouse == WSAP_VTCORE_MOUSE_X10 && (ev->kind == WSAP_VTCORE_MOUSE_RELEASE || ev->kind == WSAP_VTCORE_MOUSE_MOTION)) {
+    /* Mode 9 reports only presses of button 1, 2, or 3. */
+    if (m->mouse == WSAP_VTCORE_MOUSE_X10 &&
+        (ev->kind != WSAP_VTCORE_MOUSE_PRESS || ev->button >= WSAP_VTCORE_MOUSE_BUTTON_NONE)) {
         return out;
     }
     if (ev->kind == WSAP_VTCORE_MOUSE_MOTION && (m->mouse == WSAP_VTCORE_MOUSE_NORMAL ||
@@ -712,13 +760,12 @@ struct wsap_vtcore_input_result wsap_vtcore_input_encode_mouse(const struct wsap
     return sb_result(&sb, buf);
 }
 
+/* Strips only bidirectional embedding, override, and isolate controls that can
+ * reorder displayed commands; preserves U+061C, U+200E, U+200F, and U+FEFF. */
 static bool is_direction_format(uint32_t cp)
 {
-    return cp == 0x061c ||
-           (cp >= 0x200e && cp <= 0x200f) ||
-           (cp >= 0x202a && cp <= 0x202e) ||
-           (cp >= 0x2066 && cp <= 0x2069) ||
-           cp == 0xfeff;
+    return (cp >= 0x202a && cp <= 0x202e) ||
+           (cp >= 0x2066 && cp <= 0x2069);
 }
 
 struct wsap_vtcore_input_result wsap_vtcore_input_encode_paste(const struct wsap_vtcore_modes *m,

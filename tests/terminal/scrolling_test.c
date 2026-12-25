@@ -141,7 +141,8 @@ static void pointer_send(wui_tk_pointer_kind kind, int x, int y,
     wui_tk_surface_dispatch(surface, &event);
 }
 
-static void scroll_at(int x, int y, uint32_t button, int lines, float delta)
+static void scroll_at_notches(int x, int y, uint32_t button, int lines,
+                              float delta, bool notches)
 {
     wui_tk_rect2i view = terminal_view_rect(app_tabs_active(test_window));
     struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(test_window);
@@ -152,8 +153,14 @@ static void scroll_at(int x, int y, uint32_t button, int lines, float delta)
         .button = button,
         .scroll_lines = lines,
         .scroll_delta = delta,
+        .notches = notches,
     }, wui_tk_yasl_window_frame_time_ms(test_window));
     assert(wui_tk_surface_dispatch(surface, &event));
+}
+
+static void scroll_at(int x, int y, uint32_t button, int lines, float delta)
+{
+    scroll_at_notches(x, y, button, lines, delta, false);
 }
 
 static void drain_native_queue(wui_tk_yasl_window *w)
@@ -403,10 +410,7 @@ static void scroll_wheel_accumulates_and_expands_test(struct session *session)
     drain_pipe();
 }
 
-/* input-10: Shift + right click opens the context menu while mode 1000 is enabled.
- * Note: terminal_open_ctx_menu() also guards on wui_tk_yasl_window_surface(w),
- * so a headless window without a native surface requires removing that guard
- * or running with a surface to show the inline menu. */
+/* input-10: Shift + right click opens the context menu while mode 1000 is enabled. */
 static void shift_right_click_opens_menu_test(struct session *session)
 {
     struct terminal *content = app_tabs_active(test_window);
@@ -456,6 +460,47 @@ static void default_alternate_scroll_test(struct session *session)
     check_pipe_eq("input-11 default-mode-1007", want, sizeof(want) - 1);
 }
 
+/* input-11: wheel notches multiply history and mode 1007 steps by 3, while
+ * mouse reports and touchpad scrolls keep a 1:1 step ratio. */
+static void wheel_notches_test(struct session *session)
+{
+    struct terminal *content = app_tabs_active(test_window);
+    const wui_tk_grid_cell_metrics *met = terminal_font_metrics(content);
+    struct wsap_vtcore_vector2i size = wsap_vtcore_size(session->term);
+    int cx = size.x / 2;
+    int cy = size.y / 2;
+    int x = cx * met->cell_w + 1;
+    int y = cy * met->cell_h + 1;
+
+    assert(wsap_vtcore_scrollback(session->term).total >= 4);
+    wsap_vtcore_scroll_to(session->term, 0);
+
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_UP, 0, 1.0f, true);
+    assert(view_offset(session) == 3);
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_UP, 0, 1.0f, false);
+    assert(view_offset(session) == 4);
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_DOWN, -1, 0.0f, true);
+    assert(view_offset(session) == 1);
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_DOWN, -1, 0.0f, false);
+    assert(view_offset(session) == 0);
+
+    drain_pipe();
+    feed(session->term, "\033[?1049h");
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_UP, 0, 1.0f, true);
+    expect_arrows('A', 3);
+
+    feed(session->term, "\033[?1000h\033[?1006h");
+    drain_pipe();
+    scroll_at_notches(x, y, WUI_TK_POINTER_WHEEL_UP, 0, 1.0f, true);
+    char want[64];
+    int n = snprintf(want, sizeof(want), "\033[<64;%d;%dM", cx + 1, cy + 1);
+    check_pipe_eq("input-11 notch-mode-1000-single-report", want, (size_t)n);
+
+    feed(session->term, "\033[?1000l\033[?1006l\033[?1049l");
+    wsap_vtcore_scroll_to(session->term, 0);
+    drain_pipe();
+}
+
 /* Mode 1007 sends a cursor key for each wheel line. A large line count is
  * split into chunks and is not truncated. */
 int main(void)
@@ -485,6 +530,7 @@ int main(void)
                                     scroll_pipe[1]));
 
     default_alternate_scroll_test(session);
+    wheel_notches_test(session);
     drag_outside_reports_clamped_test(session);
     motion_coalesced_per_cell_test(session);
     scroll_wheel_accumulates_and_expands_test(session);

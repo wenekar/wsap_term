@@ -342,6 +342,13 @@ Each function returns `struct wsap_vtcore_input_result`:
 - `status == WSAP_VTCORE_INPUT_BUFFER_FULL`: The provided buffer capacity is insufficient. Partial sequences may be written; discard buffer contents.
 - `status == WSAP_VTCORE_INPUT_UNHANDLED`: The event was not handled. This includes invalid input event arguments or mode parameters.
 
+`struct wsap_vtcore_modes` exposes two xterm key modifier fields shared across the normal and alternate screens:
+- `modify_other_keys`: level `0`, `1`, or `2` set by `CSI > 4 ; Pv m` (values above `2` clamp to `2`), cleared by `CSI > 4 m`, `CSI > m`, or `CSI > 4 n`, and queried by `CSI ? 4 m` (replies `CSI > 4 ; Pv m`). Nonzero Kitty keyboard flags take precedence over `modify_other_keys`.
+- `format_other_keys`: format selector set by `CSI > 4 ; Pv f` (`1` selects `CSI code ; mods u`; any other value selects `CSI 27 ; mods ; code ~`) and queried by `CSI > 4 g` (replies `CSI > 4 ; Pv f`).
+Only resource `4` is supported; requests for other resources are ignored without a reply. Soft reset (DECSTR) and full reset (RIS) reset both fields to zero.
+
+`wsap_vtcore_input_encode_paste()` strips bidirectional embedding, override, and isolate controls (`U+202A`–`U+202E` and `U+2066`–`U+2069`) while preserving `U+061C`, `U+200E`, `U+200F`, and `U+FEFF`.
+
 Functions returning heap-allocated strings (`wsap_vtcore_cwd`, `wsap_vtcore_pointer_shape`, `wsap_vtcore_selection_text`, `wsap_vtcore_link_at`, `wsap_vtcore_history_text`):
 - Return a newly allocated NUL-terminated string.
 - NULL means the terminal has no value for the query: no cwd, no shape, no selection, or no link under the cell. A NULL terminal and an allocation failure also give NULL. `wsap_vtcore_history_text` alone returns an allocated empty string for an empty history.

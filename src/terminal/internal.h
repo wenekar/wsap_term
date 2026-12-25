@@ -50,7 +50,11 @@ struct terminal_view {
      * pointer above or below the view, and the lines of its next step. */
     uint64_t autoscroll_timer;
     int autoscroll_lines;
-    float scroll_remainder;
+    /* Fractional lines accumulated per axis: [0] vertical, [1] horizontal. */
+    float scroll_remainder[2];
+    /* Last cell reported to the program, or (-1, -1) after reset. */
+    wui_tk_vec2i pointer_cell;
+    bool mouse_captured;
     bool hover_link;
     bool drop_hover;
     bool opening_link;

@@ -354,6 +354,12 @@ WSAP_VTCORE_API bool wsap_vtcore_set_scrollback_limit(struct wsap_vtcore *t, int
  * Zero-initialize a caller-supplied snapshot before setting individual fields. */
 struct wsap_vtcore_modes {
     unsigned keyboard;
+    /* xterm modifyOtherKeys level (CSI > 4 ; Pv m): 0, 1, or 2. Nonzero
+     * Kitty keyboard flags take precedence over this mode. */
+    uint8_t modify_other_keys;
+    /* xterm formatOtherKeys selector (CSI > 4 ; Pv f): true selects
+     * CSI code ; mods u, and false selects CSI 27 ; mods ; code ~. */
+    bool format_other_keys;
     enum wsap_vtcore_mouse mouse;
     enum wsap_vtcore_mouse_encoding mouse_encoding;
     struct wsap_vtcore_vector2i grid;

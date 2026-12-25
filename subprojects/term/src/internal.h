@@ -274,6 +274,8 @@ struct wsap_vtcore {
     struct wsap_vtcore_saved_cursor normal_saved_decsc;
     struct wsap_vtcore_saved_cursor saved;
     struct keyboard_mode keyboard[2];
+    uint8_t modify_other_keys; /* XTMODKEYS resource 4 */
+    bool format_other_keys;    /* XTFMTKEYS resource 4 */
     struct wsap_vtcore_vector2i cell_pixels;
     enum wsap_vtcore_select_unit select_unit;
     int mouse_encoding;
@@ -443,7 +445,7 @@ static inline bool wsap_vtcore_lnm(const struct wsap_vtcore *t)
 
 static inline bool mode_is_mouse(int m)
 {
-    return m == 9 || (m >= 1000 && m <= 1003);
+    return m == 9 || m == 1000 || m == 1002 || m == 1003;
 }
 
 static inline bool mode_is_mouse_enc(int m)

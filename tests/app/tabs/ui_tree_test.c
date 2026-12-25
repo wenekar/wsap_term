@@ -137,8 +137,8 @@ static wui_tk_vec2i center(wui_tk_rect2i r)
     return (wui_tk_vec2i){ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
 }
 
-/* The view holds the pointer while it selects text. A press that reaches the
- * view captures the pointer on the input widget. */
+/* The view captures the pointer during local text selection and reported mouse
+ * drags. */
 static bool view_has_pointer(wui_tk_yasl_window *w, struct terminal *content)
 {
     return wui_tk_surface_captured(wui_tk_yasl_ui_surface(w)) ==
@@ -908,12 +908,17 @@ static void shown_bar_shift_and_secondary_press_reach_view_test(wui_tk_yasl_wind
     wui_tk_yasl_menu_close(w);
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
 
+    wsap_vtcore_select_clear(term);
+    assert(!wsap_vtcore_has_selection(term));
     const char mouse_on[] = "\x1b[?1000h\x1b[?1006h";
     wsap_vtcore_feed(term, mouse_on, strlen(mouse_on), 0);
-    /* The mouse is reported to the program, so no local text selection. */
+    /* The view captures the pointer for the reported drag without selecting text. */
     assert(send_pointer(w, WUI_TK_POINTER_PRESS, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0));
+    assert(view_has_pointer(w, content));
+    send_pointer(w, WUI_TK_POINTER_MOTION, (wui_tk_vec2i){ .x = 120, .y = 120 }, 0, 0);
+    assert(!wsap_vtcore_has_selection(term));
+    send_pointer(w, WUI_TK_POINTER_RELEASE, (wui_tk_vec2i){ .x = 120, .y = 120 }, 0, 0);
     assert(!view_has_pointer(w, content));
-    send_pointer(w, WUI_TK_POINTER_RELEASE, (wui_tk_vec2i){ .x = 10, .y = 100 }, 0, 0);
 }
 
 static void bar_press_keeps_tab_focus_test(wui_tk_yasl_window *w)

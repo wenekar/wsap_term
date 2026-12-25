@@ -135,7 +135,7 @@ void terminal_ctx_menu_perform(struct terminal *t, int action)
 void terminal_open_ctx_menu(struct terminal *t, wui_tk_vec2i at)
 {
     wui_tk_yasl_window *w = t ? t->window : NULL;
-    if (!w || !wui_tk_yasl_window_surface(w))
+    if (!w)
         return;
 
     struct wsap_vtcore *term = t->session.term;

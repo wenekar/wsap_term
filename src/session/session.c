@@ -329,6 +329,9 @@ bool session_init(struct session *s, struct yasl_loop *loop,
         session_fini(s);
         return false;
     }
+    /* Alternate scroll is enabled by default so wheel input scrolls pagers
+     * such as less and man without mouse reporting. */
+    wsap_vtcore_feed(s->term, "\033[?1007h", 8, 0);
     wsap_vtcore_set_color_scheme(s->term, spec->color_scheme);
     session_set_cell_pixels(s, spec->cell_pixels);
     wsap_vtcore_set_graphics(s->term, spec->graphics, spec->graphics_ud);

@@ -131,8 +131,8 @@ bool session_write_bytes(struct session *s, const char *data, size_t len);
 /*
  * Enqueues clipboard text for the pseudo-terminal. The terminal core filters
  * the text and adds bracketed paste escapes when the terminal has that mode.
- * Returns false when `s` is NULL, `len` is zero, `len` exceeds INPUT_TEXT_MAX,
- * or the write queue refuses the bytes.
+ * Returns false when `s` is NULL, `len` is zero, `len` exceeds
+ * WUI_TK_TEXT_LIMIT_INPUT, or the write queue refuses the bytes.
  */
 bool session_paste(struct session *s, const char *text, size_t len);
 

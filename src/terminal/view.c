@@ -80,7 +80,7 @@ bool terminal_pointer_selects_text(const struct wsap_vtcore *t)
     if (!t)
         return true;
     struct wsap_vtcore_modes m = wsap_vtcore_modes(t);
-    return m.mouse == WSAP_VTCORE_MOUSE_OFF && !m.alternate;
+    return m.mouse == WSAP_VTCORE_MOUSE_OFF;
 }
 
 _Static_assert(WUI_TK_POINTER_BUTTON_NONE == (int)WSAP_VTCORE_MOUSE_BUTTON_NONE &&
@@ -88,6 +88,8 @@ _Static_assert(WUI_TK_POINTER_BUTTON_NONE == (int)WSAP_VTCORE_MOUSE_BUTTON_NONE 
                WUI_TK_POINTER_WHEEL_UP == (int)WSAP_VTCORE_MOUSE_WHEEL_UP &&
                WUI_TK_POINTER_WHEEL_RIGHT == (int)WSAP_VTCORE_MOUSE_WHEEL_RIGHT,
                "pointer and term mouse buttons differ");
+
+#define WHEEL_LINES 3
 
 /* Mode 1007 sends one cursor key for each wheel line. Keep each encode
  * inside the 64-byte buffer. */
@@ -122,11 +124,25 @@ static void send_alternate_scroll(struct terminal *t,
     }
 }
 
+static wui_tk_vec2i clamp_to_grid(const struct terminal *t, wui_tk_vec2i local)
+{
+    struct wsap_vtcore_vector2i size = wsap_vtcore_size(t->session.term);
+    const wui_tk_grid_cell_metrics *metrics = terminal_font_metrics(t);
+    int w = size.x * metrics->cell_w;
+    int h = size.y * metrics->cell_h;
+    if (w <= 0 || h <= 0)
+        return local;
+    local.x = local.x < 0 ? 0 : local.x >= w ? w - 1 : local.x;
+    local.y = local.y < 0 ? 0 : local.y >= h ? h - 1 : local.y;
+    return local;
+}
+
 static bool report_mouse(struct terminal *t, const wui_tk_pointer_event *p,
                          wui_tk_vec2i local)
 {
+    wui_tk_vec2i cell = cell_at(t, local);
     struct wsap_vtcore_mouse_event mev = {
-        .pos = term_vec_from_geom(cell_at(t, local)),
+        .pos = term_vec_from_geom(cell),
         .pixel = term_vec_from_geom(local),
         .button = p->button,
         .mods = p->mods,
@@ -141,8 +157,21 @@ static bool report_mouse(struct terminal *t, const wui_tk_pointer_event *p,
     }
     char buf[64];
     struct wsap_vtcore_input_result r = wsap_vtcore_input_encode_mouse(&mev, &modes, buf, sizeof(buf));
-    if (r.len)
-        session_write_bytes(&t->session, buf, r.len);
+    if (r.len) {
+        bool same_cell = cell.x == t->view.pointer_cell.x &&
+                         cell.y == t->view.pointer_cell.y;
+        /* Coalesce same-cell motion unless SGR pixel encoding (1016) is active. */
+        if (mev.kind == WSAP_VTCORE_MOUSE_MOTION && same_cell &&
+            modes.mouse_encoding != WSAP_VTCORE_MOUSE_ENC_SGR_PIXELS)
+            return true;
+        t->view.pointer_cell = cell;
+        unsigned lines = mev.kind == WSAP_VTCORE_MOUSE_SCROLL
+            ? (p->scroll_lines < 0 ? 0u - (unsigned)p->scroll_lines
+                                   : (unsigned)p->scroll_lines)
+            : 1u;
+        for (unsigned i = 0; i < lines; i++)
+            session_write_bytes(&t->session, buf, r.len);
+    }
     return r.status != WSAP_VTCORE_INPUT_UNHANDLED;
 }
 
@@ -221,16 +250,6 @@ static void select_text(struct terminal *t, const wui_tk_pointer_event *p,
             wui_tk_yasl_window_copy(w, WUI_TK_YASL_PRIMARY, text);
         wsap_vtcore_text_free(text);
     }
-}
-
-static void secondary_press(struct terminal *t,
-                            const wui_tk_pointer_event *p,
-                            wui_tk_vec2i local)
-{
-    if (terminal_pointer_selects_text(t->session.term))
-        terminal_open_ctx_menu(t, p->pos);
-    else if (!t->selection.pressed)
-        report_mouse(t, p, local);
 }
 
 static bool pointer_is_local(const struct terminal *t)
@@ -318,6 +337,7 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
     if (event->kind == WUI_TK_EVENT_CAPTURE_LOST) {
         bool opening_link = view->opening_link;
         view->opening_link = false;
+        view->mouse_captured = false;
         if (!opening_link)
             t->selection.pressed = false;
         return true;
@@ -372,11 +392,20 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
     wui_tk_vec2i local = wui_tk_widget_to_local(widget, p->pos);
     if (p->kind == WUI_TK_POINTER_LEAVE) {
         view->hover_link = false;
+        view->pointer_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
         return false;
     }
-    if (p->kind == WUI_TK_POINTER_PRESS && p->button == 2) {
-        secondary_press(t, p, local);
+    if (p->kind == WUI_TK_POINTER_PRESS && p->button == 2 && pointer_is_local(t)) {
+        terminal_open_ctx_menu(t, p->pos);
         return true;
+    }
+    /* Keep reporting clamped motion and release to a program that accepted the press. */
+    if (view->mouse_captured) {
+        local = clamp_to_grid(t, local);
+        if (p->kind == WUI_TK_POINTER_RELEASE) {
+            view->mouse_captured = false;
+            wui_tk_widget_release_pointer(widget);
+        }
     }
 
     char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell_at(t, local)));
@@ -397,28 +426,40 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
     }
     wsap_vtcore_text_free(url);
 
-    if (p->kind == WUI_TK_POINTER_SCROLL && !wui_tk_pointer_is_horizontal_wheel(p) &&
-        (p->scroll_lines || p->scroll_delta != 0.0f)) {
-        int lines = p->scroll_lines;
+    if (p->kind == WUI_TK_POINTER_SCROLL && (p->scroll_lines || p->scroll_delta != 0.0f)) {
+        bool horizontal = wui_tk_pointer_is_horizontal_wheel(p);
+        /* Mouse reports receive one event per wheel notch; history scrolling
+         * and mode 1007 advance WHEEL_LINES lines per notch. */
+        int step_lines = p->notches && pointer_is_local(t) ? WHEEL_LINES : 1;
+        int lines = p->scroll_lines * step_lines;
         if (p->scroll_delta != 0.0f) {
-            float total = view->scroll_remainder + p->scroll_delta;
+            float total = view->scroll_remainder[horizontal] +
+                          p->scroll_delta * (float)step_lines;
             lines = (int)total;
-            view->scroll_remainder = total - (float)lines;
+            view->scroll_remainder[horizontal] = total - (float)lines;
         }
         if (!lines)
             return true;
         wui_tk_pointer_event step = *p;
         step.scroll_lines = lines;
         step.scroll_delta = 0.0f;
-        step.button = lines > 0 ? WUI_TK_POINTER_WHEEL_UP : WUI_TK_POINTER_WHEEL_DOWN;
-        if (!t->selection.pressed && report_mouse(t, &step, local))
+        step.button = horizontal
+            ? (lines > 0 ? WUI_TK_POINTER_WHEEL_RIGHT : WUI_TK_POINTER_WHEEL_LEFT)
+            : (lines > 0 ? WUI_TK_POINTER_WHEEL_UP : WUI_TK_POINTER_WHEEL_DOWN);
+        if ((!t->selection.pressed && report_mouse(t, &step, local)) || horizontal)
             return true;
         scroll_lines(t, lines);
         changed(view);
         return true;
     }
-    if (!t->selection.pressed && report_mouse(t, p, local))
+    if (!t->selection.pressed && report_mouse(t, p, local)) {
+        if (wui_tk_pointer_is_button_press(p) &&
+            p->button != WUI_TK_POINTER_BUTTON_NONE) {
+            wui_tk_widget_capture_pointer(widget);
+            view->mouse_captured = wui_tk_widget_is_captured(widget);
+        }
         return true;
+    }
     if (p->button == 0 && pointer_is_local(t)) {
         if (p->kind == WUI_TK_POINTER_PRESS)
             wui_tk_widget_capture_pointer(widget);
@@ -1604,6 +1645,7 @@ bool terminal_view_init(struct terminal *t)
 {
     view_parts_init();
     t->view = (struct terminal_view){0};
+    t->view.pointer_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
     wui_tk_widget_init(&t->view.widget, &VIEW_OPS, NULL);
     wui_tk_widget_set_accessible_name(&t->view.widget, "Terminal");
     wui_tk_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,
