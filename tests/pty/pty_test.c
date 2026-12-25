@@ -1,9 +1,10 @@
 #define _GNU_SOURCE
-#include "pty/pty.h"
+#include "pty/internal.h"
 
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +53,59 @@ static size_t drain_child(struct pty *p, unsigned char *out, size_t cap)
     return used;
 }
 
+static const char *temp_dir_root(void)
+{
+    const char *dir = getenv("TMPDIR");
+    return dir && dir[0] ? dir : ".";
+}
+
+static char *dup_env(const char *name)
+{
+    const char *val = getenv(name);
+    return val ? strdup(val) : NULL;
+}
+
+static void restore_env(const char *name, char *saved)
+{
+    if (saved) {
+        setenv(name, saved, 1);
+        free(saved);
+    } else {
+        unsetenv(name);
+    }
+}
+
+static bool ends_with(const char *s, const char *suffix)
+{
+    size_t slen = strlen(s);
+    size_t suflen = strlen(suffix);
+    return slen >= suflen && !strcmp(s + slen - suflen, suffix);
+}
+
+static bool find_line_value(const char *buf, const char *prefix,
+                            char *out, size_t cap)
+{
+    size_t plen = strlen(prefix);
+    for (const char *p = buf; *p;) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && p[len - 1] == '\r')
+            len--;
+        if (len >= plen && !strncmp(p, prefix, plen)) {
+            size_t vlen = len - plen;
+            if (vlen >= cap)
+                vlen = cap - 1;
+            memcpy(out, p + plen, vlen);
+            out[vlen] = '\0';
+            return true;
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    return false;
+}
+
 static void test_child_output_is_byte_exact(void)
 {
     enum { PAYLOAD = 64 * 1024 };
@@ -62,14 +116,19 @@ static void test_child_output_is_byte_exact(void)
         want[i] = (unsigned char)s;
     }
 
-    char path[] = "/tmp/wsap-pty-fidelity-XXXXXX";
+    char path[PATH_MAX];
+    int pn = snprintf(path, sizeof(path), "%s/wsap-pty-fidelity-XXXXXX",
+                      temp_dir_root());
+    assert(pn > 0 && (size_t)pn < sizeof(path));
     int fd = mkstemp(path);
     assert(fd >= 0);
     assert(write(fd, want, PAYLOAD) == (ssize_t)PAYLOAD);
     close(fd);
 
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "/bin/sh -c 'stty -opost; cat %s'", path);
+    char cmd[PATH_MAX + 64];
+    int cn = snprintf(cmd, sizeof(cmd), "/bin/sh -c 'stty -opost; cat \"%s\"'",
+                      path);
+    assert(cn > 0 && (size_t)cn < sizeof(cmd));
 
     struct pty p = {0};
     assert(spawn(&p, cmd) == 0);
@@ -109,15 +168,297 @@ static void test_spawn_locale_env(void)
     expect_env("printenv LANG", "test_LOCALE.UTF-8", NULL);
 }
 
-static void test_spawn_term_env(void)
+static int test_spawn_term_env(void)
+{
+    char *saved_ti = dup_env("TERMINFO");
+    char *saved_dirs = dup_env("TERMINFO_DIRS");
+    unsetenv("TERMINFO");
+    unsetenv("TERMINFO_DIRS");
+
+    struct pty p = {0};
+    assert(spawn(&p, "/bin/sh -c 'printf \"TERMINFO=%s\\nTERM=%s\\n\" \"${TERMINFO:-}\" \"${TERM:-}\"'") == 0);
+    unsigned char buf[4096];
+    size_t n = drain_child(&p, buf, sizeof(buf) - 1);
+    pty_destroy(&p);
+    buf[n] = '\0';
+
+    restore_env("TERMINFO", saved_ti);
+    restore_env("TERMINFO_DIRS", saved_dirs);
+
+    char terminfo[PATH_MAX] = "";
+    char term[128] = "";
+    int failures = 0;
+    if (!find_line_value((char *)buf, "TERMINFO=", terminfo, sizeof(terminfo)) ||
+        !find_line_value((char *)buf, "TERM=", term, sizeof(term))) {
+        fprintf(stderr, "FAIL terminfo-1/4 spawn_term_env: missing output lines: %s\n",
+                (char *)buf);
+        return 1;
+    }
+#ifdef WSAP_DEV_TERMINFO_DIR
+    if (strcmp(terminfo, WSAP_DEV_TERMINFO_DIR) != 0) {
+        fprintf(stderr, "FAIL terminfo-1 spawn_term_env: TERMINFO=\"%s\", expected \"%s\"\n",
+                terminfo, WSAP_DEV_TERMINFO_DIR);
+        failures++;
+    }
+    if (strcmp(term, "xterm-wsap-256color") != 0) {
+        fprintf(stderr, "FAIL terminfo-4 spawn_term_env: TERM=\"%s\", expected \"xterm-wsap-256color\"\n",
+                term);
+        failures++;
+    }
+#else
+    if (strcmp(term, "xterm-wsap-256color") != 0 &&
+        strcmp(term, "xterm-256color") != 0) {
+        fprintf(stderr, "FAIL terminfo-4 spawn_term_env: TERM=\"%s\", expected \"xterm-wsap-256color\" or \"xterm-256color\"\n",
+                term);
+        failures++;
+    }
+#endif
+    return failures;
+}
+
+static int test_stale_home_terminfo(void)
 {
 #ifdef WSAP_DEV_TERMINFO_DIR
-    expect_env("printenv TERMINFO_DIRS", WSAP_DEV_TERMINFO_DIR, NULL);
-    expect_env("printenv TERM", "wsap_term-256color", NULL);
+    char home[PATH_MAX];
+    int hn = snprintf(home, sizeof(home), "%s/wsap-home-XXXXXX", temp_dir_root());
+    assert(hn > 0 && (size_t)hn < sizeof(home));
+    assert(mkdtemp(home) != NULL);
+
+    char ti_src[PATH_MAX + 32];
+    char ti_dir[PATH_MAX + 32];
+    int sn = snprintf(ti_src, sizeof(ti_src), "%s/stale.ti", home);
+    int dn = snprintf(ti_dir, sizeof(ti_dir), "%s/.terminfo", home);
+    assert(sn > 0 && (size_t)sn < sizeof(ti_src));
+    assert(dn > 0 && (size_t)dn < sizeof(ti_dir));
+    assert(mkdir(ti_dir, 0755) == 0);
+
+    FILE *f = fopen(ti_src, "w");
+    assert(f != NULL);
+    fputs("xterm-wsap-256color|stale 2-color copy,\n\tcolors#2,\n", f);
+    assert(fclose(f) == 0);
+
+    pid_t tic_pid = fork();
+    assert(tic_pid >= 0);
+    if (tic_pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        execlp("tic", "tic", "-x", "-o", ti_dir, ti_src, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    assert(waitpid(tic_pid, &status, 0) == tic_pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    char stale_sub[PATH_MAX + 48];
+    char stale_entry[PATH_MAX + 80];
+    int subn = snprintf(stale_sub, sizeof(stale_sub), "%s/x", ti_dir);
+    int entn = snprintf(stale_entry, sizeof(stale_entry), "%s/xterm-wsap-256color", stale_sub);
+    assert(subn > 0 && (size_t)subn < sizeof(stale_sub));
+    assert(entn > 0 && (size_t)entn < sizeof(stale_entry));
+    if (access(stale_entry, R_OK) != 0) {
+        subn = snprintf(stale_sub, sizeof(stale_sub), "%s/78", ti_dir);
+        entn = snprintf(stale_entry, sizeof(stale_entry), "%s/xterm-wsap-256color", stale_sub);
+        assert(subn > 0 && (size_t)subn < sizeof(stale_sub));
+        assert(entn > 0 && (size_t)entn < sizeof(stale_entry));
+    }
+    assert(access(stale_entry, R_OK) == 0);
+
+    char *saved_home = dup_env("HOME");
+    char *saved_ti = dup_env("TERMINFO");
+    char *saved_dirs = dup_env("TERMINFO_DIRS");
+    setenv("HOME", home, 1);
+    unsetenv("TERMINFO");
+    unsetenv("TERMINFO_DIRS");
+
+    struct pty p = {0};
+    assert(spawn(&p, "/bin/sh -c 'c=no-tput; if command -v tput >/dev/null 2>&1; then c=$(tput colors 2>/dev/null || echo err); fi; printf \"TERMINFO=%s\\nTERM=%s\\nCOLORS=%s\\n\" \"${TERMINFO:-}\" \"${TERM:-}\" \"$c\"'") == 0);
+    unsigned char buf[4096];
+    size_t n = drain_child(&p, buf, sizeof(buf) - 1);
+    pty_destroy(&p);
+    buf[n] = '\0';
+
+    restore_env("HOME", saved_home);
+    restore_env("TERMINFO", saved_ti);
+    restore_env("TERMINFO_DIRS", saved_dirs);
+
+    unlink(stale_entry);
+    rmdir(stale_sub);
+    rmdir(ti_dir);
+    unlink(ti_src);
+    rmdir(home);
+
+    char terminfo[PATH_MAX] = "";
+    char term[128] = "";
+    char colors[64] = "";
+    int failures = 0;
+    if (!find_line_value((char *)buf, "TERMINFO=", terminfo, sizeof(terminfo)) ||
+        !find_line_value((char *)buf, "TERM=", term, sizeof(term)) ||
+        !find_line_value((char *)buf, "COLORS=", colors, sizeof(colors))) {
+        fprintf(stderr, "FAIL terminfo-1 stale_home: missing output lines: %s\n",
+                (char *)buf);
+        return 1;
+    }
+    if (strcmp(terminfo, WSAP_DEV_TERMINFO_DIR) != 0) {
+        fprintf(stderr, "FAIL terminfo-1 stale_home: TERMINFO=\"%s\", expected \"%s\"\n",
+                terminfo, WSAP_DEV_TERMINFO_DIR);
+        failures++;
+    }
+    if (strcmp(term, "xterm-wsap-256color") != 0) {
+        fprintf(stderr, "FAIL terminfo-4 stale_home: TERM=\"%s\", expected \"xterm-wsap-256color\"\n",
+                term);
+        failures++;
+    }
+    if (strcmp(colors, "no-tput") != 0 && strcmp(colors, "256") != 0) {
+        fprintf(stderr, "FAIL terminfo-1 stale_home: tput colors=\"%s\", expected \"256\"\n",
+                colors);
+        failures++;
+    }
+    return failures;
 #else
-    expect_env("printenv TERMINFO_DIRS", "terminfo", NULL);
-    expect_env("printenv TERM", "wsap_term-256color", "xterm-256color");
+    return 0;
 #endif
+}
+
+static int test_shell_function_autoload(void)
+{
+#ifndef WSAP_DEV_THEMES_DIR
+    /* Package builds disable dev_paths; skip only when shell integration is not installed. */
+    if (access(WSAP_DATADIR "/wsap_term/shell/bashrc", R_OK) != 0)
+        return 0;
+#endif
+    char *saved_shell = dup_env("SHELL");
+    char *saved_zdot = dup_env("ZDOTDIR");
+    char *saved_wsap_zdot = dup_env("WSAP_ZDOTDIR");
+    int failures = 0;
+    struct pty_spec spec = { .grid = { .x = 80, .y = 24 } };
+
+    setenv("SHELL", "/bin/bash", 1);
+    unsetenv("ZDOTDIR");
+    unsetenv("WSAP_ZDOTDIR");
+    struct pty_plan plan;
+    assert(pty_plan_init(&plan, &spec) == 0);
+    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/bash") != 0 ||
+        !plan.argv[1] || strcmp(plan.argv[1], "--rcfile") != 0 ||
+        !plan.argv[2] || !ends_with(plan.argv[2], "/bashrc") ||
+        plan.argv[3] != NULL) {
+        fprintf(stderr, "FAIL ssh-1 bash autoload: argv=[%s, %s, %s]\n",
+                plan.argv[0] ? plan.argv[0] : "(null)",
+                plan.argv[1] ? plan.argv[1] : "(null)",
+                (plan.argv[1] && plan.argv[2]) ? plan.argv[2] : "(null)");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    setenv("SHELL", "/usr/bin/fish", 1);
+    assert(pty_plan_init(&plan, &spec) == 0);
+    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/fish") != 0 ||
+        !plan.argv[1] || strcmp(plan.argv[1], "-C") != 0 ||
+        !plan.argv[2] || !strstr(plan.argv[2], "source ") ||
+        !strstr(plan.argv[2], "wsap-ssh.fish") ||
+        plan.argv[3] != NULL) {
+        fprintf(stderr, "FAIL ssh-1 fish autoload: argv=[%s, %s, %s]\n",
+                plan.argv[0] ? plan.argv[0] : "(null)",
+                plan.argv[1] ? plan.argv[1] : "(null)",
+                (plan.argv[1] && plan.argv[2]) ? plan.argv[2] : "(null)");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    setenv("SHELL", "/usr/bin/zsh", 1);
+    setenv("ZDOTDIR", "/custom/zdotdir", 1);
+    unsetenv("WSAP_ZDOTDIR");
+    assert(pty_plan_init(&plan, &spec) == 0);
+    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+    const char *zdot = pty_env_get(&plan.env, "ZDOTDIR");
+    const char *wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/zsh") != 0 ||
+        plan.argv[1] != NULL ||
+        !zdot || !ends_with(zdot, "/zsh") ||
+        !wsap_zdot || strcmp(wsap_zdot, "/custom/zdotdir") != 0) {
+        fprintf(stderr, "FAIL ssh-1 zsh autoload (existing ZDOTDIR): ZDOTDIR=\"%s\" WSAP_ZDOTDIR=\"%s\"\n",
+                zdot ? zdot : "(null)", wsap_zdot ? wsap_zdot : "(null)");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    unsetenv("ZDOTDIR");
+    unsetenv("WSAP_ZDOTDIR");
+    assert(pty_plan_init(&plan, &spec) == 0);
+    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+    zdot = pty_env_get(&plan.env, "ZDOTDIR");
+    wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
+    if (!zdot || !ends_with(zdot, "/zsh") || wsap_zdot != NULL) {
+        fprintf(stderr, "FAIL ssh-1 zsh autoload (unset ZDOTDIR): ZDOTDIR=\"%s\" WSAP_ZDOTDIR=\"%s\"\n",
+                zdot ? zdot : "(null)", wsap_zdot ? wsap_zdot : "(null)");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    setenv("SHELL", "/bin/dash", 1);
+    unsetenv("ZDOTDIR");
+    unsetenv("WSAP_ZDOTDIR");
+    assert(pty_plan_init(&plan, &spec) == 0);
+    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/dash") != 0 ||
+        plan.argv[1] != NULL ||
+        pty_env_get(&plan.env, "ZDOTDIR") != NULL ||
+        pty_env_get(&plan.env, "WSAP_ZDOTDIR") != NULL) {
+        fprintf(stderr, "FAIL ssh-1 dash: unexpected argv or ZDOTDIR modification\n");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    struct pty_spec bash_args = { .grid = { .x = 80, .y = 24 }, .command = "/bin/bash -l" };
+    assert(pty_plan_init(&plan, &bash_args) == 0);
+    assert(pty_plan_env(&plan, &bash_args, -1, -1, NULL) == 0);
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/bash") != 0 ||
+        !plan.argv[1] || strcmp(plan.argv[1], "-l") != 0 ||
+        plan.argv[2] != NULL) {
+        fprintf(stderr, "FAIL ssh-1 bash with args: argv was modified\n");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    struct pty_spec fish_args = { .grid = { .x = 80, .y = 24 }, .command = "/usr/bin/fish -c true" };
+    assert(pty_plan_init(&plan, &fish_args) == 0);
+    assert(pty_plan_env(&plan, &fish_args, -1, -1, NULL) == 0);
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/fish") != 0 ||
+        !plan.argv[1] || strcmp(plan.argv[1], "-c") != 0 ||
+        !plan.argv[2] || strcmp(plan.argv[2], "true") != 0 ||
+        plan.argv[3] != NULL) {
+        fprintf(stderr, "FAIL ssh-1 fish with args: argv was modified\n");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    setenv("ZDOTDIR", "/custom/zdotdir", 1);
+    unsetenv("WSAP_ZDOTDIR");
+    struct pty_spec zsh_args = { .grid = { .x = 80, .y = 24 }, .command = "/usr/bin/zsh -f" };
+    assert(pty_plan_init(&plan, &zsh_args) == 0);
+    assert(pty_plan_env(&plan, &zsh_args, -1, -1, NULL) == 0);
+    zdot = pty_env_get(&plan.env, "ZDOTDIR");
+    wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
+    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/zsh") != 0 ||
+        !plan.argv[1] || strcmp(plan.argv[1], "-f") != 0 ||
+        plan.argv[2] != NULL ||
+        !zdot || strcmp(zdot, "/custom/zdotdir") != 0 ||
+        wsap_zdot != NULL) {
+        fprintf(stderr, "FAIL ssh-1 zsh with args: argv or ZDOTDIR was modified\n");
+        failures++;
+    }
+    pty_plan_free(&plan);
+
+    restore_env("SHELL", saved_shell);
+    restore_env("ZDOTDIR", saved_zdot);
+    restore_env("WSAP_ZDOTDIR", saved_wsap_zdot);
+    return failures;
 }
 
 static void test_window_pixels(void)
@@ -172,10 +513,14 @@ static void test_master_fd_is_cloexec(void)
 
 static void test_priv_cmd_spelling_no_fast_pipe(void)
 {
-    char dir[] = "/tmp/wsap-privcmd-XXXXXX";
+    char dir[PATH_MAX];
+    int dn = snprintf(dir, sizeof(dir), "%s/wsap-privcmd-XXXXXX",
+                      temp_dir_root());
+    assert(dn > 0 && (size_t)dn < sizeof(dir));
     assert(mkdtemp(dir) != NULL);
-    char script[256];
-    snprintf(script, sizeof(script), "%s/sudo", dir);
+    char script[PATH_MAX + 32];
+    int sn = snprintf(script, sizeof(script), "%s/sudo", dir);
+    assert(sn > 0 && (size_t)sn < sizeof(script));
     FILE *f = fopen(script, "w");
     assert(f);
     fputs("#!/bin/sh\necho FASTPIPE=${WSAP_FAST_PIPE:-unset}\n", f);
@@ -190,8 +535,9 @@ static void test_priv_cmd_spelling_no_fast_pipe(void)
         "nice -n 5 %s",
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), cmds[i], script);
+        char cmd[PATH_MAX + 128];
+        int cn = snprintf(cmd, sizeof(cmd), cmds[i], script);
+        assert(cn > 0 && (size_t)cn < sizeof(cmd));
 
         struct pty p = {0};
         assert(spawn(&p, cmd) == 0);
@@ -209,8 +555,9 @@ static void test_priv_cmd_spelling_no_fast_pipe(void)
 static char *write_script(char *dir, const char *body)
 {
     assert(mkdtemp(dir) != NULL);
-    static char script[256];
-    snprintf(script, sizeof(script), "%s/script", dir);
+    static char script[PATH_MAX + 32];
+    int sn = snprintf(script, sizeof(script), "%s/script", dir);
+    assert(sn > 0 && (size_t)sn < sizeof(script));
     FILE *f = fopen(script, "w");
     assert(f);
     fputs(body, f);
@@ -228,14 +575,18 @@ static uint64_t now_ms(void)
 
 static void test_destroy_lets_child_handle_hangup(void)
 {
-    char dir[] = "/tmp/wsap-hangup-XXXXXX";
+    char dir[PATH_MAX];
+    int dn = snprintf(dir, sizeof(dir), "%s/wsap-hangup-XXXXXX",
+                      temp_dir_root());
+    assert(dn > 0 && (size_t)dn < sizeof(dir));
     char *script = write_script(dir,
         "#!/bin/sh\n"
         "trap 'sleep 0.2; echo saved > \"$(dirname \"$0\")/marker\"; exit 0' HUP\n"
         "echo ready\n"
         "while :; do sleep 1 & wait; done\n");
-    char marker[256];
-    snprintf(marker, sizeof(marker), "%s/marker", dir);
+    char marker[PATH_MAX + 32];
+    int mn = snprintf(marker, sizeof(marker), "%s/marker", dir);
+    assert(mn > 0 && (size_t)mn < sizeof(marker));
 
     struct pty p = {0};
     assert(spawn(&p, script) == 0);
@@ -373,11 +724,14 @@ int main(int argc, char **argv)
         output_mode_child();
         return 0;
     }
+    int failures = 0;
     test_output_mode_changes(argv[0]);
     test_empty_and_fd_zero();
     test_child_output_is_byte_exact();
     test_spawn_locale_env();
-    test_spawn_term_env();
+    failures += test_spawn_term_env();
+    failures += test_stale_home_terminfo();
+    failures += test_shell_function_autoload();
     test_spec_env_overrides();
     test_window_pixels();
     test_master_fd_is_cloexec();
@@ -387,6 +741,11 @@ int main(int argc, char **argv)
     test_child_inherits_only_stdio();
 #endif
     test_destroy_lets_child_handle_hangup();
+    if (failures) {
+        fprintf(stderr, "FAIL: pty fast-pipe transport tests (%d failure%s)\n",
+                failures, failures == 1 ? "" : "s");
+        return 1;
+    }
     puts("PASS: pty fast-pipe transport tests");
     return 0;
 }

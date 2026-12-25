@@ -92,71 +92,86 @@ def main() -> int:
         return 2
 
     tic, infocmp, terminfo_src, helper = sys.argv[1:]
+    entries = ("xterm-wsap-256color", "wsap_term-256color")
+    model = build_key_model()
+    failed = 0
+    total_checks = 0
+
     # Keep the compiled entry out of /tmp and isolated from ~/.terminfo.
     scratch_base = os.environ.get("TMPDIR") or os.path.dirname(os.path.abspath(helper))
     with tempfile.TemporaryDirectory(prefix="wsap-ti-", dir=scratch_base) as ti_dir:
         subprocess.run([tic, "-x", "-o", ti_dir, terminfo_src], check=True)
-        env = {"TERMINFO": ti_dir, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-        dump = subprocess.run(
-            [infocmp, "-1", "-x", "wsap_term-256color"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-
-    caps = dict(m.groups() for m in re.finditer(r"^\t(\w+)=(.*),$", dump, re.M))
-    if "smkx" not in caps:
-        print("FAIL: terminfo entry lacks smkx", file=sys.stderr)
-        return 1
-
-    model = build_key_model()
-    unknown = []
-    checks = []
-    for cap, raw in sorted(caps.items()):
-        if not cap.startswith("k") or cap in NON_KEY_CAPS:
-            continue
-        if cap not in model:
-            unknown.append((cap, raw))
-            continue
-        key_name, mods = model[cap]
-        checks.append((cap, key_name, mods, unescape_cap(raw)))
-
-    smkx_hex = unescape_cap(caps["smkx"]).hex()
-    commands = [f"FEED {smkx_hex}"] + [
-        f"KEY {key_name} {mods}" for _, key_name, mods, _ in checks
-    ]
-    res = subprocess.run(
-        [helper],
-        input="\n".join(commands) + "\n",
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    lines = res.stdout.splitlines()
-    if len(lines) != len(checks):
-        print(
-            f"FAIL: helper returned {len(lines)} lines for {len(checks)} keys",
-            file=sys.stderr,
-        )
-        return 1
-
-    failed = 0
-    for cap, raw in unknown:
-        print(f"FAIL: unmapped key capability {cap}={raw}", file=sys.stderr)
-        failed += 1
-    for (cap, key_name, mods, want), got_hex in zip(checks, lines):
-        got = bytes.fromhex(got_hex)
-        if got != want:
-            print(
-                f"FAIL: {cap} ({key_name} mods={mods}): terminfo={format_bytes(want)} encoder={format_bytes(got)}",
-                file=sys.stderr,
+        env = {
+            "TERMINFO": ti_dir,
+            "TERMINFO_DIRS": ti_dir,
+            "HOME": ti_dir,
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+        for entry in entries:
+            proc = subprocess.run(
+                [infocmp, "-1", "-x", entry],
+                env=env,
+                capture_output=True,
+                text=True,
             )
-            failed += 1
+            if proc.returncode != 0:
+                print(f"FAIL: {entry}: entry missing from compiled terminfo database", file=sys.stderr)
+                failed += 1
+                continue
+
+            caps = dict(m.groups() for m in re.finditer(r"^\t(\w+)=(.*),$", proc.stdout, re.M))
+            if "smkx" not in caps:
+                print(f"FAIL: {entry}: terminfo entry omits smkx", file=sys.stderr)
+                failed += 1
+                continue
+
+            unknown = []
+            checks = []
+            for cap, raw in sorted(caps.items()):
+                if not cap.startswith("k") or cap in NON_KEY_CAPS:
+                    continue
+                if cap not in model:
+                    unknown.append((cap, raw))
+                    continue
+                key_name, mods = model[cap]
+                checks.append((cap, key_name, mods, unescape_cap(raw)))
+
+            smkx_hex = unescape_cap(caps["smkx"]).hex()
+            commands = [f"FEED {smkx_hex}"] + [
+                f"KEY {key_name} {mods}" for _, key_name, mods, _ in checks
+            ]
+            res = subprocess.run(
+                [helper],
+                input="\n".join(commands) + "\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            lines = res.stdout.splitlines()
+            if len(lines) != len(checks):
+                print(
+                    f"FAIL: {entry}: helper returned {len(lines)} lines for {len(checks)} keys",
+                    file=sys.stderr,
+                )
+                failed += 1
+                continue
+
+            for cap, raw in unknown:
+                print(f"FAIL: {entry}: unmapped key capability {cap}={raw}", file=sys.stderr)
+                failed += 1
+            for (cap, key_name, mods, want), got_hex in zip(checks, lines):
+                got = bytes.fromhex(got_hex)
+                if got != want:
+                    print(
+                        f"FAIL: {entry}: {cap} ({key_name} mods={mods}): terminfo={format_bytes(want)} encoder={format_bytes(got)}",
+                        file=sys.stderr,
+                    )
+                    failed += 1
+            total_checks += len(checks)
 
     if failed:
         return 1
-    print(f"PASS: {len(checks)} terminfo key capabilities match wsap_vtcore after smkx")
+    print(f"PASS: {total_checks} terminfo key capabilities match wsap_vtcore across {', '.join(entries)}")
     return 0
 
 

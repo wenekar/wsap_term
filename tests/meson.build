@@ -121,9 +121,9 @@ test(
     suite: ['unit'],
 )
 
-if dev_terminfo_targets.length() > 0 and system == 'linux'
+if system == 'linux'
     tput = find_program('tput', native: true, required: false)
-    if tput.found()
+    if dev_terminfo_targets.length() > 0 and tput.found()
         test(
             'terminfo-test',
             bash,
@@ -133,29 +133,64 @@ if dev_terminfo_targets.length() > 0 and system == 'linux'
             suite: ['unit'],
         )
     endif
-endif
 
-if tic.found() and system == 'linux'
-    infocmp = find_program('infocmp', native: true, required: false)
-    if infocmp.found()
-        terminfo_keys_helper = executable(
-            'terminfo-keys-helper',
-            'pty/terminfo_keys_helper.c',
-            c_args: test_c_args,
-            dependencies: [term_dep],
-        )
-        test(
-            'terminfo-keys-test',
-            python,
-            args: [
-                files('pty/terminfo_keys_test.py'),
-                tic.full_path(),
-                infocmp.full_path(),
-                files('../assets/terminfo/wsap_term.terminfo'),
-                terminfo_keys_helper,
-            ],
-            suite: ['unit'],
-        )
+    if tic.found()
+        infocmp = find_program('infocmp', native: true, required: false)
+        if infocmp.found()
+            terminfo_keys_helper = executable(
+                'terminfo-keys-helper',
+                'pty/terminfo_keys_helper.c',
+                c_args: test_c_args,
+                dependencies: [term_dep],
+            )
+            test(
+                'terminfo-keys-test',
+                python,
+                args: [
+                    files('pty/terminfo_keys_test.py'),
+                    tic.full_path(),
+                    infocmp.full_path(),
+                    files('../assets/terminfo/wsap_term.terminfo'),
+                    terminfo_keys_helper,
+                ],
+                suite: ['unit'],
+            )
+
+            core_reply = executable(
+                'core-reply',
+                'pty/core_reply.c',
+                c_args: test_c_args,
+                dependencies: [term_dep],
+            )
+            test(
+                'terminfo-core-test',
+                python,
+                args: [
+                    files('pty/terminfo_core_test.py'),
+                    tic.full_path(),
+                    infocmp.full_path(),
+                    files('../assets/terminfo/wsap_term.terminfo'),
+                    core_reply,
+                    'xterm-wsap-256color',
+                    'wsap_term-256color',
+                ],
+                suite: ['unit'],
+            )
+
+            sh = find_program('sh', native: true, required: false)
+            if sh.found() and tput.found()
+                test(
+                    'wsap-ssh-test',
+                    sh,
+                    args: [
+                        files('tools/wsap_ssh_test.sh'),
+                        files('../assets/shell/wsap-ssh'),
+                    ],
+                    env: {'TMPDIR': meson.current_build_dir()},
+                    suite: ['unit'],
+                )
+            endif
+        endif
     endif
 endif
 
