@@ -90,7 +90,7 @@ meson compile -C build-dist install-targets
 meson dist -C build-dist
 ```
 
-Use `-Disa=` on other CPU architectures, and `--prefix=/usr/local` on macOS. `-Ddev_paths=false` keeps the app from searching the source and build trees of the build machine for themes, fonts, and terminfo. `--force-fallback-for=accesskit-c` builds the pinned AccessKit, so the package does not depend on a system library.
+Use `-Disa=` on other CPU architectures, and `--prefix=/usr/local` on macOS. `-Ddev_paths=false` prevents the application from searching the source and build trees of the build machine for themes, fonts, shell integration scripts, and terminfo. `--force-fallback-for=accesskit-c` builds the pinned AccessKit, so the package does not depend on a system library.
 
 The macOS package contains the libraries of the build machine. Its minimum macOS version is the newest one that any of these libraries requires, and `make dist` prints it. Homebrew builds its libraries for the macOS version that it runs on, so a package for an older version needs libraries that are built for that version.
 
@@ -150,13 +150,18 @@ On macOS, start `wsap_term.app` or the installed `wsap_term` launcher.
 | Under `$HOME` | `~/Applications`. |
 | Other prefixes | `/Applications`. |
 
-To install terminfo for all users on Linux:
+A per-user install places compiled terminfo entries under the install prefix, and `wsap_term` exports `TERMINFO` so child shells resolve `TERM=xterm-wsap-256color`. Commands that clear the environment, such as `sudo`, `su -`, and container runtimes, drop `TERMINFO` and cannot find a per-user entry. Install the terminfo entries system-wide on Linux so root and other users can resolve them:
 
 ```sh
 sudo ~/.local/bin/install-terminfo.sh
 ```
 
-Use your install prefix if it differs from `~/.local`.
+Use your install prefix if it differs from `~/.local`. Without a system-wide installation, pass `TERMINFO` explicitly for a single command:
+
+```sh
+sudo TERMINFO="$TERMINFO" htop
+```
+
 Remove installed files with `meson compile -C BUILD_DIR uninstall`.
 
 ## macOS updates

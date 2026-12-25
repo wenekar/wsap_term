@@ -86,6 +86,7 @@ if dev_paths
     dev_args += [
         '-DWSAP_DEV_THEMES_DIR="' + (meson.project_source_root() / 'assets' / 'themes') + '"',
         '-DWSAP_DEV_FONTS_DIR="' + (meson.project_source_root() / 'assets' / 'fonts') + '"',
+        '-DWSAP_DEV_SHELL_DIR="' + (meson.project_source_root() / 'assets' / 'shell') + '"',
     ]
 endif
 add_project_arguments(dev_args, language: project_languages)
@@ -375,9 +376,14 @@ if get_option('install_shell')
         install_mode: 'rwxr-xr-x',
     )
     install_data(
+        'assets/shell/bashrc',
         'assets/shell/wsap-ssh.fish',
         'assets/shell/wsap-ssh.sh',
         install_dir: get_option('datadir') / 'wsap_term' / 'shell',
+    )
+    install_data(
+        'assets/shell/zsh/.zshenv',
+        install_dir: get_option('datadir') / 'wsap_term' / 'shell' / 'zsh',
     )
 endif
 # The binary links wui_tk, yasl, accesskit, and the embedded font data,

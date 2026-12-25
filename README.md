@@ -33,6 +33,18 @@ meson compile -C build
 | List command-line options | `wsap_term --help` |
 | Set up terminal capabilities on a remote host | [SSH guide](docs/ssh.md) |
 
+### Modified keys in Vim, Emacs, and tmux
+
+`wsap_term` supports both the Kitty keyboard protocol and xterm `modifyOtherKeys`. With the default `TERM=xterm-wsap-256color`, Vim enables `modifyOtherKeys` and Emacs loads `term/xterm.el` automatically.
+
+| Application | Setting | Purpose |
+|---|---|---|
+| Vim | `set keyprotocol^=wsap:kitty` | Selects the Kitty keyboard protocol |
+| Emacs | `(add-to-list 'term-file-aliases '("wsap_term" . "xterm"))` | Loads `term/xterm.el` when `TERM` starts with `wsap_term` |
+| tmux | `set -s extended-keys on` | Enables extended-key forwarding inside tmux |
+
+Use `^=` rather than `+=` in Vim because Vim applies the first matching entry in `keyprotocol`, and `xterm:mok2` otherwise matches `xterm-wsap-256color` first. Emacs requires the alias only when `TERM` is set to a `wsap_term*` name rather than `xterm-wsap-256color`.
+
 ## Development
 
 **Test suite.** Run `meson test -C build --print-errorlogs`.

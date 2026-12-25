@@ -1,150 +1,121 @@
 #!/bin/sh
-set -u
+# Runs ssh with a TERM that the remote host resolves. docs/ssh.md describes the behavior.
+# A session that does not open a remote terminal runs ssh with unchanged arguments.
 
-SSH=${WSAP_SSH_BIN:-ssh}
-TI_NAME=${WSAP_SSH_TERM:-xterm-ghostty}
-FALLBACK_TERM=xterm-256color
-CACHE_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/wsap_term
-CACHE=$CACHE_DIR/ssh-hosts
+term=${WSAP_SSH_TERM:-xterm-wsap-256color}
+fallback=xterm-256color
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/wsap_term/ssh
+user='' host='' port='' tty='' route='' socket='' command='' skip='' no_command='' no_share=''
 
-case "${TERM:-}" in
-    wsap_term*|xterm-ghostty*|ghostty*) ;;
-    *) exec "$SSH" "$@" ;;
+case ${WSAP_SSH:-1}:${TERM:-} in
+    0:*) exec ssh "$@" ;;
+    *:wsap_term* | *:xterm-wsap* | *:xterm-ghostty) ;;
+    *) exec ssh "$@" ;;
 esac
-[ "${WSAP_SSH:-1}" = 0 ] && exec "$SSH" "$@"
-[ $# -gt 0 ] || exec "$SSH" "$@"
 
-shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-
-takes_arg() {
-    case $1 in
-        B|b|c|D|E|e|F|I|i|J|L|l|m|O|o|P|p|Q|R|S|W|w) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-dest=
-nconn=0
-i=0
-skip=0
-for arg do
-    i=$((i + 1))
-    if [ "$skip" = 1 ]; then skip=0; continue; fi
-    case $arg in
-    -?*)
-        rest=${arg#-}
-        while [ -n "$rest" ]; do
-            ch=${rest%"${rest#?}"}
-            rest=${rest#?}
-            if takes_arg "$ch"; then
-                [ -z "$rest" ] && skip=1
-                break
-            fi
+# Sets "before" to the number of arguments that precede the remote command.
+# Fails when an option rules out a terminal session or when ssh would reject the arguments.
+count_arguments() {
+    total=$#
+    for part in before_host after_host; do
+        OPTIND=1
+        while getopts :1246ACGKMNTVXYZafgknqstvxyB:D:E:F:I:J:L:O:P:Q:R:S:W:b:c:e:i:l:m:o:p:w: option; do
+            case $option in [GNOQVWZfns:?]) return 1 ;; esac
         done
-        ;;
-    *)
-        dest=$arg
-        nconn=$i
-        break
-        ;;
-    esac
-done
-
-[ -n "$dest" ] || exec "$SSH" "$@"
-[ $# -gt "$nconn" ] && has_cmd=1 || has_cmd=0
-
-conn=
-i=0
-for arg do
-    i=$((i + 1))
-    [ "$i" -le "$nconn" ] || break
-    conn="$conn $(shq "$arg")"
-done
-
-read_ti_file() {
-    [ -n "${1:-}" ] && [ -r "$1" ] && cat "$1"
+        shift $((OPTIND - 1))
+        if [ $part = before_host ]; then
+            [ $# -gt 0 ] || return 1
+            shift
+        fi
+    done
+    before=$((total - $#))
 }
 
-ti_src=$(infocmp -x "$TI_NAME" 2>/dev/null) || ti_src=
-if [ -z "$ti_src" ]; then
-    ti_src=$(infocmp -x wsap_term 2>/dev/null) || ti_src=
-fi
-if [ -z "$ti_src" ]; then
-    self_dir=$(dirname "$0")
-    ti_src=$(read_ti_file "${WSAP_SSH_TERMINFO_SRC:-}")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "$self_dir/../share/terminfo/$TI_NAME.terminfo")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "$self_dir/../terminfo/$TI_NAME.terminfo")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "$self_dir/../share/wsap_term/terminfo/wsap_term.terminfo")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "$self_dir/../terminfo/wsap_term.terminfo")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "/usr/local/share/terminfo/$TI_NAME.terminfo")
-    [ -n "$ti_src" ] || ti_src=$(read_ti_file "/usr/share/terminfo/$TI_NAME.terminfo")
-fi
+# Connects once, installs the entry in ~/.terminfo, and prints a mark for each step that worked.
+# The entry travels in the command: a forced command would read it from stdin as its own input.
+install_entry() {
+    i=0
+    for arg do
+        shift
+        i=$((i + 1))
+        [ $i -gt $before ] || [ "$arg" = -- ] || set -- "$@" "$arg"
+    done
+    # tic from ncurses 5.7 requires a file and reads the complete first line as the name.
+    # The mark differs from the text in the command, because some hosts echo a rejected command.
+    script='f=~/.terminfo/$$; { command -v tic && mkdir -p ~/.terminfo && printf "%s|wsap_term,\n\t%s\n" "$0" "$1" >"$f"'
+    script="$script"' && tic -x -o ~/.terminfo "$f"; rm -f "$f"; tput -T "$0" clear; } >/dev/null 2>&1'
+    script="$script"' && printf "wsap-ssh:%s\n" installed'
+    # A forced command that never ends would block the session, so 15 silent seconds end the connection.
+    # A master that later sessions share must not receive this limit.
+    [ -n "$socket" ] || set -- -oServerAliveInterval=15 -oServerAliveCountMax=0 "$@"
+    command ssh -o ClearAllForwardings=yes -o PermitLocalCommand=yes -o 'LocalCommand=echo wsap-ssh:connected' \
+        $no_command "$@" $no_share -T "sh -c '$script' $term '$entry'" </dev/null
+}
 
-id=$(eval "$SSH -G $conn" 2>/dev/null | awk '
-    $1 == "user" { u = $2 }
-    $1 == "hostname" { h = $2 }
-    $1 == "port" { p = $2 }
-    END { print u "@" h ":" p }')
-[ "$id" = "@:" ] && id=$dest
-key="$id $(printf '%s' "$ti_src" | cksum | cut -d" " -f1)"
+# Sets TERM to $term when the host resolves it, and to $fallback otherwise.
+# Queries each host once and caches the result for 30 days, or until the entry or route changes.
+choose_term() {
+    # Capabilities without the name header. Removing newlines, single quotes, "!", and "\\"
+    # preserves the quoted argument across login shells.
+    entry=$(infocmp -x "$TERM" 2>/dev/null | sed -e '/^[^[:space:]]/d' \
+        -e 's/\\\\/\\134/g' -e "s/'/\\\\047/g" -e 's/!/\\041/g' | tr -d '\n\t')
+    TERM=$fallback
+    [ -n "$entry" ] || return
+    stamp=$(printf %s "$term$entry$route" | cksum)
+    find "$cache" -type f -mtime +29 -exec rm -f {} + 2>/dev/null
+    { read -r cached cached_stamp <"$cache/$user@$host:$port"; } 2>/dev/null
+    if [ "$cached_stamp" = "$stamp" ]; then
+        TERM=$cached
+        return
+    fi
 
-term=$TI_NAME
-need_push=1
-[ "${WSAP_SSH_TERMINFO:-1}" = 0 ] && need_push=0
-[ -n "$ti_src" ] || need_push=0
-if [ "$need_push" = 1 ] && [ -f "$CACHE" ] && grep -qxF "$key" "$CACHE" 2>/dev/null; then
-    need_push=0
-fi
-
-ctl=
-if [ "$need_push" = 1 ] || [ "${WSAP_SSH_SETUP_RC:-0}" = 1 ]; then
-    ctl=${XDG_RUNTIME_DIR:-/tmp}/wsap-ssh-$$
-    conn="-o ControlMaster=auto -o ControlPath=$(shq "$ctl") -o ControlPersist=30 $conn"
-fi
-
-if [ "$need_push" = 1 ]; then
-    push='mkdir -p "$HOME/.terminfo" && exec tic -x -o "$HOME/.terminfo" - >/dev/null 2>&1'
-    if printf '%s\n' "$ti_src" | eval "$SSH -T $conn $(shq "$push")"; then
-        mkdir -p "$CACHE_DIR"
-        printf '%s\n' "$key" >> "$CACHE"
+    reply=$(install_entry "$@")
+    case $?:$reply in
+        *wsap-ssh:installed*) TERM=$term ;;
+        255:*wsap-ssh:connected*) ;;
+        # The connection failed. A second attempt would repeat ssh messages, prompts, and timeouts.
+        # A client of a shared connection does not print a mark, and its host can refuse the command.
+        255:*) [ -S "$socket" ] || exit 255 ;;
+    esac
+    if [ "$TERM" = "$term" ]; then
+        printf 'wsap-ssh: installed the terminfo entry %s on %s@%s\n' "$term" "$user" "$host" >&2
     else
-        printf 'wsap-ssh: terminfo install failed on %s, using %s\n' \
-            "$dest" "$FALLBACK_TERM" >&2
-        term=$FALLBACK_TERM
+        printf 'wsap-ssh: %s@%s does not resolve %s. TERM is %s.\n' "$user" "$host" "$term" "$TERM" >&2
     fi
-elif [ -n "$ti_src" ] && [ "${WSAP_SSH_TERMINFO:-1}" != 0 ]; then
-    :
-else
-    term=$FALLBACK_TERM
-    if [ -z "$ti_src" ] && [ "${WSAP_SSH_TERMINFO:-1}" != 0 ]; then
-        printf 'wsap-ssh: no %s terminfo found locally, using %s (install it with %s, or point WSAP_SSH_TERMINFO_SRC at %s.terminfo)\n' \
-            "$TI_NAME" "$FALLBACK_TERM" "meson install" "$TI_NAME" >&2
-    fi
-fi
+    (umask 077 && mkdir -p "$cache" && printf '%s %s\n' "$TERM" "$stamp" >"$cache/$user@$host:$port") 2>/dev/null
+}
 
-if [ "${WSAP_SSH_SETUP_RC:-0}" = 1 ]; then
-    rc_cmd='for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
-                [ -f "$rc" ] || continue
-                grep -q WSAP_COLORTERM "$rc" && continue
-                printf "\nexport COLORTERM=truecolor  # WSAP_COLORTERM\n" >> "$rc"
-            done
-            f="$HOME/.config/fish/config.fish"
-            if [ -f "$f" ] && ! grep -q WSAP_COLORTERM "$f"; then
-                printf "\nset -gx COLORTERM truecolor  # WSAP_COLORTERM\n" >> "$f"
-            fi'
-    eval "$SSH -T $conn $(shq "$rc_cmd")" || \
-        printf 'wsap-ssh: could not update remote shell rc on %s\n' "$dest" >&2
-fi
+count_arguments "$@" || exec ssh "$@"
+[ "$before" = $# ] || command=yes
+# A here-document would require a temporary file in some shells.
+IFS='
+'
+set -f
+for line in $(command ssh -G "$@" 2>/dev/null); do
+    case $line in
+        'user '*) user=${line#* } ;;
+        'hostname '*) host=${line#* } ;;
+        'port '*) port=${line#* } ;;
+        'requesttty '*) tty=${line#* } ;;
+        'controlpath '*) socket=${line#* } ;;
+        'proxyjump '* | 'proxycommand '* | 'hostkeyalias '*) route=$route$line ;;
+        'remotecommand '*) command=yes no_command=-oRemoteCommand=none ;;
+        # A shared connection would replace the session master or suppress its LocalCommand.
+        'controlmaster true' | 'controlmaster ask' | 'permitlocalcommand yes') no_share=-Snone ;;
+        'sessiontype '[!d]* | 'stdinnull yes' | 'forkafterauthentication yes' | 'setenv TERM='*) skip=yes ;;
+    esac
+done
+unset IFS
+set +f
 
-conn="-o SendEnv=COLORTERM -o SendEnv=TERM_PROGRAM -o SetEnv=COLORTERM=truecolor -o SetEnv=TERM_PROGRAM=wsap_term $conn"
+# Match ssh PTY rules: a remote command requires -t, and without a local terminal only -tt allocates one.
+[ "$tty$command" = auto ] && tty=true
+[ "$tty" = true ] && [ -t 0 ] && tty=force
+[ "$tty$skip" = force ] || exec ssh "$@"
 
-if [ "${WSAP_SSH_FORCE_ENV:-0}" = 1 ] && [ "$has_cmd" = 0 ] && [ -t 0 ]; then
-    exec env TERM="$term" COLORTERM="${COLORTERM:-truecolor}" sh -c \
-        "exec $SSH -t $conn 'exec env COLORTERM=truecolor \${SHELL:-/bin/sh} -l'"
-fi
-
-shift "$nconn"
-cmd=
-for arg do cmd="$cmd $(shq "$arg")"; done
-exec env TERM="$term" COLORTERM="${COLORTERM:-truecolor}" sh -c \
-    "exec $SSH $conn $cmd"
+case $term in
+    wsap_term* | xterm-wsap* | xterm-ghostty) choose_term "$@" ;;
+    *) TERM=$term ;;
+esac
+export TERM
+exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"

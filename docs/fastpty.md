@@ -4,7 +4,7 @@ This guide explains how `wsap_term` routes child output through the PTY and the 
 
 ## Unicode environment
 
-Child shells receive `TERM=wsap_term-256color` and `TERM_PROGRAM=wsap_term`.
+Child shells receive `TERM=xterm-wsap-256color` (or `TERM=xterm-256color` if no compiled terminfo entry is available) and `TERM_PROGRAM=wsap_term`.
 They also receive `UNICODE_VERSION=18.0.0`.
 The property-table version of the terminal sets `UNICODE_VERSION`.
 The terminal exports `COLORTERM=truecolor` for direct truecolor detection.

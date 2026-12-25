@@ -108,7 +108,7 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
     if wsap_ssh.is_file():
         shutil.copy2(wsap_ssh, bin_dir / "wsap-ssh")
 
-    # install-terminfo.sh and wsap-ssh read the terminfo source at run time.
+    # install-terminfo.sh compiles the terminfo source at run time.
     terminfo = repo_root / "assets" / "terminfo"
     installer = bin_dir / "install-terminfo.sh"
     shutil.copy2(terminfo / "install-terminfo.sh", installer)
@@ -149,8 +149,14 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
     if shell_src.is_dir():
         shell_dest = share_dir / "wsap_term" / "shell"
         shell_dest.mkdir(parents=True, exist_ok=True)
-        for f in (shell_src / "wsap-ssh.sh", shell_src / "wsap-ssh.fish"):
-            if f.is_file():
-                shutil.copy2(f, shell_dest / f.name)
+        for rel in ("wsap-ssh.sh", "wsap-ssh.fish", "bashrc", "zsh/.zshenv"):
+            src_file = shell_src / rel
+            if src_file.is_file():
+                dest_file = shell_dest / rel
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dest_file)
 
+    # wsap_term exports the private directory as TERMINFO. sudo and other
+    # programs that drop the environment search the shared directory.
+    compile_terminfo(repo_root, terminfo_dest)
     compile_terminfo(repo_root, share_dir / "terminfo")

@@ -14,92 +14,60 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define WSAP_TERMINFO_NAME "wsap_term-256color"
+#define WSAP_TERMINFO_NAME "xterm-wsap-256color"
 #define WSAP_TERM_FALLBACK "xterm-256color"
 #define DEFAULT_PATH "/bin:/usr/bin"
 
 extern char **environ;
 
-static void ti_strcat(char *out, size_t n, const char *s)
+static bool terminfo_dir_has(const char *dir, const char *name)
 {
-    size_t len = strlen(out);
-    if (len + 1 < n)
-        snprintf(out + len, n - len, "%s", s);
-}
-
-static void terminfo_dirs(char *out, size_t n)
-{
-    out[0] = '\0';
-#ifdef WSAP_DEV_TERMINFO_DIR
-    ti_strcat(out, n, WSAP_DEV_TERMINFO_DIR ":");
-#endif
-    const char *existing = getenv("TERMINFO_DIRS");
-    if (existing && existing[0]) {
-        ti_strcat(out, n, existing);
-        ti_strcat(out, n, ":");
-    }
-    char bundle_dir[4096];
-    if (wui_tk_platform_resource_dir(bundle_dir, sizeof(bundle_dir)) == 0) {
-        ti_strcat(out, n, bundle_dir);
-        ti_strcat(out, n, "/terminfo:");
-    }
-#ifdef WSAP_DATADIR
-    ti_strcat(out, n, WSAP_DATADIR "/terminfo:");
-#endif
-    const char *home = wui_tk_proc_home_dir();
-    if (home && home[0]) {
-        ti_strcat(out, n, home);
-        ti_strcat(out, n, "/.local/share/terminfo:");
-    }
-    ti_strcat(out, n, "/etc/terminfo:/lib/terminfo:/usr/share/terminfo"
-                      ":/usr/local/share/terminfo:");
-}
-
-static bool ti_db_has(const char *dir, size_t len, const char *name)
-{
-    if (!len || len > 4096)
-        return false;
     char path[4096 + 64];
-    snprintf(path, sizeof(path), "%.*s/%02x/%s", (int)len, dir,
-             (unsigned char)name[0], name);
-    if (access(path, R_OK) == 0)
+    int w = snprintf(path, sizeof(path), "%s/%c/%s", dir, name[0], name);
+    if (w > 0 && (size_t)w < sizeof(path) && access(path, R_OK) == 0)
         return true;
-    snprintf(path, sizeof(path), "%.*s/%c/%s", (int)len, dir, name[0], name);
-    return access(path, R_OK) == 0;
+    /* tic uses a two-digit hex subdirectory on case-insensitive file systems. */
+    w = snprintf(path, sizeof(path), "%s/%02x/%s", dir,
+                 (unsigned char)name[0], name);
+    return w > 0 && (size_t)w < sizeof(path) && access(path, R_OK) == 0;
 }
 
-static bool terminfo_resolves(const char *name, const char *dirs)
+static bool shipped_terminfo_dir(char *out, size_t n)
 {
-    const char *ti = getenv("TERMINFO");
-    if (ti && ti[0] && ti_db_has(ti, strlen(ti), name))
-        return true;
-    const char *home = wui_tk_proc_home_dir();
-    if (home && home[0]) {
-        char user_db[4096];
-        int w = snprintf(user_db, sizeof(user_db), "%s/.terminfo", home);
-        if (w > 0 && (size_t)w < sizeof(user_db) &&
-            ti_db_has(user_db, (size_t)w, name))
+    char bundle[4096];
+    if (wui_tk_platform_resource_dir(bundle, sizeof(bundle)) != 0)
+        bundle[0] = '\0';
+    const char *const dirs[][2] = {
+#ifdef WSAP_DEV_TERMINFO_DIR
+        { WSAP_DEV_TERMINFO_DIR, "" },
+#endif
+        { bundle, "/terminfo" },
+#ifdef WSAP_DATADIR
+        { WSAP_DATADIR, "/wsap_term/terminfo" },
+#endif
+    };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (!dirs[i][0][0])
+            continue;
+        int w = snprintf(out, n, "%s%s", dirs[i][0], dirs[i][1]);
+        if (w > 0 && (size_t)w < n && terminfo_dir_has(out, WSAP_TERMINFO_NAME))
             return true;
-    }
-    for (const char *p = dirs; p && *p;) {
-        const char *colon = strchr(p, ':');
-        size_t len = colon ? (size_t)(colon - p) : strlen(p);
-        if (ti_db_has(p, len, name))
-            return true;
-        if (!colon)
-            break;
-        p = colon + 1;
     }
     return false;
 }
 
 static void set_terminal_env(struct pty_env *env, const char *preferred_locale)
 {
-    char ti_dirs[16384];
-    terminfo_dirs(ti_dirs, sizeof(ti_dirs));
-    pty_env_set(env, "TERMINFO_DIRS", ti_dirs);
-    pty_env_set(env, "TERM", terminfo_resolves(WSAP_TERMINFO_NAME, ti_dirs)
-                                 ? WSAP_TERMINFO_NAME : WSAP_TERM_FALLBACK);
+    char terminfo[4096];
+    if (shipped_terminfo_dir(terminfo, sizeof(terminfo))) {
+        /* ncurses searches TERMINFO before ~/.terminfo and system directories,
+         * so a stale user copy cannot shadow the shipped entry while other
+         * terminal descriptions remain reachable in the default search path. */
+        pty_env_set(env, "TERMINFO", terminfo);
+        pty_env_set(env, "TERM", WSAP_TERMINFO_NAME);
+    } else {
+        pty_env_set(env, "TERM", WSAP_TERM_FALLBACK);
+    }
     pty_env_set(env, "COLORTERM", "truecolor");
     pty_env_set(env, "TERM_PROGRAM", "wsap_term");
     pty_env_unset(env, "TERM_PROGRAM_VERSION");
@@ -277,6 +245,167 @@ int pty_plan_init(struct pty_plan *plan, const struct pty_spec *spec)
     return 0;
 }
 
+static bool shipped_shell_dir(char *out, size_t n, const char *probe,
+                              bool *from_bundle)
+{
+    char bundle[4096];
+    if (wui_tk_platform_resource_dir(bundle, sizeof(bundle)) != 0)
+        bundle[0] = '\0';
+    const struct {
+        const char *base;
+        const char *suffix;
+        bool is_bundle;
+    } dirs[] = {
+#ifdef WSAP_DEV_SHELL_DIR
+        { WSAP_DEV_SHELL_DIR, "", false },
+#endif
+        { bundle, "/shell", true },
+#ifdef WSAP_DATADIR
+        { WSAP_DATADIR, "/wsap_term/shell", false },
+#endif
+    };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (!dirs[i].base[0])
+            continue;
+        int w = snprintf(out, n, "%s%s", dirs[i].base, dirs[i].suffix);
+        if (w <= 0 || (size_t)w >= n)
+            continue;
+        /* Probe a shipped file rather than directory execute permission,
+         * because an empty install directory can exist without scripts. */
+        char file[4096 + 64];
+        int fw = snprintf(file, sizeof(file), "%s/%s", out, probe);
+        if (fw > 0 && (size_t)fw < sizeof(file) && access(file, R_OK) == 0) {
+            *from_bundle = dirs[i].is_bundle;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool path_contains(const char *path, const char *dir)
+{
+    size_t dlen = strlen(dir);
+    for (const char *p = path; p && *p;) {
+        const char *colon = strchr(p, ':');
+        size_t len = colon ? (size_t)(colon - p) : strlen(p);
+        if (len == dlen && !memcmp(p, dir, dlen))
+            return true;
+        if (!colon)
+            break;
+        p = colon + 1;
+    }
+    return false;
+}
+
+static void append_path_dir(struct pty_env *env, const char *dir)
+{
+    const char *existing = pty_env_get(env, "PATH");
+    if (existing && path_contains(existing, dir))
+        return;
+    const char *base = (existing && existing[0]) ? existing : DEFAULT_PATH;
+    size_t blen = strlen(base), dlen = strlen(dir);
+    char *combined = malloc(blen + 1 + dlen + 1);
+    if (!combined) {
+        env->failed = true;
+        return;
+    }
+    memcpy(combined, base, blen);
+    combined[blen] = ':';
+    memcpy(combined + blen + 1, dir, dlen + 1);
+    pty_env_set(env, "PATH", combined);
+    free(combined);
+}
+
+static void load_shell_functions(struct pty_plan *plan)
+{
+    /* Commands with arguments stay unchanged because their flags can conflict
+     * with injected startup options. */
+    if (plan->argv[1])
+        return;
+    const char *slash = strrchr(plan->argv[0], '/');
+    const char *name = slash ? slash + 1 : plan->argv[0];
+    bool is_bash = !strcmp(name, "bash");
+    bool is_zsh = !strcmp(name, "zsh");
+    bool is_fish = !strcmp(name, "fish");
+    if (!is_bash && !is_zsh && !is_fish)
+        return;
+
+    const char *probe = is_bash ? "bashrc"
+                        : is_zsh ? "zsh/.zshenv" : "wsap-ssh.fish";
+    char dir[4096];
+    bool from_bundle = false;
+    if (!shipped_shell_dir(dir, sizeof(dir), probe, &from_bundle))
+        return;
+
+    /* The macOS app bundle keeps wsap-ssh inside Resources/shell, which is not
+     * on the default system PATH. */
+    if (from_bundle)
+        append_path_dir(&plan->env, dir);
+
+    if (is_zsh) {
+        char zdot[4096 + 8];
+        int w = snprintf(zdot, sizeof(zdot), "%s/zsh", dir);
+        if (w <= 0 || (size_t)w >= sizeof(zdot))
+            return;
+        const char *user_dir = pty_env_get(&plan->env, "ZDOTDIR");
+        if (user_dir)
+            pty_env_set(&plan->env, "WSAP_ZDOTDIR", user_dir);
+        else
+            pty_env_unset(&plan->env, "WSAP_ZDOTDIR");
+        pty_env_set(&plan->env, "ZDOTDIR", zdot);
+        return;
+    }
+
+    size_t a0_len = strlen(plan->argv[0]) + 1;
+    size_t dlen = strlen(dir);
+    size_t arg2_len = 0;
+    if (is_bash) {
+        arg2_len = dlen + sizeof("/bashrc");
+    } else {
+        static const char prefix[] = "functions -q ssh || source '";
+        static const char suffix[] = "/wsap-ssh.fish'";
+        size_t extra = 0;
+        for (const char *p = dir; *p; p++)
+            if (*p == '\'' || *p == '\\')
+                extra++;
+        arg2_len = (sizeof(prefix) - 1) + dlen + extra + sizeof(suffix);
+    }
+
+    char *argbuf = malloc(a0_len + arg2_len);
+    char **argv = malloc(4 * sizeof(*argv));
+    if (!argbuf || !argv) {
+        free(argbuf);
+        free(argv);
+        plan->env.failed = true;
+        return;
+    }
+    memcpy(argbuf, plan->argv[0], a0_len);
+    char *dst = argbuf + a0_len;
+    if (is_bash) {
+        memcpy(dst, dir, dlen);
+        memcpy(dst + dlen, "/bashrc", sizeof("/bashrc"));
+    } else {
+        static const char prefix[] = "functions -q ssh || source '";
+        static const char suffix[] = "/wsap-ssh.fish'";
+        memcpy(dst, prefix, sizeof(prefix) - 1);
+        dst += sizeof(prefix) - 1;
+        for (const char *p = dir; *p; p++) {
+            if (*p == '\'' || *p == '\\')
+                *dst++ = '\\';
+            *dst++ = *p;
+        }
+        memcpy(dst, suffix, sizeof(suffix));
+    }
+    argv[0] = argbuf;
+    argv[1] = is_bash ? (char *)"--rcfile" : (char *)"-C";
+    argv[2] = argbuf + a0_len;
+    argv[3] = NULL;
+    free(plan->argbuf);
+    free(plan->argv);
+    plan->argbuf = argbuf;
+    plan->argv = argv;
+}
+
 int pty_plan_env(struct pty_plan *plan, const struct pty_spec *spec,
                  int slave_fd, int pipe_wr, const char *sync_name)
 {
@@ -284,8 +413,9 @@ int pty_plan_env(struct pty_plan *plan, const struct pty_spec *spec,
     pty_env_init(env, environ);
     set_terminal_env(env, spec ? spec->locale : NULL);
     set_transport_env(env, slave_fd, pipe_wr, sync_name);
-    for (size_t i = 0; spec->env && spec->env[i]; i++)
+    for (size_t i = 0; spec && spec->env && spec->env[i]; i++)
         pty_env_put(env, spec->env[i]);
+    load_shell_functions(plan);
     if (env->failed)
         return -1;
 

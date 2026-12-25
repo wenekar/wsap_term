@@ -125,9 +125,11 @@ def install_terminfo(
         return 0
 
     data_root = datadir if datadir.is_absolute() else ctx.prefix / datadir
-    dest = ctx.install_path(data_root / "terminfo")
-    if not _compile_terminfo(ctx, source, dest):
-        return 0
+    # wsap_term exports the private directory as TERMINFO. sudo and other
+    # programs that drop the environment search the shared directory.
+    for directory in (data_root / "wsap_term" / "terminfo", data_root / "terminfo"):
+        if not _compile_terminfo(ctx, source, ctx.install_path(directory)):
+            return 0
 
     if ctx.destdir or _is_root():
         return 0

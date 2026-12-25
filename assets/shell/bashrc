@@ -1,0 +1,8 @@
+# Bash reads this file in place of ~/.bashrc, so sourcing wsap-ssh.sh first lets
+# any ssh alias or function in ~/.bashrc take precedence.
+if [ -r "${BASH_SOURCE%/*}/wsap-ssh.sh" ]; then
+    . "${BASH_SOURCE%/*}/wsap-ssh.sh"
+fi
+if [ -r ~/.bashrc ]; then
+    . ~/.bashrc
+fi
