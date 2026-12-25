@@ -65,13 +65,10 @@ bool wsap_vtcore_b64_decode(const char *s, size_t n, char *out, size_t *out_len)
     return true;
 }
 
-#define WSAP_VTCORE_OSC52_MAX_PAYLOAD 102400
-#define WSAP_VTCORE_OSC52_MAX_ENCODED (((WSAP_VTCORE_OSC52_MAX_PAYLOAD + 2) / 3) * 4)
-
 void wsap_vtcore_osc52(struct wsap_vtcore *t, const char *params)
 {
     const char *sep = strchr(params, ';');
-    if (!sep || sep == params)
+    if (!sep)
         return;
     const char *pd = sep + 1;
     if (!strcmp(pd, "?") || !t->cb.clipboard)
@@ -80,24 +77,25 @@ void wsap_vtcore_osc52(struct wsap_vtcore *t, const char *params)
     char sel[64];
     if (sel_len >= sizeof(sel))
         return;
-    memcpy(sel, params, sel_len);
-    sel[sel_len] = '\0';
+    if (sel_len == 0) {
+        sel[0] = 'c';
+        sel[1] = '\0';
+    } else {
+        memcpy(sel, params, sel_len);
+        sel[sel_len] = '\0';
+    }
     if (!*pd) {
         t->cb.clipboard(t->cb.ud, sel, "", 0);
         return;
     }
     size_t enc_len = strlen(pd);
-    // A payload limit of 100 KiB (102400 bytes) bounds the decode buffer and
-    // the data handed to the clipboard callback while the terminal is locked.
-    if (enc_len > WSAP_VTCORE_OSC52_MAX_ENCODED)
-        return;
     char stack_buf[4096];
     size_t dec_cap = (enc_len / 4 + 1) * 3 + 1;
     char *dec = dec_cap <= sizeof(stack_buf) ? stack_buf : malloc(dec_cap);
     if (!dec)
         return;
     size_t dec_len;
-    if (wsap_vtcore_b64_decode(pd, enc_len, dec, &dec_len) && dec_len <= WSAP_VTCORE_OSC52_MAX_PAYLOAD) {
+    if (wsap_vtcore_b64_decode(pd, enc_len, dec, &dec_len)) {
         dec[dec_len] = '\0';
         t->cb.clipboard(t->cb.ud, sel, dec, dec_len);
     }

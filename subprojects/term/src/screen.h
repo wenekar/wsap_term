@@ -51,19 +51,22 @@ static inline bool screen_has_history(const struct wsap_vtcore *t)
     return !t->alternate && t->hist.line_limit > 0;
 }
 
+/* Returns a unique terminal serial number for snapshot row keys. Assigning a
+ * new serial invalidates all previously cached row keys for that terminal. */
+uint64_t wsap_vtcore_next_serial(void);
+
+static inline void sync_lr_partial(struct wsap_vtcore *t)
+{
+    t->lr_partial = t->lr_margin_mode &&
+                    (t->left_margin > 0 || t->right_margin < t->cols - 1);
+}
+
 static inline void reset_margins(struct wsap_vtcore *t)
 {
     t->scroll_top = t->left_margin = 0;
     t->scroll_bottom = t->rows - 1;
     t->right_margin = t->cols - 1;
-}
-
-/* True when DECLRMM is set and the margins do not span the full width. Only
- * then must a scroll keep the cells outside the margins in place.
- */
-static inline bool lr_margins_partial(const struct wsap_vtcore *t)
-{
-    return t->lr_margin_mode && (t->left_margin > 0 || t->right_margin < t->cols - 1);
+    sync_lr_partial(t);
 }
 
 /* True when column x is inside the left and right margins. Without DECLRMM,

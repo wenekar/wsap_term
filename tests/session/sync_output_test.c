@@ -38,9 +38,7 @@ static uint64_t now_ms(void)
 
 static void read_row(struct watch *w, char *out, size_t size)
 {
-    /* Use wsap_vtcore_snapshot_update() while wsap_vtcore_snapshot_update_frame()
-     * does not yet exist on HEAD. */
-    assert(wsap_vtcore_snapshot_update(w->frame, w->session->term));
+    assert(wsap_vtcore_snapshot_update_frame(w->frame, w->session->term));
     const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(w->frame, 0);
     size_t n = 0;
     for (size_t x = 0; x + 1 < size; x++)
@@ -191,10 +189,12 @@ int main(void)
         "printf '" SYNC_SET SCREEN_HOME "n%d" SYNC_RESET SYNC_SET SCREEN_HOME "x' $i; "
         "sleep .2; i=$((i+1)); done; "
         "printf '" SCREEN_HOME "done" SYNC_RESET "'");
-    if (w.n_draws < 8 || !shown_at(&w, "done")) {
+    if (w.n_draws < 8 || !shown_at(&w, "done") || shown_at(&w, "x") ||
+        !shown_at(&w, "n0") || !shown_at(&w, "n7")) {
         fprintf(stderr,
-                "FAIL boundary-7 back-to-back-frames (draws=%d, done=%llu)\n",
-                w.n_draws, (unsigned long long)shown_at(&w, "done"));
+                "FAIL boundary-7 back-to-back-frames (draws=%d, done=%llu, x=%llu)\n",
+                w.n_draws, (unsigned long long)shown_at(&w, "done"),
+                (unsigned long long)shown_at(&w, "x"));
         dump_draws("back to back", &w);
         failures++;
     }

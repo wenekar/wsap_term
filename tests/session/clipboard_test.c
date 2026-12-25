@@ -19,16 +19,24 @@ enum { LARGE_CLIP_BYTES = 128 * 1024 };
 struct clip_watch {
     struct yasl_loop *loop;
     char *text;
+    char *primary_text;
     unsigned calls;
+    unsigned primary_calls;
     bool exited;
 };
 
-static void on_clipboard(void *ud, const char *text)
+static void on_clipboard(void *ud, const char *text, bool primary)
 {
     struct clip_watch *w = ud;
-    w->calls++;
-    free(w->text);
-    w->text = text ? strdup(text) : NULL;
+    if (primary) {
+        w->primary_calls++;
+        free(w->primary_text);
+        w->primary_text = text ? strdup(text) : NULL;
+    } else {
+        w->calls++;
+        free(w->text);
+        w->text = text ? strdup(text) : NULL;
+    }
 }
 
 static void on_exited(void *ud)
@@ -128,22 +136,73 @@ int main(void)
 
     static const char explicit_c[] = "\033]52;c;aGVsbG8=\007";
     struct clip_watch w = run_payload(explicit_c, sizeof(explicit_c) - 1);
-    if (w.calls != 1 || !w.text || strcmp(w.text, "hello") != 0) {
-        fprintf(stderr, "FAIL clipboard explicit c: calls=%u text=\"%s\"\n",
-                w.calls, w.text ? w.text : "(null)");
+    if (w.calls != 1 || w.primary_calls != 0 || !w.text || strcmp(w.text, "hello") != 0) {
+        fprintf(stderr, "FAIL clipboard explicit c: calls=%u primary=%u text=\"%s\"\n",
+                w.calls, w.primary_calls, w.text ? w.text : "(null)");
         failures++;
     }
     free(w.text);
+    free(w.primary_text);
 
     static const char empty_sel[] = "\033]52;;aGVsbG8=\007";
     w = run_payload(empty_sel, sizeof(empty_sel) - 1);
-    if (w.calls != 1 || !w.text || strcmp(w.text, "hello") != 0) {
+    if (w.calls != 1 || w.primary_calls != 0 || !w.text || strcmp(w.text, "hello") != 0) {
         fprintf(stderr,
-                "FAIL lead-2 empty-selection OSC 52: calls=%u text=\"%s\" (expected \"hello\")\n",
-                w.calls, w.text ? w.text : "(null)");
+                "FAIL lead-2 empty-selection OSC 52: calls=%u primary=%u text=\"%s\" (expected \"hello\")\n",
+                w.calls, w.primary_calls, w.text ? w.text : "(null)");
         failures++;
     }
     free(w.text);
+    free(w.primary_text);
+
+    static const char primary_p[] = "\033]52;p;cHJpbQ==\007";
+    w = run_payload(primary_p, sizeof(primary_p) - 1);
+    if (w.calls != 0 || w.primary_calls != 1 ||
+        !w.primary_text || strcmp(w.primary_text, "prim") != 0) {
+        fprintf(stderr,
+                "FAIL boundary-10 OSC 52 primary (p): calls=%u primary=%u text=\"%s\"\n",
+                w.calls, w.primary_calls, w.primary_text ? w.primary_text : "(null)");
+        failures++;
+    }
+    free(w.text);
+    free(w.primary_text);
+
+    static const char primary_s[] = "\033]52;s;c2Vs\007";
+    w = run_payload(primary_s, sizeof(primary_s) - 1);
+    if (w.calls != 0 || w.primary_calls != 1 ||
+        !w.primary_text || strcmp(w.primary_text, "sel") != 0) {
+        fprintf(stderr,
+                "FAIL boundary-10 OSC 52 primary (s): calls=%u primary=%u text=\"%s\"\n",
+                w.calls, w.primary_calls, w.primary_text ? w.primary_text : "(null)");
+        failures++;
+    }
+    free(w.text);
+    free(w.primary_text);
+
+    static const char both_pc[] = "\033]52;pc;Ym90aA==\007";
+    w = run_payload(both_pc, sizeof(both_pc) - 1);
+    if (w.calls != 1 || w.primary_calls != 1 ||
+        !w.text || strcmp(w.text, "both") != 0 ||
+        !w.primary_text || strcmp(w.primary_text, "both") != 0) {
+        fprintf(stderr,
+                "FAIL boundary-10 OSC 52 both (pc): calls=%u clip=\"%s\" primary=%u prim=\"%s\"\n",
+                w.calls, w.text ? w.text : "(null)",
+                w.primary_calls, w.primary_text ? w.primary_text : "(null)");
+        failures++;
+    }
+    free(w.text);
+    free(w.primary_text);
+
+    static const char ignored_q[] = "\033]52;q;aWdu\007";
+    w = run_payload(ignored_q, sizeof(ignored_q) - 1);
+    if (w.calls != 0 || w.primary_calls != 0) {
+        fprintf(stderr,
+                "FAIL boundary-10 OSC 52 ignored (q): calls=%u primary=%u\n",
+                w.calls, w.primary_calls);
+        failures++;
+    }
+    free(w.text);
+    free(w.primary_text);
 
     unsigned char *raw = malloc(LARGE_CLIP_BYTES);
     assert(raw);
@@ -163,7 +222,8 @@ int main(void)
 
     w = run_payload(seq, seq_len);
     free(seq);
-    bool large_ok = w.calls == 1 && w.text && strlen(w.text) == LARGE_CLIP_BYTES;
+    bool large_ok = w.calls == 1 && w.primary_calls == 0 && w.text &&
+                    strlen(w.text) == LARGE_CLIP_BYTES;
     for (size_t i = 0; large_ok && i < LARGE_CLIP_BYTES; i++) {
         if (w.text[i] != 'A')
             large_ok = false;
@@ -175,6 +235,7 @@ int main(void)
         failures++;
     }
     free(w.text);
+    free(w.primary_text);
 
     return failures ? 1 : 0;
 }

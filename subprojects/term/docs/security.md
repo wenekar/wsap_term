@@ -14,7 +14,7 @@ The host application must enforce all security boundaries.
 Follow these security rules in the host application:
 
 - Leave unused callbacks set to `NULL`.
-- Prompt users for permission before applying clipboard write requests.
+- Accept OSC 52 clipboard write requests without a prompt, and never reveal clipboard data in reply to OSC 52 read requests.
 - Treat clipboard payloads as raw byte spans that can contain `NUL` bytes.
 - Validate URI schemes before opening links. Never pass unvalidated links to a system shell.
 - Treat window titles, directory paths, and notifications as untrusted strings.
@@ -29,18 +29,21 @@ The parser enforces these implementation resource limits:
 
 | Resource | Maximum limit | Behavior on overflow |
 | --- | --- | --- |
-| Control string buffer | 16 MiB | Drops excess bytes. |
-| Decoded OSC 52 clipboard payload | 100 KiB | Discards oversized payload. |
-| Hyperlink URI length | 4096 bytes | Discards oversized URI. |
-| Extended style capacity | 8,191 link and underline color pairs | The core reclaims unused pairs before dropping a new style. |
-| Window title length | 4096 bytes | Truncates title to limit. |
-| Saved window title stack | 10 titles | Discards oldest saved title. |
-| Working directory path length | 4096 bytes | Discards oversized path. |
-| User variable name length | 255 bytes | Discards oversized variable. |
-| User variable value length | 4096 bytes | Discards oversized value. |
-| History mark table capacity | 65536 entries | Drops oldest history marks. |
-| Grapheme cluster size | 20 code points | Drops excess code points. |
-| Terminal column count | `WSAP_VTCORE_MAX_COLS` | Rejects resize and keeps old size. |
+| Control string buffer | 16 MiB (buffers above 64 KiB released on completion, cancellation, or reset) | Drops excess bytes |
+| Decoded OSC 52 clipboard payload | Bounded by the 16 MiB control string limit | Drops excess bytes in the control string |
+| Hyperlink URI length | 4,096 bytes | Discards oversized URI |
+| Extended style capacity | 8,191 link and underline color pairs | Sweeps unused pairs, then strips styles from the oldest closed history lines to free about 1,024 entries |
+| Window title length | 1,024 bytes | Strips C0, DEL, C1, and bidirectional controls and truncates at a UTF-8 boundary |
+| Saved window title stack | 10 titles | Discards oldest saved title |
+| Working directory path length | 4,096 bytes | Rejects relative paths, NUL/C0/DEL bytes, foreign hosts, and oversized paths while preserving the prior path |
+| Pointer shape name length | 64 bytes | Resets pointer shape to `NULL` |
+| XTGETTCAP reply length | 4,096 bytes (plus the final complete entry) | Stops adding entries without cutting a name or value |
+| Synchronized output frame (mode 2026) | 1 s host timeout (`wsap_vtcore_sync_end()`) | Host ends the open frame and displays pending output |
+| User variable name length | 255 bytes | Discards oversized variable |
+| User variable value length | 4,096 bytes | Discards oversized value |
+| History mark table capacity | 65,536 entries | Drops oldest history marks |
+| Grapheme cluster size | 20 code points | Drops excess code points |
+| Terminal column count | `WSAP_VTCORE_MAX_COLS` | Rejects resize and preserves prior size |
 
 These values represent internal implementation limits.
 They do not guarantee that the parser accepts every sequence up to that size.

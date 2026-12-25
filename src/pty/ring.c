@@ -27,6 +27,11 @@
  * hundreds of times a second in a flood. A burst that stops sooner wakes the
  * loop thread at once. */
 #define PTY_WAKE_BYTES (32u * 1024u)
+/* Per-pass byte budget for one source before polling the other source and
+ * control requests. Exceeding the kernel pipe buffer guarantees a single pass
+ * drains everything an exited child wrote while preventing a flooding source
+ * from starving stop requests or the other stream. */
+#define PTY_PASS_BYTES (2u * PTY_PIPE_SIZE)
 
 enum { PFD_SRC0, PFD_SRC1, PFD_REQUEST, PFD_SYNC, PFD_COUNT };
 
@@ -87,8 +92,9 @@ static void close_source(struct worker *w, unsigned i)
     w->pfd[i].fd = -1;
 }
 
-/* Reads one source into the terminal. Each chunk goes to the data callback
- * before the next read, so the parse keeps the source buffer empty. */
+/* Reads up to PTY_PASS_BYTES from one source into the terminal, delivering each
+ * chunk to the data callback immediately to keep the kernel buffer drained. A
+ * stop request terminates the pass after the current chunk. */
 static enum pump_result pump(struct worker *w, unsigned i)
 {
     struct pty_ring *r = w->r;
@@ -99,7 +105,8 @@ static enum pump_result pump(struct worker *w, unsigned i)
     bool read_any = false;
     int spin = 0;
 #endif
-    for (;;) {
+    for (size_t total = 0; total < PTY_PASS_BYTES &&
+                           !atomic_load_explicit(&r->stop, memory_order_relaxed);) {
         ssize_t n = read(fd, r->buf, PTY_READ_SIZE);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -123,6 +130,7 @@ static enum pump_result pump(struct worker *w, unsigned i)
         read_any = true;
 #endif
         r->cbs.data(r->ud, fd, r->buf, (size_t)n);
+        total += (size_t)n;
         unsignaled += (size_t)n;
         if (unsignaled >= PTY_WAKE_BYTES) {
             wake_consumer(r);
@@ -144,8 +152,10 @@ static void drain_source(struct worker *w, unsigned i)
         close_source(w, i);
 }
 
-/* The child is gone. Drain what it wrote and then publish the end of the
- * output. Every byte reaches the terminal before the end callback. */
+/* Drains up to one bounded pass per source after the child exits and publishes
+ * end-of-output. Because PTY_PASS_BYTES exceeds kernel buffering, all data
+ * written by the exited child arrives before the end callback, while surviving
+ * background descendants cannot delay the exit notification indefinitely. */
 static void serve_end(struct worker *w)
 {
     if (w->end_done ||

@@ -2715,7 +2715,10 @@ void model_feed(struct model *m, const char *s, size_t len, unsigned flags)
 bool model_resize(struct model *m, struct wsap_vtcore_vector2i size)
 {
     if (size.x < 1 || size.y < 1) return false;
-    return resize(m, size.x, size.y);
+    bool changed = size.x != m->cols || size.y != m->rows;
+    if (!resize(m, size.x, size.y)) return false;
+    if (changed) m->sync = false;
+    return true;
 }
 
 struct wsap_vtcore_vector2i model_size(const struct model *m)

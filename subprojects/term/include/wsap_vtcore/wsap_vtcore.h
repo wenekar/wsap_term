@@ -228,6 +228,10 @@ enum wsap_vtcore_graphics_action {
     WSAP_VTCORE_GRAPHICS_ANIMATE,
     WSAP_VTCORE_GRAPHICS_ERASE,
     WSAP_VTCORE_GRAPHICS_DISCARD_SCREEN,
+    /* Start of a synchronized output frame (mode 2026). The receiver retains
+     * the current placements for display while wsap_vtcore_sync_frame()
+     * returns a nonzero value; subsequent commands update the pending frame. */
+    WSAP_VTCORE_GRAPHICS_HOLD,
 };
 
 enum wsap_vtcore_graphics_format {
@@ -388,6 +392,16 @@ struct wsap_vtcore_cursor {
 
 WSAP_VTCORE_API struct wsap_vtcore_vector2i wsap_vtcore_size(const struct wsap_vtcore *t);
 WSAP_VTCORE_API struct wsap_vtcore_modes wsap_vtcore_modes(const struct wsap_vtcore *t);
+
+/* Returns the nonzero frame counter for an active synchronized output frame
+ * (mode 2026), or 0 when no frame is active or t is NULL. Each new frame
+ * increments the counter; setting mode 2026 again while a frame is active
+ * preserves the current counter. */
+WSAP_VTCORE_API uint64_t wsap_vtcore_sync_frame(const struct wsap_vtcore *t);
+/* Ends an active synchronized output frame and resets mode 2026. The host
+ * calls this function when a frame times out or when the child process exits;
+ * a size-changing resize also ends the frame. Does nothing when t is NULL. */
+WSAP_VTCORE_API void wsap_vtcore_sync_end(struct wsap_vtcore *t);
 
 WSAP_VTCORE_API struct wsap_vtcore_input_result wsap_vtcore_input_encode_key(
     const struct wsap_vtcore_keyboard_state *keyboard,
@@ -559,6 +573,14 @@ WSAP_VTCORE_API void wsap_vtcore_snapshot_free(struct wsap_vtcore_snapshot *s);
  * Do not update a snapshot while another thread reads or updates it.
  */
 WSAP_VTCORE_API bool wsap_vtcore_snapshot_update(struct wsap_vtcore_snapshot *s, struct wsap_vtcore *t);
+/* Copies the display view of terminal t into snapshot s. While synchronized
+ * output (mode 2026) is active, copies the view captured when the frame
+ * started, deferring intervening scrolls and selection changes until the
+ * frame ends. Otherwise behaves identically to wsap_vtcore_snapshot_update().
+ * Returns false for NULL arguments or allocation failure, preserving prior
+ * snapshot contents. */
+WSAP_VTCORE_API bool wsap_vtcore_snapshot_update_frame(struct wsap_vtcore_snapshot *s,
+                                                       struct wsap_vtcore *t);
 /* Copy the live screen: the rows that the view shows at scroll offset zero.
  * The view keeps its offset. The cursor and the selection spans are those of
  * the live screen. In all else, this is wsap_vtcore_snapshot_update(). Use a

@@ -29,7 +29,7 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
 static inline void sc_print_cell(struct wsap_vtcore *t, uint32_t cp, int width, uint16_t flags)
 {
     if (WSAP_VTCORE_EXPECT(width == 1 && t->edge != EDGE_WRAP && !t->insert_mode &&
-                    !t->lr_margin_mode && t->cursor_x < t->cols, 1)) {
+                    !t->lr_partial && t->cursor_x < t->cols, 1)) {
         struct srow *srow = wsap_vtcore_row(t, t->cursor_y);
         int cx = t->cursor_x;
         int len = srow->len;
@@ -80,7 +80,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
         }
         /* With left and right margins, a scroll moves only the cells between
          * the margins, so the general path handles it. */
-        if (WSAP_VTCORE_EXPECT(!t->lr_margin_mode, 1)) {
+        if (WSAP_VTCORE_EXPECT(!t->lr_partial, 1)) {
             t->edge = EDGE_NONE;
             wsap_vtcore_row(t, t->cursor_y)->version++;
             wsap_vtcore_screen_scroll_up(t);
@@ -259,7 +259,7 @@ static inline void sc_text_advance(struct wsap_vtcore *t, int x, int cols, int a
 
 static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, struct text_pen pen)
 {
-    if (WSAP_VTCORE_EXPECT(t->insert_mode || t->lr_margin_mode, 0))
+    if (WSAP_VTCORE_EXPECT(t->insert_mode || t->lr_partial, 0))
         return 0;
     if (t->edge == EDGE_WRAP) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
@@ -286,7 +286,7 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
 static inline bool sc_text_append_fast(struct wsap_vtcore *t, const char *s, int n,
                                        struct text_pen pen)
 {
-    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode || t->lr_margin_mode ||
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode || t->lr_partial ||
                          t->inverse, 0))
         return false;
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
@@ -346,7 +346,7 @@ static inline bool sc_ascii_fast(struct wsap_vtcore *t, const char *s, int n,
 {
     int cx = t->cursor_x;
     if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode ||
-                         t->lr_margin_mode || t->inverse ||
+                         t->lr_partial || t->inverse ||
                          n <= 0 || n > t->cols - cx, 0))
         return false;
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
@@ -384,7 +384,7 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
 {
     int cx = t->cursor_x;
     int cols = t->cols;
-    if (WSAP_VTCORE_EXPECT((t->edge == EDGE_WRAP) | t->insert_mode | t->lr_margin_mode | t->inverse, 0))
+    if (WSAP_VTCORE_EXPECT((t->edge == EDGE_WRAP) | t->insert_mode | t->lr_partial | t->inverse, 0))
         return false;
     if (WSAP_VTCORE_EXPECT(cx >= cols, 0))
         return false;

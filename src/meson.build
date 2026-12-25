@@ -29,6 +29,7 @@ session_lib = static_library(
     session_src,
     link_with: [pty_lib, latency_probe_lib],
     include_directories: inc,
+    c_args: ['-DWSAP_VERSION="' + meson.project_version() + '"'],
     dependencies: [wui_tk_base_dep, yasl_dep, term_dep],
     install: false,
 )

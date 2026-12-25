@@ -14,6 +14,7 @@
 #include <wui_tk/platform.h>
 
 #define QUEUE_LIMIT (WUI_TK_TEXT_LIMIT_INPUT + 12u)
+#define REPLY_QUEUE_LIMIT (64u * 1024u)
 #define WRITE_BUDGET (64u * 1024)
 
 static void drain_ready(void *data, int fd, short events);
@@ -39,6 +40,7 @@ static void discard(struct session_write_queue *q)
     free(q->data);
     q->data = NULL;
     q->capacity = q->head = q->length = 0;
+    q->drop_logged = false;
 }
 
 static bool drain(struct session_write_queue *q)
@@ -68,6 +70,7 @@ static bool drain(struct session_write_queue *q)
     }
     if (!q->length) {
         q->head = 0;
+        q->drop_logged = false;
         if (q->capacity > 4096) {
             free(q->data);
             q->data = NULL;
@@ -77,9 +80,9 @@ static bool drain(struct session_write_queue *q)
     return true;
 }
 
-static bool reserve(struct session_write_queue *q, size_t extra)
+static bool reserve(struct session_write_queue *q, size_t extra, size_t limit)
 {
-    if (extra > QUEUE_LIMIT - q->length) {
+    if (q->length > limit || extra > limit - q->length) {
         errno = ENOBUFS;
         return false;
     }
@@ -229,7 +232,8 @@ void session_write_queue_destroy(struct session_write_queue *q)
     *q = (struct session_write_queue){0};
 }
 
-bool session_write_queue_push_bytes(struct session_write_queue *q, const char *data, size_t len)
+static bool push_bytes_limited(struct session_write_queue *q, const char *data, size_t len,
+                               size_t limit)
 {
     if (!q || !q->lock_ready || (!data && len)) {
         errno = EINVAL;
@@ -242,11 +246,11 @@ bool session_write_queue_push_bytes(struct session_write_queue *q, const char *d
     bool ok = false;
     if (!q->loop) {
         errno = EINVAL;
-    } else if (!reserve(q, len)) {
+    } else if (!reserve(q, len, limit)) {
         /* The queue is full or out of memory. */
     } else {
-        /* Only the loop thread may add the watch. Another thread asks the
-         * loop thread to write the rest. */
+        /* Only the loop thread can modify event-loop watches; other threads
+         * wake the loop thread to drain any remaining bytes. */
         bool owner = on_loop_thread(q);
         if (!owner || watch(q)) {
             append(q, data, len);
@@ -263,6 +267,27 @@ bool session_write_queue_push_bytes(struct session_write_queue *q, const char *d
     if (wake)
         wake_loop(q);
     return ok;
+}
+
+bool session_write_queue_push_bytes(struct session_write_queue *q, const char *data, size_t len)
+{
+    return push_bytes_limited(q, data, len, QUEUE_LIMIT);
+}
+
+bool session_write_queue_push_reply(struct session_write_queue *q, const char *data, size_t len)
+{
+    return push_bytes_limited(q, data, len, REPLY_QUEUE_LIMIT);
+}
+
+bool session_write_queue_note_drop(struct session_write_queue *q)
+{
+    if (!q || !q->lock_ready)
+        return true;
+    pthread_mutex_lock(&q->lock);
+    bool log = !q->drop_logged;
+    q->drop_logged = true;
+    pthread_mutex_unlock(&q->lock);
+    return log;
 }
 
 bool session_write_queue_push_paste(struct session_write_queue *q, const char *text, size_t len,

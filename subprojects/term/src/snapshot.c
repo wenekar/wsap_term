@@ -1,4 +1,5 @@
 #include "compat.h"
+#include "graphics/graphics.h"
 #include "screen.h"
 #include "unicode/grapheme.h"
 #include <stdlib.h>
@@ -28,6 +29,9 @@ struct wsap_vtcore_snapshot {
     uint32_t arena_len;
 
     uint64_t source;
+    /* Synchronized output frame counter captured in this snapshot, or 0 for a
+     * live view. */
+    uint64_t held_frame;
     // Scratch space for changed rows, packed in logical order.
     struct wsap_vtcore_cell *stage;
     size_t cell_cap, stage_cap;
@@ -620,6 +624,7 @@ static void apply(struct wsap_vtcore_snapshot *s, const struct wsap_vtcore *t, c
     }
 
     s->source = t->serial;
+    s->held_frame = 0;
     s->view.size = (struct wsap_vtcore_vector2i){ .x = cols, .y = rows };
     s->view.cursor = cursor;
     s->view.scroll_offset = view_offset;
@@ -824,12 +829,93 @@ done:
     return ok;
 }
 
+/* Copies the held view of t along with its row keys so the next live update
+ * after the synchronized frame converts only changed rows. */
+static bool copy_held(struct wsap_vtcore_snapshot *s, const struct wsap_vtcore *t)
+{
+    const struct wsap_vtcore_snapshot *from = t->held;
+    if (s->source == from->source && s->held_frame == t->sync_frame) {
+        s->view.scrolled = 0;
+        return true;
+    }
+    size_t rows = (size_t)from->view.size.y, cells = rows * (size_t)from->view.size.x;
+    struct arena_out arena = make_arena_out(&s->arena, &s->arena_cap, 0);
+    if (!reserve(s, from->view.size.x, from->view.size.y) ||
+        !arena_reserve(&arena, from->arena_len))
+        return false;
+    memcpy(s->cells, from->cells, cells * sizeof(*s->cells));
+    memcpy(s->keys, from->keys, rows * sizeof(*s->keys));
+    memcpy(s->row_clusters, from->row_clusters, rows * sizeof(*s->row_clusters));
+    memcpy(s->row_ul, from->row_ul, rows * sizeof(*s->row_ul));
+    memcpy(s->selection, from->selection, rows * sizeof(*s->selection));
+    memcpy(s->row_size, from->row_size, rows * sizeof(*s->row_size));
+    memcpy(s->palette, from->palette, sizeof(s->palette));
+    if (from->arena_len)
+        memcpy(s->arena, from->arena, from->arena_len * sizeof(*s->arena));
+    s->arena_len = from->arena_len;
+    s->arena_dead = from->arena_dead;
+    s->top = from->top;
+    s->has_selection = from->has_selection;
+    s->has_sizes = from->has_sizes;
+    uint64_t version = s->view.version + 1;
+    s->view = from->view;
+    s->view.palette = s->palette;
+    s->view.version = version;
+    s->view.scrolled = 0;
+    s->source = from->source;
+    s->held_frame = t->sync_frame;
+    return true;
+}
+
+void wsap_vtcore_sync_begin(struct wsap_vtcore *t)
+{
+    if (t->synchronized_output)
+        return;
+    if (!t->held)
+        t->held = wsap_vtcore_snapshot_new();
+    if (!t->held || !wsap_vtcore_snapshot_update_inner(t->held, t, false))
+        return;
+    t->synchronized_output = true;
+    t->sync_frame++;
+    wsap_vtcore_graphics_hold(t);
+}
+
+void wsap_vtcore_sync_end(struct wsap_vtcore *t)
+{
+    if (!t)
+        return;
+    wsap_vtcore_write_begin(t);
+    t->synchronized_output = false;
+    wsap_vtcore_write_end(t);
+}
+
+uint64_t wsap_vtcore_sync_frame(const struct wsap_vtcore *t)
+{
+    if (!t)
+        return 0;
+    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    uint64_t frame = t->synchronized_output ? t->sync_frame : 0;
+    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    return frame;
+}
+
 bool wsap_vtcore_snapshot_update(struct wsap_vtcore_snapshot *s, struct wsap_vtcore *t)
 {
     if (!s || !t)
         return false;
     wsap_vtcore_write_begin(t);
     bool ok = wsap_vtcore_snapshot_update_inner(s, t, false);
+    wsap_vtcore_write_end(t);
+    return ok;
+}
+
+bool wsap_vtcore_snapshot_update_frame(struct wsap_vtcore_snapshot *s, struct wsap_vtcore *t)
+{
+    if (!s || !t)
+        return false;
+    wsap_vtcore_write_begin(t);
+    bool ok = t->synchronized_output ? copy_held(s, t)
+                                     : wsap_vtcore_snapshot_update_inner(s, t, false);
     wsap_vtcore_write_end(t);
     return ok;
 }

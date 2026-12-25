@@ -1512,6 +1512,7 @@ void wsap_vtcore_hist_close_open_line(struct hist *h)
     if (!p)
         return;
     close_part(h, p);
+    h->dec.valid = false;
     runs_reset(&h->runs);
     uint64_t id = hist_end_id(h) - 1;
     int cols = h->wrap_cols;
@@ -1540,6 +1541,8 @@ void wsap_vtcore_hist_close_open_line(struct hist *h)
 static struct hline *open_room(struct hist *h, struct hline *p, size_t text_need,
                                size_t runs_need, uint32_t add_cells)
 {
+    /* The decode cache can retain pointers into this line's run buffer. */
+    h->dec.valid = false;
     uint32_t start = p->off & 0xffff;
     size_t runs = h->runs.len + runs_need + RUN_MAX;
     if (WSAP_VTCORE_EXPECT(start + p->text_len + text_need + runs <= HIST_PAGE_USABLE &&
@@ -3234,6 +3237,40 @@ void wsap_vtcore_hist_mark_styles(const struct hist *h, uint64_t first, uint64_t
         struct runs_iter it;
         runs_iter_init(&it, h, p);
         mark_run_styles(&it, used);
+    }
+}
+
+void wsap_vtcore_hist_drop_styles(struct hist *h, uint32_t want)
+{
+    uint64_t seen[(CELL_EXT_ID + 1u) / 64] = { 1 };
+    h->dec.valid = false;
+    for (uint64_t s = h->tail; s < h->head && want; s++) {
+        struct hline *p = part(h, s);
+        if (!(p->flags & HLINE_HAS_LINK) || (p->flags & HLINE_OPEN))
+            continue;
+        uint8_t *q = part_text(h, p) + p->text_len, *end = q + p->attr_len;
+        uint16_t kept = 0;
+        while (q < end) {
+            uint8_t header = *q++;
+            uint32_t count;
+            q += get_varint(q, &count) + ((header & RUN_FG) ? 4 : 0) + ((header & RUN_BG) ? 4 : 0);
+            if (header & RUN_ATTR) {
+                put_u16(q, get_u16(q) & (uint16_t)~CELL_LINK);
+                q += 2;
+            }
+            if (header & RUN_LINK) {
+                uint16_t link = get_u16(q), id = link & CELL_EXT_ID;
+                if (want && !(seen[id >> 6] >> (id & 63) & 1)) {
+                    seen[id >> 6] |= UINT64_C(1) << (id & 63);
+                    want--;
+                }
+                kept |= link & CELL_EXT_FLAGS;
+                put_u16(q, link & CELL_EXT_FLAGS);
+                q += 2;
+            }
+        }
+        if (!kept)
+            p->flags &= (uint8_t)~HLINE_HAS_LINK;
     }
 }
 

@@ -294,9 +294,8 @@ void wsap_vtcore_hist_view_scroll(struct hist_view *v, const struct hist *h, int
     uint64_t id;
     int64_t seg;
     if (v->anchor.active) {
+        wsap_vtcore_hist_view_note_push(v, h, cols);
         id = v->anchor.line_id;
-        if (id < hist_first_id(h))
-            id = hist_first_id(h);
         if (id >= hist_end_id(h))
             id = hist_end_id(h) - 1;
         seg = v->cols == cols ? (int64_t)v->anchor.seg : wsap_vtcore_hist_cell_segment(h, id, v->anchor.cell, cols);

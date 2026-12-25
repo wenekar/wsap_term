@@ -38,11 +38,13 @@ static void session_title_changed(void *ud)
     report_title(ud);
 }
 
-static void session_clipboard(void *ud, const char *text)
+static void session_clipboard(void *ud, const char *text, bool primary)
 {
     struct terminal *t = ud;
     if (t->window && wui_tk_yasl_window_surface(t->window))
-        wui_tk_yasl_window_copy(t->window, WUI_TK_YASL_CLIPBOARD, text);
+        wui_tk_yasl_window_copy(t->window,
+                                primary ? WUI_TK_YASL_PRIMARY : WUI_TK_YASL_CLIPBOARD,
+                                text);
 }
 
 static void session_exited(void *ud)
@@ -446,7 +448,7 @@ void terminal_adjust_font_size(struct terminal *t, int delta_pt)
 static bool capture_frame(struct terminal *t, struct wsap_vtcore *term, uint64_t now_ms)
 {
     wsap_vtcore_lock(term);
-    bool ok = wsap_vtcore_snapshot_update(t->snapshot, term);
+    bool ok = wsap_vtcore_snapshot_update_frame(t->snapshot, term);
     if (ok) {
         const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
         t->frame_graphics = terminal_graphics_capture(t, terminal_view_rect(t), view->size.y,

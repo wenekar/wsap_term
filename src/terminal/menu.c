@@ -2,6 +2,7 @@
 #include <stdlib.h>
 
 #include <wui_tk/platform.h>
+#include <wui_tk/str.h>
 #include "terminal/internal.h"
 
 static bool menu_action(struct wui_tk_widget *source, const wui_tk_action *event,
@@ -111,7 +112,8 @@ void terminal_ctx_menu_perform(struct terminal *t, int action)
             char *url = wsap_vtcore_link_at(term, term_vec_from_geom(
                 terminal_cell_at(t, t->ctx_click)));
             if (url) {
-                wui_tk_platform_open_url(url);
+                if (wui_tk_str_url_scheme_allowed(url))
+                    wui_tk_platform_open_url(url);
                 wsap_vtcore_text_free(url);
             }
             break;
@@ -141,6 +143,7 @@ void terminal_open_ctx_menu(struct terminal *t, wui_tk_vec2i at)
     struct wsap_vtcore *term = t->session.term;
     char *url = term ? wsap_vtcore_link_at(term, term_vec_from_geom(
         terminal_cell_at(t, at))) : NULL;
+    bool openable = url && wui_tk_str_url_scheme_allowed(url);
     bool has_sel = term ? wsap_vtcore_has_selection(term) : false;
     bool can_reset = term ? wsap_vtcore_scrollback(term).offset > 0 : false;
 
@@ -172,7 +175,7 @@ void terminal_open_ctx_menu(struct terminal *t, wui_tk_vec2i at)
         .action = CTX_ACTION_SELECT_ALL,
         .shortcut = sel_all_sc[0] ? sel_all_sc : NULL,
     };
-    if (url) {
+    if (openable) {
         items[n++] = (wui_tk_menu_item){ .flags = WUI_TK_LIST_ITEM_SEPARATOR };
         items[n++] = (wui_tk_menu_item){
             .label = "Open Link",

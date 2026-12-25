@@ -14,12 +14,44 @@
 
 struct yasl_loop;
 struct session;
-struct session_host_event;
+
+enum {
+    SESSION_HOST_NOTIFY_MAX = 4,
+    SESSION_NOTIFY_HISTORY_MAX = 5,
+};
+
+struct session_host_notify {
+    char *title;
+    char *body;
+};
+
+/* Bounded mailbox transferring host events from the reader thread to the loop
+ * thread. Newer title or clipboard payloads overwrite older unread ones. */
+struct session_host_mailbox {
+    char *title;
+    size_t title_len;
+    size_t title_cap;
+    char *clipboard;
+    char *primary;
+    struct session_host_notify notify[SESSION_HOST_NOTIFY_MAX];
+    unsigned notify_count;
+    bool has_title;
+    bool has_clipboard;
+    bool has_primary;
+    bool bell;
+};
+
+struct session_notify_record {
+    uint64_t time_ns;
+    char *title;
+    char *body;
+};
 
 struct session_host {
     void (*output)(void *ud);
     void (*title)(void *ud);
-    void (*clipboard)(void *ud, const char *text);
+    /* Copies text to the clipboard, or to the primary selection when primary is true. */
+    void (*clipboard)(void *ud, const char *text, bool primary);
     void (*exited)(void *ud);
     void (*bell)(void *ud);
 };
@@ -59,12 +91,13 @@ struct session {
     struct wsap_vtcore *term;
     const struct session_host *host;
 
-    /* The host events that the worker thread queues for the loop thread: the
-     * title, the clipboard, a notification, and the bell. The loop thread
-     * applies them, so every host callback runs on the loop thread. */
+    /* Bounded mailbox and per-session notification rate-limit state shared
+     * between the reader thread and the loop thread under host_lock. */
     pthread_mutex_t host_lock;
-    struct session_host_event *host_head;
-    struct session_host_event *host_tail;
+    struct session_host_mailbox host_mailbox;
+    struct session_notify_record notify_recent[SESSION_NOTIFY_HISTORY_MAX];
+    uint64_t notify_last_ns;
+    unsigned notify_recent_next;
     void *host_ud;
 
     /* The loop thread owns these handles. The reader worker holds copies of
@@ -80,6 +113,12 @@ struct session {
     uint64_t pty_resize_timer;
     wui_tk_vec2i pty_pending;
     wui_tk_vec2i cell_pixels;
+    /* Active synchronized output frame (mode 2026) last observed on the loop
+     * thread, the monotonic timestamp when that frame began, and the timeout
+     * timer that ends an overdue frame. Zero sync_frame means no open frame. */
+    uint64_t sync_frame;
+    uint64_t sync_since_ns;
+    uint64_t sync_timer;
 };
 
 /*

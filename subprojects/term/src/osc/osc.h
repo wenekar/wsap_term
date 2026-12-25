@@ -31,7 +31,11 @@ void wsap_vtcore_osc133(struct wsap_vtcore *t, const char *params);
 bool wsap_vtcore_osc9_conemu(struct wsap_vtcore *t, const char *params);
 void wsap_vtcore_osc1337(struct wsap_vtcore *t, const char *params);
 
-/* Titles from OSC 0, 1, and 2. The core keeps one title for all three. */
+/* Validates and stores a working directory path for OSC 7, OSC 9;9, and
+ * OSC 1337;CurrentDir. Preserves the prior path on invalid input. */
+void wsap_vtcore_cwd_set(struct wsap_vtcore *t, const char *path, size_t len);
+
+/* Titles from OSC 0 and 2. */
 void wsap_vtcore_title_set(struct wsap_vtcore *t, const char *title);
 void wsap_vtcore_title_push(struct wsap_vtcore *t);
 void wsap_vtcore_title_pop(struct wsap_vtcore *t);

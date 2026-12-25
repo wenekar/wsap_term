@@ -308,7 +308,7 @@ static void linefeed_slow(struct wsap_vtcore *t, size_t n)
          * margins, and no row goes into the history. */
         if (!lr_col_in_margins(t, t->cursor_x))
             return;
-        if (lr_margins_partial(t)) {
+        if (t->lr_partial) {
             /* Scroll one row at a time. A burst of line feeds in one write
              * must leave the same rows as the same line feeds one by one. */
             int height = t->scroll_bottom - t->scroll_top + 1;
@@ -1280,9 +1280,12 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_lines(struct wsap_vtcore *t, con
             int orig_y = 0, orig_rem = rows;
             flush_orig_rows(t, s, &orig_y, &orig_rem, orig_rem);
         } else {
-            row_set_wrapped(bot, true);
-            int orig_y = 0, orig_rem = rows;
+            /* The first incoming line continues the bottom row, so push only
+             * its populated prefix as an open line; marking the row wrapped
+             * would pad unused cells with spaces. */
+            int orig_y = 0, orig_rem = rows - 1;
             flush_orig_rows(t, s, &orig_y, &orig_rem, orig_rem);
+            wsap_vtcore_hist_push_ascii(&t->hist, (const char *)bot->text.text, head_len, NULL, true);
         }
     }
     if (tail_data != t->ascii_tail.data) {

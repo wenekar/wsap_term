@@ -148,6 +148,7 @@ enum wsap_vtcore_graphics_result wsap_vtcore_graphics_emit(struct wsap_vtcore *t
     cmd->cell_pixels = t->cell_pixels;
     cmd->grid = (struct wsap_vtcore_vector2i){t->cols, t->rows};
     struct wsap_vtcore_graphics_reply reply = {0};
+    t->feed_cost += cmd->len + (size_t)cmd->size.x * (size_t)cmd->size.y;
     enum wsap_vtcore_graphics_result result = t->graphics_receive(t->graphics_ud, cmd, &reply);
     struct wsap_vtcore_vector2i extent = reply.extent;
     if (reply.image_id) cmd->image_id = reply.image_id;
@@ -157,7 +158,7 @@ enum wsap_vtcore_graphics_result wsap_vtcore_graphics_emit(struct wsap_vtcore *t
         if (t->cursor_y <= t->scroll_bottom) visible = t->scroll_bottom - t->cursor_y + 1;
         /* The decoder made space before placement; do not scroll the first
          * band off the screen when a bitmap fills the whole region. */
-        if (t->cell_pixels.y > 0 && !lr_margins_partial(t)) visible--;
+        if (t->cell_pixels.y > 0 && !t->lr_partial) visible--;
         int height = extent.y - t->sixel_scroll_right;
         int advance = height < visible ? height : visible;
         if (advance > 0) sc_linefeed(t, (size_t)advance);
@@ -206,6 +207,12 @@ void wsap_vtcore_graphics_discard_screen(struct wsap_vtcore *t)
     wsap_vtcore_kitty_abort(t);
     struct wsap_vtcore_graphics discard = {.action = WSAP_VTCORE_GRAPHICS_DISCARD_SCREEN};
     wsap_vtcore_graphics_emit(t, &discard);
+}
+
+void wsap_vtcore_graphics_hold(struct wsap_vtcore *t)
+{
+    struct wsap_vtcore_graphics hold = {.action = WSAP_VTCORE_GRAPHICS_HOLD};
+    wsap_vtcore_graphics_emit(t, &hold);
 }
 
 void wsap_vtcore_graphics_reset(struct wsap_vtcore *t)

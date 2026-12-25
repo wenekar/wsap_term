@@ -26,6 +26,7 @@ struct session_write_queue {
     int fd, watch;
     int wake_fd, wake_wr, wake_watch;
     bool lock_ready;
+    bool drop_logged;
 };
 
 /*
@@ -52,6 +53,22 @@ void session_write_queue_destroy(struct session_write_queue *queue);
  * errno set to ENOBUFS (queue full), EINVAL (no destination), or ENOMEM.
  */
 bool session_write_queue_push_bytes(struct session_write_queue *queue, const char *data, size_t len);
+
+/*
+ * Enqueues a terminal reply `data` of length `len` for the pty while reserving
+ * queue headroom for keyboard input and pastes. Any thread can call this.
+ * Rejects the entire reply with ENOBUFS when queuing it would leave more than
+ * 64 KiB waiting in `queue`. Returns false with EINVAL when `queue` is unbound
+ * or invalid, or ENOMEM on allocation failure.
+ */
+bool session_write_queue_push_reply(struct session_write_queue *queue, const char *data, size_t len);
+
+/*
+ * Records a refused user-input write on `queue` and returns true only on the
+ * first refusal since the queue last emptied. Re-arms automatically when the
+ * queue drains to zero bytes or is rebound. Safe to call from any thread.
+ */
+bool session_write_queue_note_drop(struct session_write_queue *queue);
 
 /*
  * Enqueues clipboard `text` of length `len` for the pty, with bracketed paste

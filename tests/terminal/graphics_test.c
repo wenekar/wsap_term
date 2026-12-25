@@ -168,6 +168,45 @@ int main(void)
     struct wsap_vtcore_vector2i size = wsap_vtcore_size(term);
     char bottom[96];
 
+    /* Synchronized output (mode 2026) renders placements captured when the
+     * frame opened until the frame ends or resets. */
+    {
+        const uint32_t old_px = 0xFFFF0000u, next_px = 0xFF00FF00u;
+        feed(term, "\033[?2026h\033[2;2H\033_Ga=T,f=24,s=1,v=1,i=7,c=1,r=1,C=1,q=2;/wAA\033\\");
+        wui_tk_rect2i held = paint(&app, terminal, &fb);
+        assert(!has_color(&fb, held, old_px));
+        feed(term, "\033[?2026l");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, cw + cw / 2, ch + ch / 2) == old_px);
+        feed(term, "\033[?2026h\033[1;1H\033[L");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, cw + cw / 2, ch + ch / 2) == old_px &&
+               pixel(&fb, held, cw + cw / 2, 2 * ch + ch / 2) != old_px);
+        feed(term, "\033_Ga=d,d=I,i=7,q=2\033\\"
+                   "\033[2;2H\033_Ga=T,f=24,s=1,v=1,i=8,c=1,r=1,C=1,q=2;AP8A\033\\");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, cw + cw / 2, ch + ch / 2) == old_px &&
+               !has_color(&fb, held, next_px));
+        feed(term, "\033[?1049h");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, cw + cw / 2, ch + ch / 2) == old_px);
+        feed(term, "\033[?1049l\033[?2026l");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, cw + cw / 2, ch + ch / 2) == next_px &&
+               !has_color(&fb, held, old_px));
+        /* Closing and reopening a synchronized frame in one write retains the
+         * completed frame's placements. */
+        feed(term, "\033[?2026h\033[2J\033_Ga=d,d=A,q=2\033\\"
+                   "\033[4;3H\033_Ga=T,f=24,s=1,v=1,i=9,c=1,r=1,C=1,q=2;/wAA\033\\"
+                   "\033[?2026l\033[?2026h\033[2J\033_Ga=d,d=A,q=2\033\\");
+        held = paint(&app, terminal, &fb);
+        assert(pixel(&fb, held, 2 * cw + cw / 2, 3 * ch + ch / 2) == old_px &&
+               !has_color(&fb, held, next_px));
+        feed(term, "\033c");
+        held = paint(&app, terminal, &fb);
+        assert(!has_color(&fb, held, old_px));
+    }
+
     /* The first scrollback line can have ID zero. Scrolling away from
      * the live frame must not discard its placements. */
     feed(term, "\033[2;2H\033_Ga=T,f=24,s=1,v=1,C=1,q=2;/wAA\033\\"

@@ -18,18 +18,15 @@
 /*
  * A test of a flood of PTY output.
  *
- * The child writes more output than the terminal parses in one pass, so the
- * session serves it in several passes and returns to the loop between them. The
- * loop also serves input and timers there.
+ * The worker thread parses the flood while the loop thread runs.
  *
  * The output is one numbered line for each 32 bytes of the flood, and the
  * scrollback holds every line. Every line must reach the terminal once, in
- * order, so no pass lost, repeated, or moved a byte. The exit event comes after
- * the last line, so the end of the child does not overtake its output.
+ * order, so the worker does not lose, repeat, or move a byte. The exit event
+ * comes after the last line, so the end of the child does not overtake its
+ * output.
  *
- * This test holds no timing result: a pass ends on a budget, but the parse of
- * one chunk can overrun it, and the machine decides the rest. benchmarks/ holds
- * the speed measurements.
+ * This test checks no timing result; benchmarks/ holds the speed measurements.
  */
 
 /* A line of 32 bytes: seven digits, 24 letters, and a newline. The grid is
@@ -45,16 +42,9 @@ struct watch {
     struct session *session;
     struct yasl_loop *loop;
     bool exited;
-    unsigned passes;
     /* The last line number that the terminal showed when the child exited. */
     long line_at_exit;
 };
-
-static void on_output(void *ud)
-{
-    struct watch *w = ud;
-    w->passes++;
-}
 
 /* The number of the line that a row of the terminal shows, or -1 for another
  * row. A row of the flood is seven digits, 24 letters, and a space where the
@@ -151,7 +141,7 @@ static void on_signal(void *ud, int signo)
         session_reap_exited();
 }
 
-static const struct session_host HOST = { .output = on_output, .exited = on_exited };
+static const struct session_host HOST = { .exited = on_exited };
 
 /* Writes the flood to a file, so that the child can `cat` it. */
 static int make_flood(char *path)
@@ -272,13 +262,17 @@ static int check_screen(struct session *s, long line_at_exit)
 
 int main(void)
 {
-    char path[] = "/tmp/wsap-drain-flood-XXXXXX";
-    if (make_flood(path) < 0) {
+    const char *base = getenv("TMPDIR");
+    if (!base || !base[0])
+        base = ".";
+    char path[512];
+    int pn = snprintf(path, sizeof path, "%s/wsap-drain-flood-XXXXXX", base);
+    if (pn <= 0 || (size_t)pn >= sizeof path || make_flood(path) < 0) {
         fprintf(stderr, "FAIL: no flood file\n");
         return 1;
     }
-    char command[64];
-    snprintf(command, sizeof command, "/bin/sh -c 'cat %s'", path);
+    char command[600];
+    snprintf(command, sizeof command, "/bin/sh -c 'cat \"%s\"'", path);
 
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
@@ -299,14 +293,8 @@ int main(void)
     if (!w.exited) {
         fprintf(stderr, "FAIL: the flood did not finish\n");
         status = 1;
-    } else if (w.passes < 2) {
-        /* One pass served the whole flood, so the loop did not return between
-         * the parts of it. */
-        fprintf(stderr, "FAIL: one pass served the whole flood (%u)\n", w.passes);
-        status = 1;
     } else if (w.line_at_exit != (long)FLOOD_LINES - 1) {
-        fprintf(stderr, "note: %d history rows, %u passes\n",
-                wsap_vtcore_history_rows(s.term), w.passes);
+        fprintf(stderr, "note: %d history rows\n", wsap_vtcore_history_rows(s.term));
         fprintf(stderr, "FAIL: the exit came with line %ld on screen, expected %u\n",
                 w.line_at_exit, FLOOD_LINES - 1);
         status = 1;

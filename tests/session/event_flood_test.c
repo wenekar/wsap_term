@@ -129,8 +129,6 @@ int main(void)
     assert(yasl_loop_watch_signals(loop, (const int[]){ SIGCHLD }, 1,
                                    on_signal, NULL) == 0);
 
-    long rss_before = read_rss_kib();
-
     static const struct session_host host = {
         .title = on_title,
         .bell = on_bell,
@@ -143,6 +141,7 @@ int main(void)
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &host, &w);
+    long rss_before = read_rss_kib();
 
     /* Keep the loop thread blocked for at least 200 ms and until the worker
      * has parsed the trailing marker so the entire burst queues before the
@@ -181,12 +180,19 @@ int main(void)
                 w.final_title);
         failures++;
     }
+#if !defined(__SANITIZE_ADDRESS__)
+    /* ASan retains freed allocations in its quarantine by design, so enforce
+     * the resident-memory ceiling on unsanitized builds. */
     if (rss_before > 0 && rss_growth > RSS_GROWTH_MAX_KIB) {
         fprintf(stderr,
                 "FAIL boundary-8: RSS grew by %ld KiB (limit %d KiB)\n",
                 rss_growth, RSS_GROWTH_MAX_KIB);
         failures++;
     }
+#else
+    (void)rss_before;
+    (void)rss_growth;
+#endif
 
     session_fini(&s);
     yasl_loop_unwatch_signals(loop);

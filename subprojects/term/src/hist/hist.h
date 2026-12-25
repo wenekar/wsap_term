@@ -270,6 +270,9 @@ int wsap_vtcore_hist_cell_segment(const struct hist *h, uint64_t id, uint64_t ce
 
 /* Marks styles used by retained history parts in [first, end). */
 void wsap_vtcore_hist_mark_styles(const struct hist *h, uint64_t first, uint64_t end, uint64_t *used);
+/* Strips links and underline colors from the oldest closed history parts until
+ * at least want distinct styles have been cleared. */
+void wsap_vtcore_hist_drop_styles(struct hist *h, uint32_t want);
 
 void wsap_vtcore_hist_set_width(struct hist *h, int cols);
 

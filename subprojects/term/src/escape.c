@@ -209,27 +209,34 @@ static void resp_put(struct resp_buf *r, const char *s, size_t n)
     r->s[r->len] = '\0';
 }
 
+#define XTGETTCAP_REPLY_MAX 4096
+
 static void dcs_xtgettcap(struct wsap_vtcore *t, const char *buf, int len)
 {
     static const char hex[] = "0123456789abcdef";
     struct resp_buf r = {0};
     resp_put(&r, "\033P0+r", 5);
-    char *name = malloc((size_t)len / 2 + 1);
-    if (!name) {
-        free(r.s);
-        return;
-    }
     int i = 0;
     bool first = true;
     while (i < len) {
         int span = 0;
         while (i + span < len && buf[i + span] != ';') span++;
-        int n = dcs_decode_hex(buf + i, span, name, len / 2);
-        if (n < 0)
+        char name[64];
+        const char *cap = NULL;
+        if (span <= (int)(sizeof(name) - 1) * 2) {
+            int n = dcs_decode_hex(buf + i, span, name, (int)sizeof(name) - 1);
+            if (n < 0)
+                break;
+            name[n] = 0;
+            cap = wsap_vtcore_tcap(t, name);
+        } else if (!dcs_is_hex(buf + i, span) || (size_t)span > XTGETTCAP_REPLY_MAX) {
             break;
-        name[n] = 0;
-        const char *cap = wsap_vtcore_tcap(t, name);
-        if (first && r.s) { r.s[2] = cap ? '1' : '0'; first = false; }
+        }
+        if (!first)
+            resp_put(&r, ";", 1);
+        else if (r.s)
+            r.s[2] = cap ? '1' : '0';
+        first = false;
         resp_put(&r, buf + i, (size_t)span);
         if (!cap) break;
         resp_put(&r, "=", 1);
@@ -239,9 +246,10 @@ static void dcs_xtgettcap(struct wsap_vtcore *t, const char *buf, int len)
             resp_put(&r, pair, 2);
         }
         i += span;
-        if (i < len) resp_put(&r, &buf[i++], 1);
+        if (i < len) i++;
+        if (r.len >= XTGETTCAP_REPLY_MAX)
+            break;
     }
-    free(name);
     resp_put(&r, "\033\\", 2);
     if (!r.failed)
         send_response(t, r.s);
@@ -429,7 +437,7 @@ static void dcs_dispatch(struct wsap_vtcore *t, bool st)
     } else if (buf[0] == '=' && len >= 3 && buf[len - 1] == 's') {
         const char *p = buf + 1, *end = buf + len;
         int mode = dcs_param_int(&p, end);
-        if (mode == 1) t->synchronized_output = true;
+        if (mode == 1) wsap_vtcore_sync_begin(t);
         else if (mode == 2) t->synchronized_output = false;
     } else if (buf[0] >= '0' && buf[0] <= '9') {
         const char *p = buf, *end = buf + len;
@@ -465,6 +473,8 @@ static void soft_reset(struct wsap_vtcore *t)
     t->base_pad = t->cur_pad = 0;
     t->charsets = charset_state_initial();
     wsap_vtcore_charset_sync(t);
+    wsap_vtcore_osc_end(t);
+    wsap_vtcore_dcs_end(t);
 }
 
 static inline void sgr_set_slot(struct wsap_vtcore *t, int code, uint32_t c)
@@ -572,8 +582,7 @@ static inline void handle_sgr(struct wsap_vtcore *t, const struct csi *csi)
     X(1004, focus_events) \
     X(1007, alternate_scroll) \
     X(1045, reverse_wrap_ext) \
-    X(2004, bracketed_paste) \
-    X(2026, synchronized_output)
+    X(2004, bracketed_paste)
 
 /* The DECRQM value of a mode that the core always applies: DECANM (no VT52
  * mode), alternate screen switches (1046), and grapheme clusters (2027).
@@ -600,6 +609,7 @@ static int mode_get(const struct wsap_vtcore *t, int mode, bool priv)
         case 80: return t->graphics_receive ? (int)t->sixel_fixed : -1;
         case 8452: return t->graphics_receive ? (int)t->sixel_scroll_right : -1;
         case 1048: return 0;
+        case 2026: return t->synchronized_output;
         case 2: case 1046: case 2027: return MODE_PERMANENT;
         case 2031: return t->color_scheme_reports;
         case 2048: return t->resize_reports;
@@ -659,6 +669,7 @@ static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
             wsap_vtcore_screen_reset_line_sizes(t);
         t->lr_margin_mode = enabled;
         t->left_margin = 0; t->right_margin = t->cols - 1;
+        sync_lr_partial(t);
         sc_home(t);
     } else if (mode_is_mouse_enc(mode)) {
         /* Reset only the named encoding, matching xterm. */
@@ -668,6 +679,9 @@ static void mode_set(struct wsap_vtcore *t, int mode, bool enabled, bool priv)
         t->sixel_fixed = enabled;
     } else if (mode == 8452 && t->graphics_receive) {
         t->sixel_scroll_right = enabled;
+    } else if (mode == 2026) {
+        if (enabled) wsap_vtcore_sync_begin(t);
+        else t->synchronized_output = false;
     } else if (mode == 2031) {
         t->color_scheme_reports = enabled;
     } else if (mode == 2048) {
@@ -928,7 +942,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
         if (csi->prefix || t->cursor_y < t->scroll_top || t->cursor_y > t->scroll_bottom ||
             !lr_col_in_margins(t, t->cursor_x))
             break;
-        if (lr_margins_partial(t))
+        if (t->lr_partial)
             wsap_vtcore_screen_scroll_rect(t, t->cursor_y, t->scroll_bottom, t->left_margin,
                                            t->right_margin, csi_count(csi), csi->final == 'L');
         else
@@ -939,7 +953,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
     case 'S':
     case 'T':
         if (csi->prefix || csi->nparams > 1) break;
-        if (lr_margins_partial(t))
+        if (t->lr_partial)
             wsap_vtcore_screen_scroll_rect(t, t->scroll_top, t->scroll_bottom, t->left_margin,
                                            t->right_margin, csi_count(csi), csi->final == 'T');
         else
@@ -981,6 +995,7 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void dispatch_csi(struct wsap_vtcore *t,
             int right = csi->nparams > 1 && csi->params[1] > 0 ? csi->params[1] - 1 : t->cols - 1;
             if (left < right && right < t->cols) {
                 t->left_margin = left; t->right_margin = right;
+                sync_lr_partial(t);
                 sc_home(t);
             }
         } else if (!csi->prefix) {
@@ -1171,19 +1186,19 @@ static void dispatch_esc(struct wsap_vtcore *t, unsigned char ch)
     case ']':
         ESC_TRACE(t, "ESC] → ST_OSC");
         t->state = ST_OSC;
-        t->osc_len = 0;
+        wsap_vtcore_osc_end(t);
         t->str_truncated = false;
         break;
     case 'P':
         ESC_TRACE(t, "ESCP → ST_DCS");
         t->state = ST_DCS;
-        t->dcs_len = 0;
+        wsap_vtcore_dcs_end(t);
         t->str_truncated = false;
         t->dcs_graphics_disabled = false;
         break;
     case '_':
         t->state = t->graphics_receive ? ST_APC_START : ST_IGNORE;
-        t->dcs_len = 0;
+        wsap_vtcore_dcs_end(t);
         t->str_truncated = false;
         break;
     case '^':
@@ -1225,7 +1240,7 @@ static void dispatch_esc(struct wsap_vtcore *t, unsigned char ch)
         /* Outside the left and right margins, RI stops at the top margin. */
         if (t->cursor_y == t->scroll_top && !lr_col_in_margins(t, t->cursor_x))
             t->edge = EDGE_NONE;
-        else if (t->cursor_y == t->scroll_top && lr_margins_partial(t))
+        else if (t->cursor_y == t->scroll_top && t->lr_partial)
             wsap_vtcore_screen_scroll_rect(t, t->scroll_top, t->scroll_bottom,
                                            t->left_margin, t->right_margin, 1, true);
         else if (t->cursor_y == t->scroll_top)
@@ -1264,7 +1279,7 @@ static void apc_finish(struct wsap_vtcore *t, bool st)
         wsap_vtcore_kitty_dispatch(t, t->dcs_buf, (size_t)t->dcs_len);
     else
         wsap_vtcore_kitty_abort(t);
-    t->dcs_len = 0;
+    wsap_vtcore_dcs_end(t);
     t->state = ST_GROUND;
 }
 
@@ -1273,8 +1288,8 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
     if (ch >= 0x80 && t->state != ST_OSC && t->state != ST_DCS && t->state != ST_IGNORE &&
         t->state != ST_APC_START && t->state != ST_APC && t->state != ST_APC_ESC) {
         ESC_TRACE(t, "  0x%02x in state %d → abort → ST_GROUND", ch, t->state);
-        t->osc_len = 0;
-        t->dcs_len = 0;
+        wsap_vtcore_osc_end(t);
+        wsap_vtcore_dcs_end(t);
         t->state = ST_GROUND;
         wsap_vtcore_text_ground(t, ch);
         return;
@@ -1335,13 +1350,13 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
         }
         break;
     case ST_IGNORE:
-        if (ch == 0x07 || ch == 0x18 || ch == 0x1a || ch == 0x9c)
+        if (ch == 0x07 || ch == 0x18 || ch == 0x1a)
             t->state = ST_GROUND;
         else if (ch == 0x1b)
             t->state = ST_IGNORE_ESC;
         break;
     case ST_IGNORE_ESC:
-        if (ch == '\\' || ch == 0x07 || ch == 0x18 || ch == 0x1a || ch == 0x9c)
+        if (ch == '\\' || ch == 0x07 || ch == 0x18 || ch == 0x1a)
             t->state = ST_GROUND;
         else {
             t->state = ST_ESC;
@@ -1376,7 +1391,7 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
         } else if (ch == 0x1b) {
             t->state = ST_STR_ESC;
         } else if (ch < 0x20) {
-            t->osc_len = 0;
+            wsap_vtcore_osc_end(t);
             t->state = ST_GROUND;
             wsap_vtcore_text_ground(t, ch);
         } else if (wsap_vtcore_osc_room(t) || wsap_vtcore_osc_grow(t)) {
@@ -1391,12 +1406,12 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
             wsap_vtcore_sixel_header(t->dcs_buf, (size_t)t->dcs_len);
         if (ch == 0x07 || (ch == 0x9c && sixel_control)) {
             dcs_dispatch(t, ch != 0x07);
-            t->dcs_len = 0;
+            wsap_vtcore_dcs_end(t);
             t->state = ST_GROUND;
         } else if (ch == 0x1b) {
             t->state = ST_DCS_ESC;
         } else if (ch < 0x20 && !sixel_control) {
-            t->dcs_len = 0;
+            wsap_vtcore_dcs_end(t);
             t->state = ST_GROUND;
             wsap_vtcore_text_ground(t, ch);
         } else if (dcs_reserve(t, 1)) {
@@ -1409,10 +1424,10 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
     case ST_DCS_ESC:
         if (ch == '\\') {
             dcs_dispatch(t, true);
-            t->dcs_len = 0;
+            wsap_vtcore_dcs_end(t);
             t->state = ST_GROUND;
         } else {
-            t->dcs_len = 0;
+            wsap_vtcore_dcs_end(t);
             t->state = ST_ESC;
             wsap_vtcore_escape_byte(t, ch);
         }
@@ -1422,8 +1437,8 @@ void wsap_vtcore_escape_byte(struct wsap_vtcore *t, unsigned char ch)
             wsap_vtcore_osc_finish(t);
             t->state = ST_GROUND;
         } else {
-            t->osc_len = 0;
-            t->dcs_len = 0;
+            wsap_vtcore_osc_end(t);
+            wsap_vtcore_dcs_end(t);
             t->state = ST_ESC;
             wsap_vtcore_escape_byte(t, ch);
         }

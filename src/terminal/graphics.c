@@ -16,9 +16,21 @@
 #define PLACEMENT_PIXELS_MAX 65536
 #define FRAME_COUNT_MAX 64
 
+/* Immutable premultiplied pixel buffer shared by a stored frame, active scenes,
+ * and held mode 2026 placements. Refcounts change only under the core lock. */
+struct graphics_buffer {
+    unsigned refs;
+    uint32_t pixels[];
+};
+
+struct graphics_decoded {
+    struct graphics_buffer *buf;
+    wui_tk_vec2i size;
+    size_t bytes;
+};
+
 struct graphics_frame {
-    uint32_t *pixels;
-    /* The scene keeps this address, so it must stay stable. */
+    struct graphics_buffer *buf;
     wui_tk_image_ref image;
     size_t bytes;
     int32_t gap;
@@ -26,19 +38,17 @@ struct graphics_frame {
 
 struct graphics_image {
     struct graphics_image *next;
-    wui_tk_image_ref image;
+    wui_tk_vec2i size;
     size_t bytes;
     unsigned refs, placements;
     uint32_t id, number;
     bool alternate, sixel;
-    /* frames[0] is the base image, which lives in pixels. */
     struct graphics_frame *frames;
     int n_frames, frames_cap;
     int current;
     uint32_t loops_left;
     uint64_t frame_since_ms;
     bool playing, frame_start_pending;
-    uint32_t pixels[];
 };
 
 struct graphics_cut {
@@ -48,6 +58,10 @@ struct graphics_cut {
 struct graphics_placement {
     struct graphics_placement *next;
     struct graphics_image *image;
+    /* Set only on held copies for mode 2026 so rendering stays decoupled from
+     * mutations to the live image store while the frame is open. */
+    struct graphics_buffer *held_buf;
+    wui_tk_image_ref held_image;
     wui_tk_rect2i uv, dst;
     wui_tk_vec2i cell, extent;
     int col, count;
@@ -68,24 +82,40 @@ enum graphics_layer { BEHIND_CELLS, BEHIND_TEXT, ABOVE_TEXT, GRAPHICS_LAYERS };
 struct terminal_graphics {
     struct graphics_image *images;
     struct graphics_placement *placements;
+    /* Copies of placements visible when mode 2026 started; view_rows holds the
+     * matching row index of length held_rows until the frame ends. */
+    struct graphics_placement *held;
     size_t bytes;
     unsigned image_count, placement_count;
     wui_tk_scene scenes[GRAPHICS_LAYERS];
-    struct graphics_image *frame_refs[PLACEMENT_COUNT_MAX];
+    struct graphics_buffer *frame_refs[PLACEMENT_COUNT_MAX];
     unsigned n_frame_refs;
     uint64_t *row_ids;
     struct graphics_row *view_rows;
     uint32_t next_id;
     unsigned sixel_placements;
-    int row_cap, view_cap;
+    int row_cap, view_cap, held_rows;
 };
+
+static uint64_t next_image_gen(void)
+{
+    /* The GPU cache can retain a key after the allocator reuses an address. */
+    static _Atomic uint64_t generation = UINT64_C(1) << 63;
+    return atomic_fetch_add_explicit(&generation, 1, memory_order_relaxed);
+}
+
+static void buffer_unref(struct graphics_buffer *buf)
+{
+    if (buf && --buf->refs == 0)
+        free(buf);
+}
 
 static void image_unref(struct graphics_image *image)
 {
     if (--image->refs)
         return;
-    for (int i = 1; i < image->n_frames; i++)
-        free(image->frames[i].pixels);
+    for (int i = 0; i < image->n_frames; i++)
+        buffer_unref(image->frames[i].buf);
     free(image->frames);
     free(image);
 }
@@ -141,12 +171,24 @@ static void discard_screen(struct terminal_graphics *g, bool alternate)
     }
 }
 
+static void release_held(struct terminal_graphics *g)
+{
+    while (g->held) {
+        struct graphics_placement *p = g->held;
+        g->held = p->next;
+        buffer_unref(p->held_buf);
+        free(p->cuts);
+        free(p);
+    }
+    g->held_rows = 0;
+}
+
 static void clear_frame(struct terminal_graphics *g)
 {
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
         wui_tk_scene_reset(&g->scenes[layer], wui_tk_rect2f_make(0, 0, 0, 0));
     for (unsigned i = 0; i < g->n_frame_refs; i++)
-        image_unref(g->frame_refs[i]);
+        buffer_unref(g->frame_refs[i]);
     g->n_frame_refs = 0;
 }
 
@@ -155,6 +197,7 @@ void terminal_graphics_destroy(struct terminal_graphics *g)
     if (!g)
         return;
     clear_frame(g);
+    release_held(g);
     while (g->images)
         image_remove(g, &g->images);
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
@@ -165,7 +208,7 @@ void terminal_graphics_destroy(struct terminal_graphics *g)
 }
 
 static enum wsap_vtcore_graphics_result decode_pixels(const struct wsap_vtcore_graphics *cmd,
-    const uint8_t *input, size_t len, struct graphics_image **out)
+    const uint8_t *input, size_t len, struct graphics_decoded *out)
 {
     bool is_png = cmd->format == WSAP_VTCORE_GRAPHICS_PNG;
     png_image png = {.version = PNG_IMAGE_VERSION};
@@ -187,32 +230,31 @@ static enum wsap_vtcore_graphics_result decode_pixels(const struct wsap_vtcore_g
     result = WSAP_VTCORE_GRAPHICS_NO_SPACE;
     if (bytes > IMAGE_DECODE_BYTES_MAX)
         goto done;
-    struct graphics_image *image = malloc(sizeof(*image) + bytes);
-    if (!image)
+    struct graphics_buffer *buf = malloc(sizeof(*buf) + bytes);
+    if (!buf)
         goto done;
-    *image = (struct graphics_image){
-        .image = {.pixels = image->pixels, .size = {.x = (int)w, .y = (int)h}},
-        .bytes = bytes, .refs = 1, .id = cmd->image_id, .number = cmd->image_number,
-        .alternate = cmd->alternate,
-        .sixel = cmd->action == WSAP_VTCORE_GRAPHICS_SIXEL,
-    };
+    buf->refs = 1;
     if (is_png) {
         png.format = PNG_FORMAT_RGBA;
-        if (!png_image_finish_read(&png, NULL, image->pixels, 0, NULL)) {
-            image_unref(image);
+        if (!png_image_finish_read(&png, NULL, buf->pixels, 0, NULL)) {
+            buffer_unref(buf);
             result = WSAP_VTCORE_GRAPHICS_INVALID;
             goto done;
         }
-        input = (const uint8_t *)image->pixels;
+        input = (const uint8_t *)buf->pixels;
     }
     for (size_t i = 0; i < count; i++, input += channels) {
         unsigned a = channels == 4 ? input[3] : 255;
         unsigned r = (input[0] * a + 127) / 255;
         unsigned g = (input[1] * a + 127) / 255;
         unsigned b = (input[2] * a + 127) / 255;
-        image->pixels[i] = a << 24 | r << 16 | g << 8 | b;
+        buf->pixels[i] = a << 24 | r << 16 | g << 8 | b;
     }
-    *out = image;
+    *out = (struct graphics_decoded){
+        .buf = buf,
+        .size = { .x = (int)w, .y = (int)h },
+        .bytes = bytes,
+    };
     result = WSAP_VTCORE_GRAPHICS_OK;
 done:
     if (is_png) png_image_free(&png);
@@ -220,7 +262,7 @@ done:
 }
 
 static enum wsap_vtcore_graphics_result decode(const struct wsap_vtcore_graphics *cmd,
-                                               struct graphics_image **out)
+                                               struct graphics_decoded *out)
 {
     if (!cmd->zlib)
         return decode_pixels(cmd, cmd->data, cmd->len, out);
@@ -250,38 +292,57 @@ static struct graphics_image **find_image(struct terminal_graphics *g, uint32_t 
     return link;
 }
 
-/* Prefer retaining images with a placement when reclaiming the image quota. */
-static void store_image(struct terminal_graphics *g, struct graphics_image *image)
+/* Evicts stored images until `bytes` fit within IMAGE_BYTES_MAX (and, when
+ * `keep` is NULL, an image slot fits within IMAGE_COUNT_MAX). Unplaced images
+ * are evicted first, and `keep` is never evicted. */
+static bool reserve_bytes(struct terminal_graphics *g, size_t bytes,
+                          const struct graphics_image *keep)
 {
-    /* The GPU cache can retain a key after the allocator reuses its address. */
-    static _Atomic uint64_t generation = UINT64_C(1) << 63;
-    image->image.gen = atomic_fetch_add_explicit(&generation, 1, memory_order_relaxed);
+    if (bytes > IMAGE_BYTES_MAX)
+        return false;
+    while (bytes > IMAGE_BYTES_MAX - g->bytes || (!keep && g->image_count >= IMAGE_COUNT_MAX)) {
+        struct graphics_image **oldest = NULL, **unused = NULL;
+        for (struct graphics_image **link = &g->images; *link; link = &(*link)->next) {
+            if (*link == keep)
+                continue;
+            oldest = link;
+            if (!(*link)->placements)
+                unused = link;
+        }
+        if (!oldest)
+            return false;
+        image_remove(g, unused ? unused : oldest);
+    }
+    return true;
+}
+
+static bool store_image(struct terminal_graphics *g, struct graphics_image *image,
+                        struct graphics_buffer *buf)
+{
+    struct graphics_frame *frames = calloc(4, sizeof(*frames));
+    if (!frames)
+        return false;
     struct graphics_image **same = image->id ? find_image(g, image->id, 0, image->alternate) : NULL;
     if (same && *same)
         image_remove(g, same);
-    while (g->bytes + image->bytes > IMAGE_BYTES_MAX || g->image_count >= IMAGE_COUNT_MAX) {
-        struct graphics_image **oldest = &g->images, **unused = NULL;
-        for (struct graphics_image **link = &g->images; *link; link = &(*link)->next) {
-            oldest = link;
-            if (!(*link)->placements) unused = link;
-        }
-        image_remove(g, unused ? unused : oldest);
+    if (!reserve_bytes(g, image->bytes, NULL)) {
+        free(frames);
+        return false;
     }
     image->frames_cap = 4;
-    image->frames = calloc((size_t)image->frames_cap, sizeof(*image->frames));
-    if (!image->frames) {
-        image_unref(image);
-        return;
-    }
-    /* The base image is frame one. */
+    image->frames = frames;
     image->frames[0] = (struct graphics_frame){
-        .pixels = image->pixels, .image = image->image, .bytes = image->bytes, .gap = 0,
+        .buf = buf,
+        .image = { .pixels = buf->pixels, .size = image->size, .gen = next_image_gen() },
+        .bytes = image->bytes,
+        .gap = 0,
     };
     image->n_frames = 1;
     image->next = g->images;
     g->images = image;
     g->bytes += image->bytes;
     g->image_count++;
+    return true;
 }
 
 static int extent_cells(int pixels, int cell)
@@ -297,7 +358,7 @@ static enum wsap_vtcore_graphics_result make_placement(struct wsap_vtcore *term,
     if (cell.x <= 0 || cell.y <= 0 || cell.x > PLACEMENT_PIXELS_MAX || cell.y > PLACEMENT_PIXELS_MAX)
         return WSAP_VTCORE_GRAPHICS_INVALID;
     wui_tk_rect2i uv = {.x = cmd->source_pos.x, .y = cmd->source_pos.y};
-    int w = image->image.size.x - uv.x, h = image->image.size.y - uv.y;
+    int w = image->size.x - uv.x, h = image->size.y - uv.y;
     uv.width = cmd->source_size.x ? wui_tk_min_i32(cmd->source_size.x, w) : w;
     uv.height = cmd->source_size.y ? wui_tk_min_i32(cmd->source_size.y, h) : h;
     wui_tk_rect2i dst = {.x = cmd->offset.x, .y = cmd->offset.y, .width = uv.width, .height = uv.height};
@@ -443,6 +504,63 @@ static bool rows_capture(struct terminal_graphics *g, struct wsap_vtcore *term,
     return true;
 }
 
+static int compare_rows(const void *ap, const void *bp)
+{
+    const struct graphics_row *a = ap, *b = bp;
+    return (a->id > b->id) - (a->id < b->id);
+}
+
+static bool index_view(struct terminal_graphics *g, struct wsap_vtcore *term,
+                       bool live_view, int rows)
+{
+    if (!wui_tk_grow_i32(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||
+        !rows_capture(g, term, live_view, 0, rows))
+        return false;
+    for (int y = 0; y < rows; y++)
+        g->view_rows[y] = (struct graphics_row){g->row_ids[y], y};
+    qsort(g->view_rows, (size_t)rows, sizeof(*g->view_rows), compare_rows);
+    return true;
+}
+
+/* Copies active-screen placements and freezes each placement's current frame
+ * buffer so commands inside an open mode 2026 frame do not alter what paints. */
+static void hold_placements(struct terminal_graphics *g, struct wsap_vtcore *term,
+                            const struct wsap_vtcore_graphics *cmd)
+{
+    release_held(g);
+    if (!g->placements || cmd->grid.y <= 0 ||
+        !index_view(g, term, wsap_vtcore_scrollback(term).offset == 0, cmd->grid.y))
+        return;
+    g->held_rows = cmd->grid.y;
+    struct graphics_placement **tail = &g->held;
+    for (const struct graphics_placement *p = g->placements; p; p = p->next) {
+        if (p->image->alternate != cmd->alternate)
+            continue;
+        size_t size = sizeof(*p) + (size_t)p->count * sizeof(p->rows[0]);
+        size_t cuts = (size_t)p->n_cuts * sizeof(*p->cuts);
+        struct graphics_placement *copy = malloc(size);
+        struct graphics_cut *spans = cuts ? malloc(cuts) : NULL;
+        if (!copy || (cuts && !spans)) {
+            free(copy);
+            free(spans);
+            return;
+        }
+        memcpy(copy, p, size);
+        if (cuts)
+            memcpy(spans, p->cuts, cuts);
+        const struct graphics_frame *frame = &p->image->frames[p->image->current];
+        copy->next = NULL;
+        copy->image = NULL;
+        copy->held_buf = frame->buf;
+        copy->held_buf->refs++;
+        copy->held_image = frame->image;
+        copy->cuts = spans;
+        copy->cut_cap = p->n_cuts;
+        *tail = copy;
+        tail = &copy->next;
+    }
+}
+
 static void erase_region(struct terminal_graphics *g, struct wsap_vtcore *term,
                          const struct wsap_vtcore_graphics *cmd)
 {
@@ -481,13 +599,52 @@ static enum wsap_vtcore_graphics_result delete_images(struct terminal_graphics *
     char mode = cmd->delete_mode;
     bool hard = mode >= 'A' && mode <= 'Z';
     if (hard) mode += 'a' - 'A';
+    if (mode == 'f') {
+        if (!cmd->image_id && !cmd->image_number)
+            return WSAP_VTCORE_GRAPHICS_INVALID;
+        struct graphics_image **target = find_image(g, cmd->image_id, cmd->image_number,
+                                                    cmd->alternate);
+        struct graphics_image *image = *target;
+        if (!image || image->sixel)
+            return WSAP_VTCORE_GRAPHICS_OK;
+        if (cmd->image_number)
+            reply->image_id = image->id;
+        if (image->n_frames <= 1) {
+            if (hard)
+                image_remove(g, target);
+            return WSAP_VTCORE_GRAPHICS_OK;
+        }
+        /* Kitty passes the 1-based frame index in `r`, which the parser places
+         * in placement_size.y for delete commands; zero defaults to frame 1. */
+        int frame = cmd->placement_size.y;
+        if (frame <= 0)
+            frame = 1;
+        if (frame > image->n_frames)
+            frame = image->n_frames;
+        int idx = frame - 1;
+        size_t removed = image->frames[idx].bytes;
+        buffer_unref(image->frames[idx].buf);
+        if (idx < image->n_frames - 1)
+            memmove(&image->frames[idx], &image->frames[idx + 1],
+                    (size_t)(image->n_frames - 1 - idx) * sizeof(image->frames[0]));
+        image->n_frames--;
+        image->bytes -= removed;
+        g->bytes -= removed;
+        if (image->current >= image->n_frames)
+            image->current = image->n_frames - 1;
+        else if (image->current > idx)
+            image->current--;
+        if (image->n_frames < 2)
+            image->playing = false;
+        return WSAP_VTCORE_GRAPHICS_OK;
+    }
     int col = cmd->source_pos.x - 1, row = cmd->source_pos.y - 1;
     if (mode == 'c') {
         col = cmd->cursor.x;
         row = cmd->cursor.y;
     }
     uint32_t target_id = cmd->image_id;
-    if (mode == 'i' && !target_id) {
+    if ((mode == 'i' && !target_id) || mode == 'n') {
         if (!cmd->image_number)
             return WSAP_VTCORE_GRAPHICS_INVALID;
         struct graphics_image *image = *find_image(g, 0, cmd->image_number, cmd->alternate);
@@ -513,8 +670,11 @@ static enum wsap_vtcore_graphics_result delete_images(struct terminal_graphics *
                 for (int y = 0; y < cmd->grid.y && !match; y++)
                     match = covers_row(p, g->row_ids[y]);
                 break;
-            case 'i': match = p->image->id == target_id && (!cmd->placement_id ||
-                                                            p->id == cmd->placement_id); break;
+            case 'i':
+            case 'n':
+                match = p->image->id == target_id &&
+                        (!cmd->placement_id || p->id == cmd->placement_id);
+                break;
             case 'r': match = p->image->id && p->image->id >= (uint32_t)cmd->source_pos.x &&
                                              p->image->id <= (uint32_t)cmd->source_pos.y; break;
             case 'z': match = p->z == cmd->z_index; break;
@@ -537,64 +697,71 @@ static enum wsap_vtcore_graphics_result delete_images(struct terminal_graphics *
             link = &p->next;
         }
     }
-    if (hard && mode == 'i' && !cmd->placement_id)
+    if (hard && (mode == 'i' || mode == 'n') && !cmd->placement_id)
         free_unplaced(g, false, cmd->alternate, target_id, true);
     free_unplaced(g, true, cmd->alternate, 0, false);
     return WSAP_VTCORE_GRAPHICS_OK;
 }
 
-static enum wsap_vtcore_graphics_result store_frame(struct graphics_image *image,
+static enum wsap_vtcore_graphics_result store_frame(struct terminal_graphics *g,
+                                                    struct graphics_image *image,
                                                     const struct wsap_vtcore_graphics *cmd)
 {
-    struct graphics_image *frame = NULL;
+    if (cmd->frame_target > (uint32_t)image->n_frames)
+        return WSAP_VTCORE_GRAPHICS_NOT_FOUND;
+    struct graphics_decoded frame = {0};
     enum wsap_vtcore_graphics_result result = decode(cmd, &frame);
     if (result != WSAP_VTCORE_GRAPHICS_OK)
         return result;
-    if (!wui_tk_vec2i_eq(frame->image.size, image->image.size) ||
+    if (!wui_tk_vec2i_eq(frame.size, image->size) ||
         image->n_frames >= FRAME_COUNT_MAX) {
-        image_unref(frame);
+        buffer_unref(frame.buf);
         return image->n_frames >= FRAME_COUNT_MAX ? WSAP_VTCORE_GRAPHICS_NO_SPACE
                                                   : WSAP_VTCORE_GRAPHICS_INVALID;
+    }
+    if (!reserve_bytes(g, frame.bytes, image)) {
+        buffer_unref(frame.buf);
+        return WSAP_VTCORE_GRAPHICS_NO_SPACE;
     }
     if (image->n_frames == image->frames_cap) {
         if (!wui_tk_grow_i32(&image->frames, &image->frames_cap, image->n_frames + 1,
                        sizeof(*image->frames))) {
-            image_unref(frame);
+            buffer_unref(frame.buf);
             return WSAP_VTCORE_GRAPHICS_NO_SPACE;
         }
     }
-    uint32_t *pixels = malloc(frame->bytes);
-    if (!pixels) {
-        image_unref(frame);
-        return WSAP_VTCORE_GRAPHICS_NO_SPACE;
-    }
-    memcpy(pixels, frame->pixels, frame->bytes);
+    uint32_t *pixels = frame.buf->pixels;
     /* A frame that names a background composes over it with the straight
      * alpha of its pixels. Full frames are the only sizes accepted. */
-    if (cmd->frame_target >= 1 && (int)cmd->frame_target < image->n_frames &&
+    if (cmd->frame_target &&
         cmd->source_size.x == 0 && cmd->source_size.y == 0 &&
         cmd->source_pos.x == 0 && cmd->source_pos.y == 0 &&
         cmd->offset.x == 0 && cmd->offset.y == 0) {
-        const uint32_t *below = image->frames[cmd->frame_target - 1].pixels;
-        size_t count = frame->bytes / sizeof(*pixels);
+        const uint32_t *below = image->frames[cmd->frame_target - 1].buf->pixels;
+        size_t count = frame.bytes / sizeof(*pixels);
         for (size_t i = 0; i < count; i++) {
             unsigned a = pixels[i] >> 24;
             if (a == 255) continue;
             unsigned inv = 255 - a;
             unsigned r = ((pixels[i] >> 16 & 255) * 255 + (below[i] >> 16 & 255) * inv) / 255;
-            unsigned g = ((pixels[i] >> 8 & 255) * 255 + (below[i] >> 8 & 255) * inv) / 255;
+            unsigned gch = ((pixels[i] >> 8 & 255) * 255 + (below[i] >> 8 & 255) * inv) / 255;
             unsigned b = ((pixels[i] & 255) * 255 + (below[i] & 255) * inv) / 255;
-            pixels[i] = 0xFF000000u | r << 16 | g << 8 | b;
+            pixels[i] = 0xFF000000u | r << 16 | gch << 8 | b;
         }
     }
     image->frames[image->n_frames] = (struct graphics_frame){
-        .pixels = pixels, .bytes = frame->bytes, .gap = cmd->frame_gap,
-        .image = {.pixels = pixels, .size = image->image.size,
-                  .gen = image->image.gen + (uint64_t)image->n_frames},
+        .buf = frame.buf,
+        .bytes = frame.bytes,
+        .gap = cmd->frame_gap ? cmd->frame_gap : 40,
+        .image = {
+            .pixels = pixels,
+            .size = image->size,
+            .gen = next_image_gen(),
+        },
     };
     image->n_frames++;
-    image->bytes += frame->bytes;
-    image_unref(frame);
+    image->bytes += frame.bytes;
+    g->bytes += frame.bytes;
 
     return WSAP_VTCORE_GRAPHICS_OK;
 }
@@ -602,9 +769,7 @@ static enum wsap_vtcore_graphics_result store_frame(struct graphics_image *image
 static enum wsap_vtcore_graphics_result play_image(struct graphics_image *image,
                                                   const struct wsap_vtcore_graphics *cmd)
 {
-    if (cmd->frame && (int)cmd->frame > image->n_frames)
-        return WSAP_VTCORE_GRAPHICS_NOT_FOUND;
-    if (cmd->frame_target && (int)cmd->frame_target > image->n_frames)
+    if (cmd->frame > (uint32_t)image->n_frames || cmd->frame_target > (uint32_t)image->n_frames)
         return WSAP_VTCORE_GRAPHICS_NOT_FOUND;
     if (cmd->frame) image->current = (int)cmd->frame - 1;
     if (cmd->animation) {
@@ -635,17 +800,23 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
             return WSAP_VTCORE_GRAPHICS_NOT_FOUND;
         if (cmd->image_number) reply->image_id = image->id;
         if (cmd->action == WSAP_VTCORE_GRAPHICS_FRAME)
-            return store_frame(image, cmd);
+            return store_frame(g, image, cmd);
         return play_image(image, cmd);
     }
     case WSAP_VTCORE_GRAPHICS_RESET:
-        if (g) while (g->images) image_remove(g, &g->images);
+        if (g) {
+            release_held(g);
+            while (g->images) image_remove(g, &g->images);
+        }
         return WSAP_VTCORE_GRAPHICS_OK;
     case WSAP_VTCORE_GRAPHICS_DISCARD_SCREEN:
         if (g) discard_screen(g, cmd->alternate);
         return WSAP_VTCORE_GRAPHICS_OK;
     case WSAP_VTCORE_GRAPHICS_ERASE:
         if (g) erase_region(g, t->session.term, cmd);
+        return WSAP_VTCORE_GRAPHICS_OK;
+    case WSAP_VTCORE_GRAPHICS_HOLD:
+        if (g) hold_placements(g, t->session.term, cmd);
         return WSAP_VTCORE_GRAPHICS_OK;
     case WSAP_VTCORE_GRAPHICS_DELETE:
         return g ? delete_images(g, t->session.term, cmd, reply) : WSAP_VTCORE_GRAPHICS_OK;
@@ -654,19 +825,31 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
     bool place = cmd->action == WSAP_VTCORE_GRAPHICS_SIXEL ||
         cmd->action == WSAP_VTCORE_GRAPHICS_TRANSMIT_AND_PLACE || cmd->action == WSAP_VTCORE_GRAPHICS_PLACE;
     bool transmit = cmd->action != WSAP_VTCORE_GRAPHICS_PLACE;
+    struct graphics_decoded decoded = {0};
     struct graphics_image *image = NULL;
     if (transmit) {
-        enum wsap_vtcore_graphics_result result = decode(cmd, &image);
+        enum wsap_vtcore_graphics_result result = decode(cmd, &decoded);
         if (result != WSAP_VTCORE_GRAPHICS_OK)
             return result;
-        if (cmd->action == WSAP_VTCORE_GRAPHICS_QUERY) {
-            image_unref(image);
+        if (cmd->action == WSAP_VTCORE_GRAPHICS_QUERY ||
+            (!place && !cmd->image_id && !cmd->image_number)) {
+            buffer_unref(decoded.buf);
             return WSAP_VTCORE_GRAPHICS_OK;
         }
-        if (!place && !image->id && !image->number) {
-            image_unref(image);
-            return WSAP_VTCORE_GRAPHICS_OK;
+        image = calloc(1, sizeof(*image));
+        if (!image) {
+            buffer_unref(decoded.buf);
+            return WSAP_VTCORE_GRAPHICS_NO_SPACE;
         }
+        *image = (struct graphics_image){
+            .size = decoded.size,
+            .bytes = decoded.bytes,
+            .refs = 1,
+            .id = cmd->image_id,
+            .number = cmd->image_number,
+            .alternate = cmd->alternate,
+            .sixel = cmd->action == WSAP_VTCORE_GRAPHICS_SIXEL,
+        };
     } else {
         image = g ? *find_image(g, cmd->image_id, cmd->image_number, cmd->alternate) : NULL;
         if (!image)
@@ -676,7 +859,10 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
     if (!g) {
         g = calloc(1, sizeof(*g));
         if (!g) {
-            image_unref(image);
+            if (transmit) {
+                buffer_unref(decoded.buf);
+                image_unref(image);
+            }
             return WSAP_VTCORE_GRAPHICS_NO_SPACE;
         }
         t->graphics = g;
@@ -690,14 +876,22 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
     if (place) {
         enum wsap_vtcore_graphics_result result = make_placement(t->session.term, image, cmd, &p);
         if (result != WSAP_VTCORE_GRAPHICS_OK) {
-            if (transmit) image_unref(image);
+            if (transmit) {
+                buffer_unref(decoded.buf);
+                image_unref(image);
+            }
             return result;
         }
     }
     if (transmit) {
+        if (!store_image(g, image, decoded.buf)) {
+            free(p);
+            buffer_unref(decoded.buf);
+            image_unref(image);
+            return WSAP_VTCORE_GRAPHICS_NO_SPACE;
+        }
         if (image->id && image->number)
             reply->image_id = image->id;
-        store_image(g, image);
     }
     if (p) {
         reply->extent = (struct wsap_vtcore_vector2i){p->extent.x, p->extent.y};
@@ -709,27 +903,9 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
 
 uint64_t terminal_graphics_next_ms(const struct terminal *t, uint64_t now_ms)
 {
-    const struct terminal_graphics *g = t ? t->graphics : NULL;
-    if (!g)
+    if (!t || !t->graphics_next_ms)
         return 0;
-    uint64_t next = 0;
-    for (const struct graphics_placement *p = g->placements; p; p = p->next) {
-        struct graphics_image *image = p->image;
-        if (!image->playing || image->n_frames < 2)
-            continue;
-        int32_t gap = image->frames[image->current].gap;
-        uint64_t due = image->frame_since_ms + (uint64_t)(gap < 0 ? 0 : gap);
-        if (due <= now_ms)
-            due = now_ms + 1;
-        if (!next || due < next) next = due;
-    }
-    return next;
-}
-
-static int compare_rows(const void *ap, const void *bp)
-{
-    const struct graphics_row *a = ap, *b = bp;
-    return (a->id > b->id) - (a->id < b->id);
+    return t->graphics_next_ms <= now_ms ? now_ms + 1 : t->graphics_next_ms;
 }
 
 static int find_row(const struct terminal_graphics *g, int count, uint64_t id)
@@ -746,11 +922,11 @@ static int scale_pixels(int px, int target, int base)
     return wui_tk_sat_i32(((int64_t)px * target + base / 2) / base);
 }
 
-/* The frame that an image shows at `now_ms`, advancing the playback. */
-static const wui_tk_image_ref *frame_image(struct graphics_image *image, uint64_t now_ms)
+/* Advances animation state to `now_ms` and returns the active frame. */
+static const struct graphics_frame *frame_select(struct graphics_image *image, uint64_t now_ms)
 {
     if (!image->playing || image->n_frames < 2)
-        return &image->frames[image->current].image;
+        return &image->frames[image->current];
     /* The first frame of a new playback starts at the frame that follows
      * the control command. */
     if (image->frame_start_pending) {
@@ -770,7 +946,7 @@ static const wui_tk_image_ref *frame_image(struct graphics_image *image, uint64_
             if (image->loops_left == 1 && image->loops_left != UINT32_MAX) {
                 image->playing = false;
                 image->current = 0;
-                return &image->frames[0].image;
+                return &image->frames[0];
             }
             if (image->loops_left != UINT32_MAX) image->loops_left--;
             image->current = 0;
@@ -778,13 +954,12 @@ static const wui_tk_image_ref *frame_image(struct graphics_image *image, uint64_
         if (image->frames[image->current].gap >= 0 && image->frame_since_ms == due)
             break;
     }
-    return &image->frames[image->current].image;
+    return &image->frames[image->current];
 }
 
 static bool draw_image_clip(wui_tk_scene *scene, const struct graphics_placement *p,
-                            wui_tk_rect2i dst, wui_tk_rect2i clip, uint64_t now_ms)
+                            const wui_tk_image_ref *frame, wui_tk_rect2i dst, wui_tk_rect2i clip)
 {
-    const wui_tk_image_ref *frame = frame_image(p->image, now_ms);
     return wui_tk_scene_push_clip_px(scene, clip) == WUI_TK_OK &&
            wui_tk_scene_add_cpu_image_rect_px(
                scene, dst, frame,
@@ -792,9 +967,10 @@ static bool draw_image_clip(wui_tk_scene *scene, const struct graphics_placement
            wui_tk_scene_pop_clip_px(scene) == WUI_TK_OK;
 }
 
-static bool draw_placement(const struct terminal_graphics *g, wui_tk_scene *scene,
-                           struct graphics_placement *p, wui_tk_rect2i bounds,
-                           wui_tk_vec2i cell, int count, uint64_t now_ms)
+static struct graphics_buffer *draw_placement(const struct terminal_graphics *g,
+                                              wui_tk_scene *scene,
+                                              struct graphics_placement *p, wui_tk_rect2i bounds,
+                                              wui_tk_vec2i cell, int count, uint64_t now_ms)
 {
     wui_tk_rect2i dst = {
         .x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)p->col * cell.x +
@@ -803,6 +979,8 @@ static bool draw_placement(const struct terminal_graphics *g, wui_tk_scene *scen
         .height = wui_tk_max_i32(1, scale_pixels(p->dst.height, cell.y, p->cell.y)),
     };
     int offset = scale_pixels(p->dst.y, cell.y, p->cell.y);
+    struct graphics_buffer *frame_buf = NULL;
+    const wui_tk_image_ref *frame_ref = NULL;
     bool drew = false;
     for (int i = 0; i < p->count;) {
         int y = find_row(g, count, p->rows[i]);
@@ -828,56 +1006,81 @@ static bool draw_placement(const struct terminal_graphics *g, wui_tk_scene *scen
             int x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)span->first * cell.x);
             int stop = wui_tk_min_i32(x, right);
             if (stop > left) {
+                if (!frame_ref) {
+                    if (p->held_buf) {
+                        frame_buf = p->held_buf;
+                        frame_ref = &p->held_image;
+                    } else {
+                        const struct graphics_frame *f = frame_select(p->image, now_ms);
+                        frame_buf = f->buf;
+                        frame_ref = &f->image;
+                    }
+                }
                 wui_tk_rect2i piece = clip;
                 piece.x = left;
                 piece.width = stop - left;
-                if (!draw_image_clip(scene, p, dst, piece, now_ms)) return drew;
+                if (!draw_image_clip(scene, p, frame_ref, dst, piece))
+                    return drew ? frame_buf : NULL;
                 drew = true;
             }
             x = wui_tk_sat_i32((int64_t)bounds.x + (int64_t)span->end * cell.x);
             left = wui_tk_max_i32(left, x);
         }
         if (right > left) {
+            if (!frame_ref) {
+                if (p->held_buf) {
+                    frame_buf = p->held_buf;
+                    frame_ref = &p->held_image;
+                } else {
+                    const struct graphics_frame *f = frame_select(p->image, now_ms);
+                    frame_buf = f->buf;
+                    frame_ref = &f->image;
+                }
+            }
             clip.x = left;
             clip.width = right - left;
-            if (!draw_image_clip(scene, p, dst, clip, now_ms)) return drew;
+            if (!draw_image_clip(scene, p, frame_ref, dst, clip))
+                return drew ? frame_buf : NULL;
             drew = true;
         }
     }
-    return drew;
+    return drew ? frame_buf : NULL;
 }
 
 struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wui_tk_rect2i bounds,
                                                             int rows, bool live_view, uint64_t now_ms)
 {
     struct terminal_graphics_layers result = {0};
+    t->graphics_next_ms = 0;
     struct terminal_graphics *g = t->graphics;
     if (!g)
         return result;
     clear_frame(g);
-    if (!g->placements || rows <= 0 || wui_tk_rect2i_is_empty(bounds))
+    bool sync = wsap_vtcore_sync_frame(t->session.term) != 0;
+    if (!sync)
+        release_held(g);
+    struct graphics_placement **list = sync ? &g->held : &g->placements;
+    int view_rows = sync ? g->held_rows : rows;
+    if (!*list || rows <= 0 || view_rows <= 0 || wui_tk_rect2i_is_empty(bounds))
         return result;
     const wui_tk_grid_cell_metrics *m = terminal_font_metrics(t);
     wui_tk_vec2i cell = {.x = m->cell_w, .y = m->cell_h};
     if (cell.x <= 0 || cell.y <= 0 ||
-        !wui_tk_grow_i32(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||
-        !rows_capture(g, t->session.term, live_view, 0, rows))
+        (!sync && !index_view(g, t->session.term, live_view, rows)))
         return result;
-    for (int y = 0; y < rows; y++)
-        g->view_rows[y] = (struct graphics_row){g->row_ids[y], y};
-    qsort(g->view_rows, (size_t)rows, sizeof(*g->view_rows), compare_rows);
     bool alternate = wsap_vtcore_modes(t->session.term).alternate;
-    bool prune = live_view && !wsap_vtcore_graphics_has_history(t->session.term);
+    bool prune = !sync && live_view && !wsap_vtcore_graphics_has_history(t->session.term);
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
         if (wui_tk_scene_push_clip_px(&g->scenes[layer], bounds) != WUI_TK_OK)
             return result;
-    for (struct graphics_placement **link = &g->placements; *link;) {
+    uint64_t next_ms = 0;
+    for (struct graphics_placement **link = list; *link;) {
         struct graphics_placement *p = *link;
-        if (p->image->alternate == alternate) {
+        if (sync || p->image->alternate == alternate) {
             if (prune) {
                 bool any = false;
                 for (int i = 0; i < p->count; i++) {
-                    if (find_row(g, rows, p->rows[i]) < 0) p->rows[i] = 0;
+                    if (find_row(g, view_rows, p->rows[i]) < 0) p->rows[i] = 0;
                     any |= p->rows[i] != 0;
                 }
                 if (!any) {
@@ -887,14 +1090,25 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
             }
             enum graphics_layer layer = p->z < INT32_MIN / 2 ? BEHIND_CELLS :
                                         p->z < 0 ? BEHIND_TEXT : ABOVE_TEXT;
-            if (draw_placement(g, &g->scenes[layer], p, bounds, cell, rows, now_ms)) {
-                p->image->refs++;
-                g->frame_refs[g->n_frame_refs++] = p->image;
+            struct graphics_buffer *drawn =
+                draw_placement(g, &g->scenes[layer], p, bounds, cell, view_rows, now_ms);
+            if (drawn) {
+                drawn->refs++;
+                g->frame_refs[g->n_frame_refs++] = drawn;
+                if (!sync && p->image->playing && p->image->n_frames >= 2) {
+                    int32_t gap = p->image->frames[p->image->current].gap;
+                    uint64_t due = p->image->frame_since_ms + (uint64_t)(gap < 0 ? 0 : gap);
+                    if (due <= now_ms)
+                        due = now_ms + 1;
+                    if (!next_ms || due < next_ms)
+                        next_ms = due;
+                }
             }
         }
         link = &p->next;
     }
-    free_unplaced(g, true, alternate, 0, false);
+    if (!sync)
+        free_unplaced(g, true, alternate, 0, false);
     const wui_tk_scene **layers[] = {&result.behind_cells, &result.behind_text, &result.above_text};
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++) {
         wui_tk_scene *scene = &g->scenes[layer];
@@ -902,5 +1116,6 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
             wui_tk_scene_is_valid(scene))
             *layers[layer] = scene;
     }
+    t->graphics_next_ms = next_ms;
     return result;
 }

@@ -142,6 +142,10 @@ struct resize_scratch {
     struct grow_buf row, rows, cells, line;
 };
 
+/* Control string buffers larger than this capacity are freed when the string
+ * ends, cancels, or resets. */
+#define STR_HEAP_KEEP (64u * 1024u)
+
 struct wsap_vtcore {
     /* CL 0 (64 B): locking and screen dimensions. */
     wsap_vtcore_mutex write_lock;
@@ -193,6 +197,9 @@ struct wsap_vtcore {
     bool application_cursor : 1;
     bool application_keypad : 1;
     bool lr_margin_mode : 1;
+    /* True when DECLRMM is active and left/right margins do not span the full
+     * width. Print and scroll fast paths check only this bit. */
+    bool lr_partial : 1;
     /* Text maps through a character set: GL holds a set other than ASCII,
      * or a single shift waits. The print fast paths test only this bit. */
     bool translate : 1;
@@ -253,11 +260,18 @@ struct wsap_vtcore {
     size_t osc_heap_cap;
     char *dcs_buf;
     size_t dcs_cap;
+    /* Accumulated cost of expensive commands (graphics and repeats) since
+     * wsap_vtcore_feed() acquired the write lock. */
+    size_t feed_cost;
     wsap_vtcore_graphics_fn graphics_receive;
     void *graphics_ud;
     struct wsap_vtcore_kitty_upload *kitty_upload;
     struct wsap_vtcore_graphics_history *graphics_history;
     struct wsap_vtcore_styles *styles;
+    /* Snapshot of the view captured at the start of an open mode 2026 frame,
+     * and the monotonic frame counter. */
+    struct wsap_vtcore_snapshot *held;
+    uint64_t sync_frame;
     char *cwd;
     char *pointer_shape;
     /* Shell integration marks (marks.c). NULL until the first mark. */
@@ -409,6 +423,10 @@ static inline void send_response(struct wsap_vtcore *t, const char *str)
         t->cb.reply(t->cb.ud, str, strlen(str));
 }
 
+/* Starts a synchronized output frame (mode 2026) and captures the current view
+ * for frame snapshots. A repeated set leaves the open frame unchanged. Mode
+ * 2026 remains reset on allocation failure. */
+void wsap_vtcore_sync_begin(struct wsap_vtcore *t);
 /* Send CSI 48 ; rows ; cols ; height ; width t (mode 2048). */
 void wsap_vtcore_report_size(struct wsap_vtcore *t);
 /* Send CSI ? 997 ; scheme n (CSI ? 996 n and mode 2031). */
@@ -526,6 +544,26 @@ static inline bool wsap_vtcore_str_was_truncated(struct wsap_vtcore *t)
     bool truncated = t->str_truncated;
     t->str_truncated = false;
     return truncated;
+}
+
+static inline void wsap_vtcore_osc_end(struct wsap_vtcore *t)
+{
+    t->osc_len = 0;
+    if (t->osc_heap && t->osc_heap_cap > STR_HEAP_KEEP) {
+        free(t->osc_heap);
+        t->osc_heap = NULL;
+        t->osc_heap_cap = 0;
+    }
+}
+
+static inline void wsap_vtcore_dcs_end(struct wsap_vtcore *t)
+{
+    t->dcs_len = 0;
+    if (t->dcs_buf && t->dcs_cap > STR_HEAP_KEEP) {
+        free(t->dcs_buf);
+        t->dcs_buf = NULL;
+        t->dcs_cap = 0;
+    }
 }
 
 extern _Thread_local char wsap_vtcore_thread_anchor;

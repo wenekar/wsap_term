@@ -1081,6 +1081,15 @@ void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, 
 }
 
 static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int rows);
+
+/* Serial numbers distinguish row keys across terminals, resizes, and style
+ * reclamation passes. */
+uint64_t wsap_vtcore_next_serial(void)
+{
+    static _Atomic uint64_t next = 1;
+    return atomic_fetch_add_explicit(&next, 1, memory_order_relaxed);
+}
+
 static bool resize_inactive_screen(struct wsap_vtcore *t);
 
 void wsap_vtcore_screen_clear_alternate(struct wsap_vtcore *t)
@@ -1208,7 +1217,6 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     int cols = opt->size.x == 0 ? 80 : opt->size.x;
     int rows = opt->size.y == 0 ? 24 : opt->size.y;
 
-    static _Atomic uint64_t next_serial = 1;
     struct wsap_vtcore *t = calloc(1, sizeof(*t));
     if (!t)
         return NULL;
@@ -1219,7 +1227,7 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     memcpy(t->name, name, strlen(name) + 1);
     atomic_init(&t->writer_tid, 0);
     t->write_depth = 0;
-    t->serial = atomic_fetch_add_explicit(&next_serial, 1, memory_order_relaxed);
+    t->serial = wsap_vtcore_next_serial();
     t->cols = cols;
     t->rows = rows;
     t->scroll_bottom = rows - 1;
@@ -1295,6 +1303,7 @@ void wsap_vtcore_free(struct wsap_vtcore *t)
     wsap_vtcore_marks_free(t);
     wsap_vtcore_style_free(t);
     wsap_vtcore_gstore_free(t->gstore);
+    wsap_vtcore_snapshot_free(t->held);
     wsap_vtcore_mutex_destroy(&t->write_lock);
     free(t);
 }
@@ -1856,6 +1865,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
             wsap_vtcore_hist_view_rewrap(&t->view, &t->hist, cols);
         line_clamp_cursor(t);
         trim_reflow_buffers(t);
+        t->serial = wsap_vtcore_next_serial();
         t->full_gen++;
         wsap_vtcore_gstore_unpin(t->gstore);
         return true;
@@ -2106,6 +2116,9 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     if (cols == 1)
         reflow_selection(t, false);
     trim_reflow_buffers(t);
+    /* Resizing can reclaim history lines and recycle row IDs, so bump the
+     * serial to prevent stale cache key matches in reused snapshots. */
+    t->serial = wsap_vtcore_next_serial();
     t->full_gen++;
     wsap_vtcore_gstore_unpin(t->gstore);
     return true;
@@ -2160,6 +2173,9 @@ bool wsap_vtcore_resize(struct wsap_vtcore *t, struct wsap_vtcore_vector2i size)
     }
 
     bool ok = wsap_vtcore_resize_internal(t, cols, rows);
+    /* The held view has the old dimensions; the application redraws on resize. */
+    if (ok)
+        t->synchronized_output = false;
     if (ok && t->resize_reports)
         wsap_vtcore_report_size(t);
     wsap_vtcore_write_end(t);

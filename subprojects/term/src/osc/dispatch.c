@@ -7,7 +7,6 @@
 #include <stdio.h>
 
 #define OSC_HEAP_INIT 4096
-#define OSC_HEAP_KEEP (1u << 20)
 
 size_t wsap_vtcore_osc_room(const struct wsap_vtcore *t)
 {
@@ -158,7 +157,7 @@ void wsap_vtcore_osc_finish(struct wsap_vtcore *t)
         if (code >= 0 && (legacy_title || *rest == ';' || *rest == '\0' || code <= 2)) {
             const char *params = *rest == ';' ? rest + 1 : rest;
             switch (code) {
-            case 0: case 1: case 2:
+            case 0: case 2:
                 wsap_vtcore_title_set(t, params);
                 break;
             case 4:
@@ -197,10 +196,5 @@ void wsap_vtcore_osc_finish(struct wsap_vtcore *t)
             }
         }
     }
-    t->osc_len = 0;
-    if (t->osc_heap && t->osc_heap_cap > OSC_HEAP_KEEP) {
-        free(t->osc_heap);
-        t->osc_heap = NULL;
-        t->osc_heap_cap = 0;
-    }
+    wsap_vtcore_osc_end(t);
 }

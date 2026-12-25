@@ -110,7 +110,7 @@ void wsap_vtcore_text_ground(struct wsap_vtcore *t, unsigned char ch)
 static inline bool can_stream_bottom(const struct wsap_vtcore *t)
 {
     return t->state == ST_GROUND && !t->translate && !t->insert_mode &&
-           !t->lr_margin_mode &&
+           !t->lr_partial &&
            t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT && !t->inverse &&
            t->scroll_top == 0 && t->scroll_bottom == t->rows - 1 &&
            t->cursor_y == t->rows - 1 &&
@@ -139,7 +139,7 @@ static inline bool try_text_run(struct wsap_vtcore *t, const char *buf, size_t l
     struct text_pen pen = wsap_vtcore_text_pen(t);
     bool wrote = false;
     do {
-        struct srow *text = t->insert_mode || t->lr_margin_mode ? NULL : text_append_row(t);
+        struct srow *text = t->insert_mode || t->lr_partial ? NULL : text_append_row(t);
         if (text) {
             int x = t->cursor_x, avail = t->cols - x;
             struct text_run_bytes r = wsap_vtcore_text_run_bytes(text->text.text + text->text.text_len,
@@ -196,7 +196,14 @@ static inline bool try_text_run(struct wsap_vtcore *t, const char *buf, size_t l
 
 #define WSAP_VTCORE_FEED_KNOWN WSAP_VTCORE_FEED_ONLCR
 
-static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_t len, unsigned flags)
+/* Cost threshold at which wsap_vtcore_feed() yields the write lock between
+ * commands so small inputs containing large images or repeats do not starve
+ * rendering threads. */
+#define FEED_COST_MAX (64u * 1024u)
+
+/* Consumes bytes from buf and returns the byte count processed. Returns early
+ * between commands when feed_cost exceeds FEED_COST_MAX. */
+static size_t wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_t len, unsigned flags)
 {
     t->transport_newline = (flags & WSAP_VTCORE_FEED_ONLCR) != 0;
     uint16_t cur_flags = wsap_vtcore_current_flags(t);
@@ -211,11 +218,11 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
             else
                 wsap_vtcore_escape_byte(t, (unsigned char)buf[i++]);
             cur_flags = wsap_vtcore_current_flags(t);
-            if (i == len) return;
+            if (i == len || t->feed_cost > FEED_COST_MAX) return i;
         }
 
         unsigned char ch = (unsigned char)buf[i];
-        if (WSAP_VTCORE_EXPECT(ch >= 0x20 && ch < 0x7f && !t->after_prepend && !t->insert_mode && !t->lr_margin_mode &&
+        if (WSAP_VTCORE_EXPECT(ch >= 0x20 && ch < 0x7f && !t->after_prepend && !t->insert_mode && !t->lr_partial &&
                              t->state == ST_GROUND && !t->translate &&
                              t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT, 1)) {
             int avail = t->edge == EDGE_WRAP ? t->cols : t->cols - t->cursor_x;
@@ -303,7 +310,7 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
                             t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT && !t->translate, 1)) {
                 if (ch >= 0xc2 && ch <= 0xf4 &&
                     (i + 1 == len || ((unsigned char)buf[i + 1] & 0xc0) == 0x80)) {
-                    if (!t->insert_mode && !t->lr_margin_mode &&
+                    if (!t->insert_mode && !t->lr_partial &&
                         try_text_run(t, buf, len, &i))
                         continue;
                 } else {
@@ -357,7 +364,7 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
                     /* The fast CSI path has no reverse wraparound for CUB. */
                     if (t->utf8_state == WSAP_VTCORE_UTF8_ACCEPT && i + 1 < len &&
                         buf[i + 1] == '[' && !t->insert_mode &&
-                        !t->lr_margin_mode && !t->reverse_wrap &&
+                        !t->lr_partial && !t->reverse_wrap &&
                         !t->reverse_wrap_ext && !t->translate) {
                         int fast = wsap_vtcore_try_fast_csi(t, buf + i + 2, len - i - 2);
                         if (fast > 0) {
@@ -369,6 +376,8 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
                         csi_parser_reset(&t->csi_parser);
                         i += 1 + wsap_vtcore_escape_csi(t, buf + i + 2, len - i - 2);
                         cur_flags = wsap_vtcore_current_flags(t);
+                        if (WSAP_VTCORE_EXPECT(t->feed_cost > FEED_COST_MAX, 0))
+                            return i + 1;
                         continue;
                     }
                     wsap_vtcore_text_ground(t, ch);
@@ -392,6 +401,7 @@ static void wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, size_
             wsap_vtcore_escape_byte(t, ch);
         cur_flags = wsap_vtcore_current_flags(t);
     }
+    return len;
 }
 
 bool wsap_vtcore_feed(struct wsap_vtcore *t, const char *buf, size_t len, unsigned flags)
@@ -401,7 +411,14 @@ bool wsap_vtcore_feed(struct wsap_vtcore *t, const char *buf, size_t len, unsign
     if (len == 0)
         return true;
     wsap_vtcore_write_begin(t);
-    wsap_vtcore_feed_inner(t, buf, len, flags);
+    t->feed_cost = 0;
+    for (size_t n; (n = wsap_vtcore_feed_inner(t, buf, len, flags)) < len; t->feed_cost = 0) {
+        /* Release and reacquire the lock so waiting snapshot threads proceed. */
+        wsap_vtcore_write_end(t);
+        wsap_vtcore_write_begin(t);
+        buf += n;
+        len -= n;
+    }
     wsap_vtcore_write_end(t);
     return true;
 }
@@ -412,6 +429,7 @@ void wsap_vtcore_text_repeat(struct wsap_vtcore *t, int count)
     if (count > screen) count = screen;
     if (count <= 0 || !t->last_char)
         return;
+    t->feed_cost += (size_t)count;
     if (count == 1) {
         wsap_vtcore_sc_print_glyph(t, t->last_char, -1, wsap_vtcore_current_flags(t));
         return;

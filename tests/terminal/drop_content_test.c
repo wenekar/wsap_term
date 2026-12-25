@@ -74,7 +74,12 @@ static void expect_text(int fd, const char *value)
 
 int main(void)
 {
-    char runtime[] = "/tmp/wsap-drop-test-XXXXXX";
+    const char *base = getenv("TMPDIR");
+    if (!base || !base[0])
+        base = ".";
+    char runtime[512];
+    int rn = snprintf(runtime, sizeof(runtime), "%s/wsap-drop-test-XXXXXX", base);
+    assert(rn > 0 && (size_t)rn < sizeof(runtime));
     assert(mkdtemp(runtime));
     assert(setenv("XDG_RUNTIME_DIR", runtime, 1) == 0);
 
@@ -107,9 +112,9 @@ int main(void)
     /* An image drop saves the bytes and pastes the quoted file path. */
     const char image[] = "image bytes";
     drop(w, "image/png", image, sizeof(image) - 1, at);
-    char pasted[512];
+    char pasted[1024];
     ssize_t length = take(fds[0], pasted, sizeof(pasted));
-    char prefix[256];
+    char prefix[768];
     int need = snprintf(prefix, sizeof(prefix), "'%s/wsap_term/drops/drop-",
                         runtime);
     assert(need > 0 && (size_t)need < sizeof(prefix));
@@ -137,6 +142,17 @@ int main(void)
 
     wui_tk_yasl_window_close(w);
     test_app_fini(&app);
-    unlink(path);
+    close(fds[0]);
+    close(fds[1]);
+    assert(unlink(path) == 0);
+    char drops_dir[640];
+    char app_dir[640];
+    int dn = snprintf(drops_dir, sizeof(drops_dir), "%s/wsap_term/drops", runtime);
+    int an = snprintf(app_dir, sizeof(app_dir), "%s/wsap_term", runtime);
+    assert(dn > 0 && (size_t)dn < sizeof(drops_dir));
+    assert(an > 0 && (size_t)an < sizeof(app_dir));
+    assert(rmdir(drops_dir) == 0);
+    assert(rmdir(app_dir) == 0);
+    assert(rmdir(runtime) == 0);
     return 0;
 }

@@ -173,7 +173,7 @@ bool wsap_vtcore_sixel_header(const char *buf, size_t len)
 static void sixel_make_room(struct wsap_vtcore *t, const struct sixel_scan *scan)
 {
     if (t->cell_pixels.y <= 0 || t->cursor_y < t->scroll_top ||
-        t->cursor_y > t->scroll_bottom || lr_margins_partial(t))
+        t->cursor_y > t->scroll_bottom || t->lr_partial)
         return;
     int height = scan->height;
     if (scan->aspect.y > scan->aspect.x)

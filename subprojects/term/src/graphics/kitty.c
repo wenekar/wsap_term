@@ -49,7 +49,7 @@ static bool kitty_uint(const char *p, const char *end, uint32_t *out)
     return true;
 }
 
-static bool kitty_parse(struct kitty_control *k, const char *p, const char *end)
+static bool kitty_parse(struct kitty_control *k, const char *p, const char *end, bool open_frame)
 {
     struct wsap_vtcore_graphics *g = &k->command;
     /* Keys whose meaning depends on the action wait here. */
@@ -118,7 +118,8 @@ static bool kitty_parse(struct kitty_control *k, const char *p, const char *end)
                 *field = (int)n;
             }
         }
-        if (key != 'm' && key != 'q') k->continuation = false;
+        if (key != 'm' && key != 'q' && !(open_frame && key == 'a' && k->action == 'f'))
+            k->continuation = false;
         if (p < end && ++p == end) return false;
     }
     k->both_ids = (seen & (UINT64_C(1) << ('i' - 'a'))) &&
@@ -285,10 +286,11 @@ void wsap_vtcore_kitty_dispatch(struct wsap_vtcore *t, const char *buf, size_t l
         .action = 't', .medium = 'd', .format = 32, .continuation = true,
         .command.delete_mode = 'a', .control = buf, .control_len = len,
     };
-    enum wsap_vtcore_graphics_result result = WSAP_VTCORE_GRAPHICS_INVALID;
-    if (!kitty_parse(&k, buf, sep ? sep : end))
-        goto done;
     struct wsap_vtcore_kitty_upload *u = t->kitty_upload;
+    bool open_frame = u && u->control.action == 'f';
+    enum wsap_vtcore_graphics_result result = WSAP_VTCORE_GRAPHICS_INVALID;
+    if (!kitty_parse(&k, buf, sep ? sep : end, open_frame))
+        goto done;
     bool more = k.more;
     if (u) {
         if (k.continuation) {
@@ -338,8 +340,11 @@ void wsap_vtcore_kitty_dispatch(struct wsap_vtcore *t, const char *buf, size_t l
         if (!k.command.image_id && !k.command.image_number &&
             (k.command.delete_mode == 'i' || k.command.delete_mode == 'I'))
             goto done;
+        if (!k.command.image_number &&
+            (k.command.delete_mode == 'n' || k.command.delete_mode == 'N'))
+            goto done;
         if (encoded || more) goto done;
-        if (!strchr("aAiIcCpPqQrRxXyYzZfF", k.command.delete_mode)) {
+        if (!strchr("aAiInNcCpPqQrRxXyYzZfF", k.command.delete_mode)) {
             result = WSAP_VTCORE_GRAPHICS_UNSUPPORTED;
             goto done;
         }

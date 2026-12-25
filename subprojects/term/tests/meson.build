@@ -48,6 +48,7 @@ wsap_vtcore_tests = [
   ['view-test', files('view_test.c'), [], true],
   ['resize-property-test', files('resize_property_test.c'), [], true],
   ['dcs-test', files('dcs_test.c'), [], true],
+  ['sync-test', files('sync_test.c'), [], true],
   ['graphics-test', files('graphics_test.c'), [], true],
   ['osc-test', files('osc_test.c'), [], true],
   ['api-args-test', files('api_args_test.c'), [], true],

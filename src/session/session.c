@@ -15,20 +15,75 @@
 #include "wsap_vtcore/unicode/unicode.h"
 
 #include <wui_tk/platform.h>
+#include <wui_tk/str.h>
 #include <wui_tk/types.h>
+#include <wui_tk/unicode.h>
 
 /* The terminal write lock is released between feed calls, so the loop thread
  * can snapshot a flood without a long wait. */
 #define SESSION_FEED_PIECE (32u * 1024u)
 
+/* Maximum duration mode 2026 can hold display updates before the session ends
+ * the frame so a stalled program cannot freeze the screen. */
+#define SYNC_FRAME_MAX_NS WUI_TK_MS_TO_NS(1000)
+
+#define NOTIFY_TITLE_MAX 256u
+#define NOTIFY_BODY_MAX 1024u
+#define NOTIFY_INTERVAL_NS WUI_TK_MS_TO_NS(1000)
+#define NOTIFY_DUP_INTERVAL_NS WUI_TK_MS_TO_NS(5000)
+
+#ifdef WSAP_VERSION
+#define SESSION_TERM_NAME "wsap_term " WSAP_VERSION
+#else
+#define SESSION_TERM_NAME "wsap_term"
+#endif
+
 static struct session *live_sessions;
+
+static uint64_t on_sync_timer(void *ud, uint64_t id, uint64_t delay_ns);
+
+/* Tracks active synchronized output frames on the loop thread and ends a frame
+ * that remains open past SYNC_FRAME_MAX_NS. Repeated mode 2026 sets keep the
+ * same frame number and do not extend the deadline. Returns true when the view
+ * has new content to paint. */
+static bool sync_frame_poll(struct session *s)
+{
+    uint64_t now = yasl_time_ns();
+    wsap_vtcore_lock(s->term);
+    uint64_t frame = wsap_vtcore_sync_frame(s->term);
+    bool same = frame && frame == s->sync_frame;
+    if (same && now - s->sync_since_ns >= SYNC_FRAME_MAX_NS) {
+        wsap_vtcore_sync_end(s->term);
+        frame = 0;
+        same = false;
+    }
+    wsap_vtcore_unlock(s->term);
+    if (frame && !same)
+        s->sync_since_ns = now;
+    s->sync_frame = frame;
+    if (frame && !s->sync_timer)
+        s->sync_timer = yasl_loop_add_timer(s->loop, SYNC_FRAME_MAX_NS, on_sync_timer, s);
+    return !same;
+}
 
 static void notify_output(struct session *s)
 {
-    if (wsap_vtcore_modes(s->term).synchronized)
-        return;
-    if (s->host && s->host->output)
+    if (sync_frame_poll(s) && s->host && s->host->output)
         s->host->output(s->host_ud);
+}
+
+static uint64_t on_sync_timer(void *ud, uint64_t id, uint64_t delay_ns)
+{
+    struct session *s = ud;
+    (void)id;
+    (void)delay_ns;
+    notify_output(s);
+    if (s->sync_frame) {
+        uint64_t age = yasl_time_ns() - s->sync_since_ns;
+        return age < SYNC_FRAME_MAX_NS ? SYNC_FRAME_MAX_NS - age : 1;
+    }
+    s->sync_timer = 0;
+    return 0;
 }
 
 void session_on_keystroke(struct session *s, uint64_t time_ms)
@@ -53,90 +108,81 @@ static void session_feed(struct session *s, const char *buf, size_t len)
     }
 }
 
-enum session_host_event_kind {
-    SESSION_HOST_TITLE,
-    SESSION_HOST_CLIPBOARD,
-    SESSION_HOST_NOTIFY,
-    SESSION_HOST_BELL,
-};
-
-struct session_host_event {
-    struct session_host_event *next;
-    enum session_host_event_kind kind;
-    char *text;
-    char *body;
-};
-
-/* Runs on the worker thread: it queues the payload for the loop thread and
- * never touches the host. pty_ring_wake() tells the loop thread that an event
- * waits, so the worker does not block on the host. */
-static void host_event_push(struct session *s, enum session_host_event_kind kind,
-                            char *text, char *body)
+static bool host_mailbox_empty(const struct session_host_mailbox *m)
 {
-    struct session_host_event *event = malloc(sizeof(*event));
-    if (!event) {
-        free(text);
-        free(body);
-        return;
-    }
-    *event = (struct session_host_event){
-        .kind = kind,
-        .text = text,
-        .body = body,
-    };
-    pthread_mutex_lock(&s->host_lock);
-    if (s->host_tail)
-        s->host_tail->next = event;
-    else
-        s->host_head = event;
-    s->host_tail = event;
-    pthread_mutex_unlock(&s->host_lock);
-    pty_ring_wake(&s->ring);
+    return !m->has_title && !m->has_clipboard && !m->has_primary &&
+           m->notify_count == 0 && !m->bell;
 }
 
-/* Runs on the loop thread. */
-static void host_event_apply(struct session *s, struct session_host_event *event)
+static void host_mailbox_release(struct session_host_mailbox *m)
 {
-    switch (event->kind) {
-    case SESSION_HOST_TITLE:
+    free(m->title);
+    free(m->clipboard);
+    free(m->primary);
+    for (unsigned i = 0; i < m->notify_count; i++) {
+        free(m->notify[i].title);
+        free(m->notify[i].body);
+    }
+    *m = (struct session_host_mailbox){0};
+}
+
+/* Runs on the loop thread. Moves the pending mailbox out under host_lock and
+ * dispatches title, clipboard, primary, notifications, and bell in order so
+ * final updates reach the host before the exit callback. */
+static void host_events_dispatch(struct session *s)
+{
+    char *dispatch_title = NULL;
+    bool dispatch_title_ready = false;
+
+    pthread_mutex_lock(&s->host_lock);
+    struct session_host_mailbox batch = s->host_mailbox;
+    if (batch.has_title) {
+        if (batch.title_len > 0) {
+            dispatch_title = malloc(batch.title_len + 1);
+            if (dispatch_title) {
+                memcpy(dispatch_title, batch.title, batch.title_len + 1);
+                dispatch_title_ready = true;
+            }
+        } else {
+            dispatch_title_ready = true;
+        }
+        s->host_mailbox.has_title = false;
+        s->host_mailbox.title_len = 0;
+        /* Retain a small reusable title buffer across turns to avoid heap churn
+         * during title floods. */
+        if (s->host_mailbox.title_cap > 4096) {
+            free(s->host_mailbox.title);
+            s->host_mailbox.title = NULL;
+            s->host_mailbox.title_cap = 0;
+        }
+    }
+    s->host_mailbox.clipboard = NULL;
+    s->host_mailbox.primary = NULL;
+    s->host_mailbox.has_clipboard = false;
+    s->host_mailbox.has_primary = false;
+    s->host_mailbox.notify_count = 0;
+    s->host_mailbox.bell = false;
+    pthread_mutex_unlock(&s->host_lock);
+
+    batch.title = NULL;
+    if (dispatch_title_ready) {
         free(s->title);
-        s->title = event->text;
-        event->text = NULL;
+        s->title = dispatch_title;
         if (s->host && s->host->title)
             s->host->title(s->host_ud);
-        break;
-    case SESSION_HOST_CLIPBOARD:
-        if (event->text && s->host && s->host->clipboard)
-            s->host->clipboard(s->host_ud, event->text);
-        break;
-    case SESSION_HOST_NOTIFY:
-        wui_tk_platform_notify(event->text, event->body);
-        break;
-    case SESSION_HOST_BELL:
+    }
+    if (batch.has_clipboard && batch.clipboard && s->host && s->host->clipboard)
+        s->host->clipboard(s->host_ud, batch.clipboard, false);
+    if (batch.has_primary && batch.primary && s->host && s->host->clipboard)
+        s->host->clipboard(s->host_ud, batch.primary, true);
+    for (unsigned i = 0; i < batch.notify_count; i++)
+        wui_tk_platform_notify(batch.notify[i].title, batch.notify[i].body);
+    if (batch.bell) {
         wui_tk_platform_bell();
         if (s->host && s->host->bell)
             s->host->bell(s->host_ud);
-        break;
     }
-    free(event->text);
-    free(event->body);
-}
-
-/* Runs on the loop thread. It applies every queued event in order, so the
- * title and the bell of the last output reach the host before the exit
- * callback. */
-static void host_events_dispatch(struct session *s)
-{
-    pthread_mutex_lock(&s->host_lock);
-    struct session_host_event *event = s->host_head;
-    s->host_head = s->host_tail = NULL;
-    pthread_mutex_unlock(&s->host_lock);
-    while (event) {
-        struct session_host_event *next = event->next;
-        host_event_apply(s, event);
-        free(event);
-        event = next;
-    }
+    host_mailbox_release(&batch);
 }
 
 static void host_events_free(struct session *s)
@@ -144,16 +190,13 @@ static void host_events_free(struct session *s)
     if (!s->host_lock_ready)
         return;
     pthread_mutex_lock(&s->host_lock);
-    struct session_host_event *event = s->host_head;
-    s->host_head = s->host_tail = NULL;
-    pthread_mutex_unlock(&s->host_lock);
-    while (event) {
-        struct session_host_event *next = event->next;
-        free(event->text);
-        free(event->body);
-        free(event);
-        event = next;
+    host_mailbox_release(&s->host_mailbox);
+    for (unsigned i = 0; i < SESSION_NOTIFY_HISTORY_MAX; i++) {
+        free(s->notify_recent[i].title);
+        free(s->notify_recent[i].body);
+        s->notify_recent[i] = (struct session_notify_record){0};
     }
+    pthread_mutex_unlock(&s->host_lock);
     pthread_mutex_destroy(&s->host_lock);
     s->host_lock_ready = false;
 }
@@ -161,44 +204,185 @@ static void host_events_free(struct session *s)
 static void on_term_response(void *ud, const char *data, size_t len)
 {
     struct session *s = ud;
-    if (!session_write_queue_push_bytes(&s->input_writer, data, len))
-        fprintf(stderr, "[%s] failed to queue terminal input\n", s->app_id ? s->app_id : "");
+    (void)session_write_queue_push_reply(&s->input_writer, data, len);
 }
 
 static void on_term_title(void *ud, const char *title)
 {
-    if (!title || !title[0])
-        return;
-    char *copy = strdup(title);
-    if (copy)
-        host_event_push(ud, SESSION_HOST_TITLE, copy, NULL);
+    struct session *s = ud;
+    size_t len = (title && title[0]) ? strlen(title) : 0;
+    pthread_mutex_lock(&s->host_lock);
+    bool was_empty = host_mailbox_empty(&s->host_mailbox);
+    if (len > 0) {
+        if (len + 1 > s->host_mailbox.title_cap) {
+            size_t cap = len + 1 < 64 ? 64 : len + 1;
+            char *buf = realloc(s->host_mailbox.title, cap);
+            if (!buf) {
+                pthread_mutex_unlock(&s->host_lock);
+                return;
+            }
+            s->host_mailbox.title = buf;
+            s->host_mailbox.title_cap = cap;
+        }
+        memcpy(s->host_mailbox.title, title, len + 1);
+    }
+    s->host_mailbox.title_len = len;
+    s->host_mailbox.has_title = true;
+    pthread_mutex_unlock(&s->host_lock);
+    if (was_empty)
+        pty_ring_wake(&s->ring);
 }
 
 static void on_term_clipboard(void *ud, const char *selection, const char *data,
                               size_t len)
 {
-    if (!data || !strchr(selection, 'c'))
+    if (!data || !selection)
         return;
-    char *text = strndup(data, len);
-    if (text)
-        host_event_push(ud, SESSION_HOST_CLIPBOARD, text, NULL);
+    bool clip = strchr(selection, 'c') != NULL;
+    bool primary = strpbrk(selection, "ps") != NULL;
+    if (!clip && !primary)
+        return;
+    char *clip_text = clip ? strndup(data, len) : NULL;
+    char *primary_text = primary ? strndup(data, len) : NULL;
+    if ((clip && !clip_text) || (primary && !primary_text)) {
+        free(clip_text);
+        free(primary_text);
+        return;
+    }
+    struct session *s = ud;
+    pthread_mutex_lock(&s->host_lock);
+    bool was_empty = host_mailbox_empty(&s->host_mailbox);
+    if (clip) {
+        free(s->host_mailbox.clipboard);
+        s->host_mailbox.clipboard = clip_text;
+        s->host_mailbox.has_clipboard = true;
+    }
+    if (primary) {
+        free(s->host_mailbox.primary);
+        s->host_mailbox.primary = primary_text;
+        s->host_mailbox.has_primary = true;
+    }
+    pthread_mutex_unlock(&s->host_lock);
+    if (was_empty)
+        pty_ring_wake(&s->ring);
+}
+
+static bool notify_drop_cp(uint32_t cp)
+{
+    return cp < 0x20u || cp == 0x7fu ||
+           (cp >= 0x80u && cp <= 0x9fu) ||
+           (cp >= 0x202au && cp <= 0x202eu) ||
+           (cp >= 0x2066u && cp <= 0x2069u);
+}
+
+static size_t notify_sanitize(char *dst, size_t max_bytes, const char *src)
+{
+    if (!src) {
+        dst[0] = '\0';
+        return 0;
+    }
+    size_t len = strlen(src);
+    size_t off = 0, out = 0;
+    while (off < len) {
+        uint32_t cp = 0;
+        int n = wui_tk_utf8_decode_one(wui_tk_str_from(src + off, len - off), &cp);
+        if (n <= 0) {
+            off++;
+            continue;
+        }
+        if (notify_drop_cp(cp)) {
+            off += (size_t)n;
+            continue;
+        }
+        if (out + (size_t)n > max_bytes)
+            break;
+        memcpy(dst + out, src + off, (size_t)n);
+        out += (size_t)n;
+        off += (size_t)n;
+    }
+    dst[out] = '\0';
+    return out;
 }
 
 static void on_term_notify(void *ud, const char *title, const char *body)
 {
-    char *title_copy = title ? strdup(title) : NULL;
-    char *body_copy = body ? strdup(body) : NULL;
-    if ((title && !title_copy) || (body && !body_copy)) {
-        free(title_copy);
-        free(body_copy);
+    struct session *s = ud;
+    char clean_title[NOTIFY_TITLE_MAX + 1];
+    char clean_body[NOTIFY_BODY_MAX + 1];
+    size_t title_len = notify_sanitize(clean_title, NOTIFY_TITLE_MAX, title);
+    size_t body_len = notify_sanitize(clean_body, NOTIFY_BODY_MAX, body);
+    if (!title_len && !body_len)
+        return;
+
+    uint64_t now = yasl_time_ns();
+    /* Zero marks an unused timestamp slot in notify_last_ns and notify_recent. */
+    if (!now)
+        now = 1;
+
+    bool wake = false;
+    pthread_mutex_lock(&s->host_lock);
+    if (s->host_mailbox.notify_count >= SESSION_HOST_NOTIFY_MAX ||
+        (s->notify_last_ns && now - s->notify_last_ns < NOTIFY_INTERVAL_NS)) {
+        pthread_mutex_unlock(&s->host_lock);
         return;
     }
-    host_event_push(ud, SESSION_HOST_NOTIFY, title_copy, body_copy);
+    for (unsigned i = 0; i < SESSION_NOTIFY_HISTORY_MAX; i++) {
+        const struct session_notify_record *rec = &s->notify_recent[i];
+        if (rec->time_ns && now - rec->time_ns < NOTIFY_DUP_INTERVAL_NS &&
+            rec->title && rec->body &&
+            strcmp(rec->title, clean_title) == 0 &&
+            strcmp(rec->body, clean_body) == 0) {
+            pthread_mutex_unlock(&s->host_lock);
+            return;
+        }
+    }
+
+    char *title_copy = malloc(title_len + 1);
+    char *body_copy = malloc(body_len + 1);
+    char *rec_title = malloc(title_len + 1);
+    char *rec_body = malloc(body_len + 1);
+    if (!title_copy || !body_copy || !rec_title || !rec_body) {
+        free(title_copy);
+        free(body_copy);
+        free(rec_title);
+        free(rec_body);
+        pthread_mutex_unlock(&s->host_lock);
+        return;
+    }
+    memcpy(title_copy, clean_title, title_len + 1);
+    memcpy(body_copy, clean_body, body_len + 1);
+    memcpy(rec_title, clean_title, title_len + 1);
+    memcpy(rec_body, clean_body, body_len + 1);
+
+    wake = host_mailbox_empty(&s->host_mailbox);
+    s->host_mailbox.notify[s->host_mailbox.notify_count++] = (struct session_host_notify){
+        .title = title_copy,
+        .body = body_copy,
+    };
+    unsigned slot = s->notify_recent_next % SESSION_NOTIFY_HISTORY_MAX;
+    s->notify_recent_next = slot + 1;
+    free(s->notify_recent[slot].title);
+    free(s->notify_recent[slot].body);
+    s->notify_recent[slot] = (struct session_notify_record){
+        .time_ns = now,
+        .title = rec_title,
+        .body = rec_body,
+    };
+    s->notify_last_ns = now;
+    pthread_mutex_unlock(&s->host_lock);
+    if (wake)
+        pty_ring_wake(&s->ring);
 }
 
 static void on_term_bell(void *ud)
 {
-    host_event_push(ud, SESSION_HOST_BELL, NULL, NULL);
+    struct session *s = ud;
+    pthread_mutex_lock(&s->host_lock);
+    bool was_empty = host_mailbox_empty(&s->host_mailbox);
+    s->host_mailbox.bell = true;
+    pthread_mutex_unlock(&s->host_lock);
+    if (was_empty)
+        pty_ring_wake(&s->ring);
 }
 
 static void on_term_trace(void *ud, const char *line)
@@ -256,7 +440,14 @@ static void report_exit(struct session *s)
 
 static void on_ring_ended(void *ud)
 {
-    report_exit(ud);
+    struct session *s = ud;
+    /* End any unfinished synchronized output frame so final output renders
+     * before the exit callback runs. */
+    if (wsap_vtcore_sync_frame(s->term)) {
+        wsap_vtcore_sync_end(s->term);
+        notify_output(s);
+    }
+    report_exit(s);
 }
 
 static const struct pty_ring_cbs ring_callbacks = {
@@ -315,6 +506,7 @@ bool session_init(struct session *s, struct yasl_loop *loop,
         .theme = spec->theme,
         .cursor_style = spec->cursor_style,
         .cursor_steady = !spec->cursor_blink,
+        .name = SESSION_TERM_NAME,
         .callbacks = {
             .ud = s,
             .reply = on_term_response,
@@ -361,6 +553,8 @@ void session_fini(struct session *s)
     unlink_live(s);
     if (s->pty_resize_timer)
         yasl_loop_del_timer(s->loop, s->pty_resize_timer);
+    if (s->sync_timer)
+        yasl_loop_del_timer(s->loop, s->sync_timer);
     /* Stop the worker before the terminal and the write queue are released. */
     pty_ring_stop(&s->ring);
     session_write_queue_destroy(&s->input_writer);
@@ -443,7 +637,8 @@ bool session_write_bytes(struct session *s, const char *data, size_t len)
     if (!s) return false;
     if (!len) return true;
     if (!session_write_queue_push_bytes(&s->input_writer, data, len)) {
-        fprintf(stderr, "[%s] failed to queue terminal input\n", s->app_id ? s->app_id : "");
+        if (session_write_queue_note_drop(&s->input_writer))
+            fprintf(stderr, "[%s] failed to queue terminal input\n", s->app_id ? s->app_id : "");
         return false;
     }
     wsap_latency_probe_stage(WSAP_LATENCY_STAGE_PTY_WRITTEN);
@@ -458,7 +653,7 @@ bool session_paste(struct session *s, const char *text, size_t len)
 
 const char *session_title(const struct session *s)
 {
-    return s && s->title ? s->title : "shell";
+    return s && s->title && s->title[0] ? s->title : "shell";
 }
 
 bool session_cwd(const struct session *s, char *out, size_t sz)

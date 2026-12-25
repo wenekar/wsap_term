@@ -140,6 +140,9 @@ Character set mapping rules:
 `wsap_vtcore_snapshot_new()` creates a snapshot instance.
 `wsap_vtcore_snapshot_free()` releases a snapshot instance.
 `wsap_vtcore_snapshot_update()` captures current terminal state into the snapshot.
+`wsap_vtcore_snapshot_update_frame()` captures the display view: while synchronized output (mode 2026) is active, it returns the view captured when the frame began; otherwise it behaves identically to `wsap_vtcore_snapshot_update()`.
+`wsap_vtcore_sync_frame()` returns the nonzero monotonic counter for the active synchronized output frame, or `0` when no frame is open.
+`wsap_vtcore_sync_end()` resets mode 2026 so hosts can enforce a timeout or flush output when a child process exits.
 `wsap_vtcore_snapshot_update_live()` captures the live screen: the rows that the view shows at scroll offset zero. The view keeps its offset. Use a separate snapshot for it.
 The function returns false for NULL arguments or memory allocation failures.
 View structures, row buffers, palettes, and selection spans belong to the snapshot.
@@ -203,17 +206,17 @@ Soft reset (DECSTR) and full reset (RIS) clear modes 2031 and 2048 without reset
 
 ## Titles
 
-When configured with `callbacks.title`, the core stores the latest title set by OSC 0, 1, or 2.
-Window titles and icon names share one common string storage.
+When configured with `callbacks.title`, the core stores the latest title set by OSC 0 or OSC 2.
+OSC 1 (icon name) is ignored.
 `CSI 22 t` pushes the current title onto an internal title stack.
 `CSI 23 t` pops the top title from the stack and delivers it through the `title` callback.
-Parameters 0, 1, and 2 select the same title.
+Parameters 0, 1, and 2 select the window title.
 Other parameters and xterm stack index parameters perform no action.
 
 The title stack holds up to 10 titles.
 Pushing to a full stack discards the oldest title.
 Popping an empty stack performs no action.
-The core truncates titles at 4096 bytes without splitting multibyte UTF-8 sequences.
+Before storing or delivering a title, the core strips C0 controls, DEL, C1 controls (`U+0080`–`U+009F`), bidirectional controls (`U+202A`–`U+202E` and `U+2066`–`U+2069`), and invalid UTF-8 bytes, and truncates the result at 1,024 bytes without splitting multibyte UTF-8 sequences.
 A title saved before setting any title restores as an empty string.
 Full reset (RIS) clears the title stack and preserves the current title.
 Without a title callback, title stack commands perform no action.
@@ -259,7 +262,8 @@ Other shell integration sequences:
   - `WSAP_VTCORE_PROGRESS_INDETERMINATE` (3): indicates indeterminate progress.
   - `WSAP_VTCORE_PROGRESS_PAUSED` (4): pauses progress.
   Percent is -1 when the state provides no percentage value. A missing percent for state 1 defaults to 0. Percents above 100 clamp to 100. Non-decimal values or states above 4 are ignored. Progress reports do not trigger `callbacks.notify`.
-- `OSC 9 ; 9 ; path` and `OSC 1337 ; CurrentDir=path` set the current working directory. `wsap_vtcore_cwd()` returns a newly allocated copy of this path. Enclosing quotes are stripped. The core stores at most 4096 bytes of a path.
+- `OSC 7 ; file://host/path`, `OSC 9 ; 9 ; path`, and `OSC 1337 ; CurrentDir=path` set the current working directory. `wsap_vtcore_cwd()` returns a newly allocated copy of this path. Enclosing quotes are stripped for `OSC 9 ; 9` and `OSC 1337 ; CurrentDir`. The core stores only absolute paths up to 4,096 bytes containing no NUL, C0, or DEL bytes, and preserves the prior path on invalid input. An empty `OSC 7` clears the path. For `OSC 7`, the core accepts only an empty host, `localhost`, or the local hostname (ASCII case-insensitive, including a short hostname matched against a fully qualified name with the same first label) and ignores foreign hosts.
+- `OSC 9 ; text` delivers a desktop notification after `OSC 9 ; 4` and `OSC 9 ; 9` dispatch, ignoring empty payloads and ConEmu command payloads starting with ASCII digits followed by `;`.
 - `OSC 1337 ; SetUserVar=name=base64` decodes a base64 value and delivers it to `callbacks.user_var`. The callback receives the decoded byte length and a terminating NUL character. Variable names support up to 255 bytes. Decoded values support up to 4096 bytes. The core rejects longer names, longer values, and invalid base64 text. Name and value pointers remain valid only during callback execution.
 
 `callbacks.progress` and `callbacks.user_var` overlay the first reserved fields of `struct wsap_vtcore_options` to preserve struct size across versions.
@@ -285,8 +289,8 @@ DECSERA replaces characters with spaces while preserving attributes and colors.
 
 The core interns hyperlink and underline color pairs in a style table.
 Cells, history runs, and reflow operations retain style table identifiers.
-The style table holds up to 8191 concurrent style pairs.
-When the table fills, newly written text drops link and underline color attributes until unused entries are swept.
+The style table holds up to 8,191 concurrent style pairs.
+When the table fills, the core sweeps unused entries; if all entries remain referenced, it strips hyperlinks and underline colors from the oldest closed history lines to free about 1,024 entries while preserving text, foreground and background colors, and other attributes.
 
 ## Private modes
 

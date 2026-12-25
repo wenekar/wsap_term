@@ -134,8 +134,18 @@ static uint16_t style_alloc(struct wsap_vtcore *t, struct wsap_vtcore_styles *s)
         if (!s->cap)
             return 0;
         style_reclaim(t, s);
-        if (!s->free)
-            return 0;
+        if (!s->free) {
+            /* All style slots are referenced; reclaim from the oldest closed
+             * history lines so new output retains hyperlinks and underline
+             * colors. */
+            wsap_vtcore_hist_drop_styles(&t->hist, STYLE_MAX / 8);
+            if (s->history)
+                s->history->epoch = UINT64_MAX;
+            t->serial = wsap_vtcore_next_serial();
+            style_reclaim(t, s);
+            if (!s->free)
+                return 0;
+        }
     }
     uint16_t id = s->free;
     s->free = s->entry[id].next;

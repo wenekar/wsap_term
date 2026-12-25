@@ -10,6 +10,8 @@
 void wsap_vtcore_kitty_dispatch(struct wsap_vtcore *t, const char *buf, size_t len);
 void wsap_vtcore_kitty_abort(struct wsap_vtcore *t);
 void wsap_vtcore_graphics_reset(struct wsap_vtcore *t);
+/* Notifies the graphics receiver to retain current placements for mode 2026. */
+void wsap_vtcore_graphics_hold(struct wsap_vtcore *t);
 void wsap_vtcore_graphics_history_free(struct wsap_vtcore *t);
 void wsap_vtcore_graphics_history_add(struct wsap_vtcore *t, uint64_t line, uint64_t cell,
                                       uint64_t uid);

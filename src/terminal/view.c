@@ -6,6 +6,7 @@
 #include <wui_tk/platform.h>
 #include "terminal/drop.h"
 #include <wui_tk/scene.h>
+#include <wui_tk/str.h>
 #include <wui_tk/unicode.h>
 #include <wsap_vtcore/unicode/grapheme.h>
 #include <wsap_vtcore/unicode/utf8.h>
@@ -409,14 +410,15 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
     }
 
     char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell_at(t, local)));
-    view->hover_link = url != NULL;
+    bool openable = url && wui_tk_str_url_scheme_allowed(url);
+    view->hover_link = openable;
     if (view->opening_link && p->button == 0 && p->kind == WUI_TK_POINTER_RELEASE) {
         view->opening_link = false;
         wui_tk_widget_release_pointer(widget);
         wsap_vtcore_text_free(url);
         return true;
     }
-    if (url && p->button == 0 && p->kind == WUI_TK_POINTER_PRESS &&
+    if (openable && p->button == 0 && p->kind == WUI_TK_POINTER_PRESS &&
         (p->mods & (WUI_TK_INPUT_MOD_CTRL | WUI_TK_INPUT_MOD_SUPER))) {
         wui_tk_platform_open_url(url);
         view->opening_link = true;

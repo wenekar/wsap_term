@@ -339,7 +339,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
             // row here. If no character prints, the input and the colors go back
             // to the start of the run for the general path below.
             if (WSAP_VTCORE_LIKELY(t->edge != EDGE_WRAP && !t->insert_mode &&
-                                   !t->lr_margin_mode && !t->inverse)) {
+                                   !t->lr_partial && !t->inverse)) {
                 const char *run_start = p;
                 uint32_t run_fg = fg, run_bg = bg;
                 int cx = t->cursor_x;
@@ -557,23 +557,23 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
             p += p[0] == 'K' ? 1 : 2;
         } else if (p[0] == 'H' || (p + 4 <= end && p[0] == '1' && p[1] == ';' && p[2] == '1' && p[3] == 'H')) {
             // Origin mode and margins move the home position. The general parser handles them.
-            if (WSAP_VTCORE_EXPECT(t->origin_mode || t->lr_margin_mode, 0)) {
+            if (WSAP_VTCORE_EXPECT(t->origin_mode || t->lr_partial, 0)) {
                 p = esc;
                 break;
             }
             sc_move(t, 0, 0);
             p += p[0] == 'H' ? 1 : 4;
-        } else if (p[0] == 'C' && !t->origin_mode && !t->lr_margin_mode) {
+        } else if (p[0] == 'C' && !t->origin_mode && !t->lr_partial) {
             sc_move(t, t->cursor_x < cols - 1 ? t->cursor_x + 1 : cols - 1, t->cursor_y);
             p++;
-        } else if (p[0] == 'D' && !t->origin_mode && !t->lr_margin_mode) {
+        } else if (p[0] == 'D' && !t->origin_mode && !t->lr_partial) {
             sc_move(t, t->cursor_x > 0 ? t->cursor_x - 1 : 0, t->cursor_y);
             p++;
-        } else if (p[0] == 'B' && !t->origin_mode && !t->lr_margin_mode &&
+        } else if (p[0] == 'B' && !t->origin_mode && !t->lr_partial &&
                    t->scroll_top == 0 && t->scroll_bottom == rows - 1) {
             sc_move(t, t->cursor_x, t->cursor_y < rows - 1 ? t->cursor_y + 1 : rows - 1);
             p++;
-        } else if (p[0] == 'A' && !t->origin_mode && !t->lr_margin_mode &&
+        } else if (p[0] == 'A' && !t->origin_mode && !t->lr_partial &&
                    t->scroll_top == 0 && t->scroll_bottom == rows - 1) {
             sc_move(t, t->cursor_x, t->cursor_y > 0 ? t->cursor_y - 1 : 0);
             p++;
@@ -597,8 +597,8 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                     t->cursor_blink = enabled;
                 } else if (mode == 1004) {
                     t->focus_events = enabled;
-                } else if (mode == 2026) {
-                    t->synchronized_output = enabled;
+                } else if (mode == 2026 && !enabled) {
+                    t->synchronized_output = false;
                 } else if (mode == 7) {
                     t->autowrap = enabled;
                     t->edge = EDGE_NONE;
@@ -611,7 +611,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                 p = esc;
                 break;
             }
-        } else if (!t->origin_mode && !t->lr_margin_mode &&
+        } else if (!t->origin_mode && !t->lr_partial &&
                    ((*p >= '0' && *p <= '9') || *p == ';' ||
                     *p == 'A' || *p == 'B' || *p == 'C' || *p == 'D' ||
                     *p == 'E' || *p == 'F' || *p == 'G' || *p == '`' ||
@@ -806,6 +806,11 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                 p = q + 1;
                 break;
             case 's':
+                /* With DECLRMM active, CSI s is DECSLRM rather than SCOSC. */
+                if (t->lr_margin_mode) {
+                    p = esc;
+                    goto done;
+                }
                 t->cur_fg = fg;
                 t->cur_bg = bg;
                 t->saved = wsap_vtcore_cursor_save(t);

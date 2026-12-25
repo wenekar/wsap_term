@@ -74,6 +74,7 @@ The style table maps the style identifier to an OSC 8 hyperlink and an underline
 Identifier zero represents plain text without links or custom underline colors, avoiding table lookups.
 History runs, text rows, and reflow operations copy the pad field without modification.
 When the style table fills, a sweep pass reclaims unused identifiers.
+If every identifier remains referenced, `wsap_vtcore_hist_drop_styles()` strips links and underline colors from the oldest closed history lines to free about 1,024 entries, bumps the terminal serial so snapshots refresh affected rows, and sweeps again while preserving line text, colors, and other attributes.
 Styles with different underline colors can share one URI. The last style to release the URI frees it. The sweep caches the identifiers used by immutable history parts and scans the changing ends and both screen buffers.
 
 A viewport anchor records a logical line index and an unwrapped cell offset.

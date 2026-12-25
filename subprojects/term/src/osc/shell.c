@@ -7,8 +7,6 @@
 /* Shell integration: OSC 133 marks, ConEmu OSC 9;4 and 9;9, and a subset
  * of iTerm2 OSC 1337. */
 
-/* The core keeps at most this many bytes of a path from OSC 9;9 or 1337. */
-#define SHELL_PATH_MAX 4096
 /* Limits of a user variable (OSC 1337;SetUserVar). The core ignores a
  * variable with a longer name or value. */
 #define SHELL_VAR_NAME_MAX 255
@@ -106,15 +104,7 @@ static void shell_set_cwd(struct wsap_vtcore *t, const char *path)
         path++;
         n -= 2;
     }
-    if (!n || n > SHELL_PATH_MAX)
-        return;
-    char *cwd = malloc(n + 1);
-    if (!cwd)
-        return;
-    memcpy(cwd, path, n);
-    cwd[n] = '\0';
-    free(t->cwd);
-    t->cwd = cwd;
+    wsap_vtcore_cwd_set(t, path, n);
 }
 
 /* OSC 9;4;state;percent. */

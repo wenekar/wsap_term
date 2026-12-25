@@ -109,6 +109,59 @@ static void check_paste(const char *text, size_t len, bool bracketed,
     yasl_loop_destroy(loop);
 }
 
+static void check_reply_cap(void)
+{
+    int fds[2];
+    assert(pipe_nonblocking_cloexec(fds) == 0);
+    fill_pipe(fds[1]);
+    struct yasl_loop *loop = yasl_loop_create();
+    assert(loop);
+    struct session_write_queue queue = {0};
+    assert(session_write_queue_bind(&queue, loop, fds[1]));
+
+    static const char reply[] = "\033[?62;4;6;21;22;28c";
+    const size_t reply_len = sizeof(reply) - 1;
+    bool refused = false;
+    for (int i = 0; i < 10000; i++) {
+        errno = 0;
+        if (!session_write_queue_push_reply(&queue, reply, reply_len)) {
+            assert(errno == ENOBUFS);
+            refused = true;
+            break;
+        }
+    }
+    assert(refused);
+    assert(queue.length <= 64u * 1024u + reply_len);
+
+    /* User input and pastes keep using the remaining queue capacity. */
+    assert(session_write_queue_push_bytes(&queue, "\003", 1));
+    const size_t paste_len = 1024u * 1024u;
+    char *paste = malloc(paste_len);
+    assert(paste);
+    memset(paste, 'p', paste_len);
+    assert(session_write_queue_push_paste(&queue, paste, paste_len, true));
+    free(paste);
+
+    /* Refused-input logging triggers once and re-arms only after draining. */
+    assert(session_write_queue_note_drop(&queue));
+    assert(!session_write_queue_note_drop(&queue));
+
+    char drain[8192];
+    while (read(fds[0], drain, sizeof(drain)) > 0)
+        ;
+    while (queue.length > 0) {
+        assert(session_write_queue_push_bytes(&queue, "x", 1));
+        while (read(fds[0], drain, sizeof(drain)) > 0)
+            ;
+    }
+    assert(session_write_queue_note_drop(&queue));
+
+    session_write_queue_destroy(&queue);
+    close(fds[0]);
+    close(fds[1]);
+    yasl_loop_destroy(loop);
+}
+
 static void check_queue_cap(void)
 {
     int fds[2];
@@ -354,6 +407,7 @@ int main(void)
     check_reuse_and_atomic_rejection();
     check_failure_recovery();
     check_queue_cap();
+    check_reply_cap();
     check_push_from_another_thread();
     puts("PASS: paste framing, filtering, ordering, partial-write, queue-cap, and cross-thread tests");
     return 0;

@@ -118,7 +118,7 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font
         }
         *state = thumb;
     }
-    if (!wsap_vtcore_snapshot_update(thumb->snapshot, term))
+    if (!wsap_vtcore_snapshot_update_frame(thumb->snapshot, term))
         return false;
     struct terminal_frame grid;
     terminal_frame_init(&grid, thumb->snapshot, false);
