@@ -153,6 +153,32 @@ def test_install_terminfo_stale_cleanup(failures: list[str]) -> None:
                     f"install-terminfo.sh: removed unrelated entry {path.relative_to(base)}"
                 )
 
+        # Reinstalling into an existing destination must not trigger tic warnings
+        # (ncurses 5.7 fails to overwrite older aliases; ncurses 6.x warns on
+        # same-second writes) and must preserve unrelated entries in dest.
+        dest_unrelated = dest / "x" / "xterm-256color"
+        dest_unrelated.parent.mkdir(parents=True, exist_ok=True)
+        dest_unrelated.write_text("keep\n")
+        for existing in dest.glob("*/*"):
+            if existing != dest_unrelated:
+                os.utime(existing, (1577836800, 1577836800))
+        res2 = subprocess.run(
+            ["sh", str(installer)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if res2.returncode != 0:
+            failures.append(
+                f"install-terminfo.sh (reinstall): exited with {res2.returncode}: {res2.stderr.strip()}"
+            )
+        elif res2.stderr.strip():
+            failures.append(
+                f"install-terminfo.sh (reinstall): unexpected stderr: {res2.stderr.strip()}"
+            )
+        if not dest_unrelated.exists():
+            failures.append("install-terminfo.sh (reinstall): removed unrelated entry in dest")
+
 
 def main() -> int:
     failures: list[str] = []
