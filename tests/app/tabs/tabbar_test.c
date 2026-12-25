@@ -2191,6 +2191,139 @@ static void drop_at_a_tab_center_inserts_before_it_test(void)
     teardown(&f);
 }
 
+static void drag_slot_is_symmetric_and_scales_slop_test(void)
+{
+    struct fixture f;
+    setup(&f, 3, 600);
+    show(&f, 3, 0);
+    wui_tk_rect2i r0 = tab_rect(&f, 0), r1 = tab_rect(&f, 1);
+    int stride = r1.x - r0.x;
+    assert(stride > 40);
+
+    /* Sub-threshold DRAG_PENDING jitter must not request a frame. */
+    wui_tk_vec2i start0 = at(r0, 20, r0.height / 2);
+    press(&f, start0, 0, 1000);
+    (void)wui_tk_surface_take_frame_request(&f.surface);
+    motion(&f, (wui_tk_vec2i){ .x = start0.x + 2, .y = start0.y + 1 }, 1010);
+    assert(!wui_tk_tabbar_is_dragging(f.tb));
+    assert(!wui_tk_surface_take_frame_request(&f.surface));
+
+    /* Moving 6 px right starts dragging but must NOT swap into slot 1. */
+    motion(&f, (wui_tk_vec2i){ .x = start0.x + 6, .y = start0.y }, 1020);
+    assert(wui_tk_tabbar_is_dragging(f.tb));
+    release(&f, (wui_tk_vec2i){ .x = start0.x + 6, .y = start0.y }, 1030);
+    const wui_tk_action *mv = last(&f, WUI_TK_TAB_ACTION_MOVE);
+    assert(mv && mv->index == 0 && mv->arg == 0);
+
+    /* Moving right just past half a stride selects slot 1. */
+    clear_log(&f);
+    press(&f, start0, 0, 1100);
+    motion(&f, (wui_tk_vec2i){ .x = start0.x + stride / 2 + 8, .y = start0.y }, 1110);
+    release(&f, (wui_tk_vec2i){ .x = start0.x + stride / 2 + 8, .y = start0.y }, 1120);
+    mv = last(&f, WUI_TK_TAB_ACTION_MOVE);
+    assert(mv && mv->index == 0 && mv->arg == 1);
+
+    /* Moving left from tab 1 is symmetric: 6 px stays in slot 1, > stride/2 moves to 0. */
+    wui_tk_vec2i start1 = at(r1, 20, r1.height / 2);
+    clear_log(&f);
+    press(&f, start1, 0, 1200);
+    motion(&f, (wui_tk_vec2i){ .x = start1.x - 6, .y = start1.y }, 1210);
+    release(&f, (wui_tk_vec2i){ .x = start1.x - 6, .y = start1.y }, 1220);
+    mv = last(&f, WUI_TK_TAB_ACTION_MOVE);
+    assert(mv && mv->index == 1 && mv->arg == 1);
+
+    clear_log(&f);
+    press(&f, start1, 0, 1300);
+    motion(&f, (wui_tk_vec2i){ .x = start1.x - stride / 2 - 8, .y = start1.y }, 1310);
+    release(&f, (wui_tk_vec2i){ .x = start1.x - stride / 2 - 8, .y = start1.y }, 1320);
+    mv = last(&f, WUI_TK_TAB_ACTION_MOVE);
+    assert(mv && mv->index == 1 && mv->arg == 0);
+
+    /* Drag slop scales with DPI: at 2x scale, 6 px stays pending while 11 px drags. */
+    wui_tk_surface_set_scale(&f.surface, (wui_tk_css_scale_ctx){
+        .dpi_scale = 2, .cell_w = 16, .cell_h = 32,
+    });
+    wui_tk_surface_prepare(&f.surface);
+    wui_tk_rect2i r0_hi = tab_rect(&f, 0);
+    wui_tk_vec2i p_hi = at(r0_hi, 20, r0_hi.height / 2);
+    press(&f, p_hi, 0, 1400);
+    motion(&f, (wui_tk_vec2i){ .x = p_hi.x + 6, .y = p_hi.y }, 1410);
+    assert(!wui_tk_tabbar_is_dragging(f.tb));
+    motion(&f, (wui_tk_vec2i){ .x = p_hi.x + 11, .y = p_hi.y }, 1420);
+    assert(wui_tk_tabbar_is_dragging(f.tb));
+    release(&f, (wui_tk_vec2i){ .x = p_hi.x + 11, .y = p_hi.y }, 1430);
+    teardown(&f);
+}
+
+static bool has_tab_fill_at(const wui_tk_scene *scene, wui_tk_rect2i r, uint32_t argb)
+{
+    for (uint32_t i = 0; i < scene->op_count; i++) {
+        const wui_tk_scene_op *op = &scene->ops[i];
+        if (op->kind == WUI_TK_OP_RECT && wui_tk_rect2i_eq(op->bounds_px, r) &&
+            wui_tk_color_to_argb32(op->color0) == argb)
+            return true;
+    }
+    return false;
+}
+
+static void pressed_state_and_closing_tab_hit_test(void)
+{
+    wui_tk_css_sheet sheet;
+    parse_sheet(&sheet,
+        ".tab-bar { height: 28px; padding: 4px; gap: 4px; }"
+        ".tab { background: #102030; }"
+        ".tab:active { background: #aa5500; }");
+    struct fixture f;
+    setup_with(&f, &sheet, (wui_tk_vec2i){ .x = 400, .y = 300 }, (wui_tk_vec2i){0});
+    show(&f, 3, 0);
+    wui_tk_rect2i r1 = tab_rect(&f, 1);
+    wui_tk_vec2i p1 = at(r1, 10, r1.height / 2);
+
+    /* Non-primary release does not clear pressed state; secondary press during drag is ignored. */
+    press(&f, p1, 0, 1000);
+    assert(has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    press(&f, p1, 2, 1005);
+    wui_tk_ui_event r_up = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_RELEASE, .pos = p1, .button = 2,
+    }, 1010);
+    (void)wui_tk_surface_dispatch(&f.surface, &r_up);
+    assert(has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    release(&f, p1, 1020);
+    assert(!has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+
+    /* Taken tear-off clears pressed_tab so the tab does not stay painted pressed. */
+    f.take_tear_off = true;
+    press(&f, p1, 0, 1100);
+    assert(has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    motion(&f, (wui_tk_vec2i){ .x = p1.x, .y = 120 }, 1110);
+    assert(!has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    f.take_tear_off = false;
+
+    /* Releasing a drag off the tab bar clears hover_tab. */
+    motion(&f, p1, 1200);
+    assert(wui_tk_tabbar_hovered_tab(f.tb) == 1);
+    press(&f, p1, 0, 1210);
+    motion(&f, (wui_tk_vec2i){ .x = p1.x, .y = 120 }, 1220);
+    release(&f, (wui_tk_vec2i){ .x = p1.x, .y = 120 }, 1230);
+    assert(wui_tk_tabbar_hovered_tab(f.tb) == -1);
+
+    /* Closing a pressed tab clears pressed_tab, cancels drag, and skips hit testing. */
+    press(&f, p1, 0, 1300);
+    assert(has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    assert(wui_tk_tabbar_begin_close(f.tb, 1, 1310));
+    assert(!wui_tk_tabbar_is_dragging(f.tb));
+    assert(wui_tk_surface_captured(&f.surface) == NULL);
+    assert(!has_tab_fill_at(build(&f), r1, 0xFFAA5500u));
+    clear_log(&f);
+    motion(&f, p1, 1320);
+    assert(wui_tk_tabbar_hovered_tab(f.tb) == -1);
+    press(&f, p1, 0, 1330);
+    assert(count(&f, WUI_TK_ACTION_ACTIVATE) == 0);
+
+    teardown(&f);
+    wui_tk_css_sheet_destroy(&sheet);
+}
+
 int main(void)
 {
     title_change_damages_only_its_tab();
@@ -2255,6 +2388,8 @@ int main(void)
     press_ripple_ticks_until_done_and_uses_css();
     transparent_ripple_color_disables_ripple();
     hovered_tab_clears_on_tab_mutations_test();
+    drag_slot_is_symmetric_and_scales_slop_test();
+    pressed_state_and_closing_tab_hit_test();
     puts("PASS: tabbar tests");
     return 0;
 }

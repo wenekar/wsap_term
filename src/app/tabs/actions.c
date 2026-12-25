@@ -149,7 +149,7 @@ static void tab_moved(struct app_tabs *tabs, const wui_tk_action *action)
             wui_tk_yasl_window_logical(w, (wui_tk_vec2i){ .x = action->pos.x }));
 }
 
-static void handle_action(struct app_tabs *tabs, const wui_tk_action *action)
+static bool handle_action(struct app_tabs *tabs, const wui_tk_action *action)
 {
     wui_tk_yasl_window *w = tabs->window;
     /* The switch holds core kinds and the tab kinds, which start at
@@ -161,25 +161,24 @@ static void handle_action(struct app_tabs *tabs, const wui_tk_action *action)
             (void)app_tabs_new(w);
         else
             app_tabs_select(w, action->index);
-        break;
+        return true;
     case WUI_TK_ACTION_CLOSE:
         wui_tk_tab_preview_suppress(tabs->preview);
         app_tabs_close(w, action->index);
-        break;
+        return true;
     case WUI_TK_ACTION_HIGHLIGHT:
         app_tabs_preview_hover(tabs, action->index);
-        break;
+        return true;
     case WUI_TK_TAB_ACTION_DRAG:
         app_tabs_preview_drag(tabs, action);
-        break;
+        return true;
     case WUI_TK_TAB_ACTION_TEAR_OFF:
-        (void)app_tabs_drag_begin(w, action->index, action->pos);
-        break;
+        return app_tabs_drag_begin(w, action->index, action->pos);
     case WUI_TK_TAB_ACTION_MOVE:
         tab_moved(tabs, action);
-        break;
+        return true;
     default:
-        break;
+        return false;
     }
 }
 
@@ -190,8 +189,7 @@ static bool tabbar_action(wui_tk_widget *source, const wui_tk_action *action,
     struct app_tabs *tabs = userdata;
     if (!tabs)
         return false;
-    handle_action(tabs, action);
-    return true;
+    return handle_action(tabs, action);
 }
 
 void app_tabs_actions_init(struct app_tabs *tabs)

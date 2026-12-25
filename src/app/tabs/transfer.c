@@ -170,8 +170,9 @@ bool app_tabs_drag_begin(wui_tk_yasl_window *w, int index, wui_tk_vec2i grab)
 {
     struct app_tabs *tabs = app_tabs_of(w);
     struct app_tab_model *m = tabs ? tabs->spec.model : NULL;
-    if (!tabs || !wui_tk_yasl_window_surface(w) || m->flight.running || index < 0 ||
-        index >= tabs->count || app_tabs_live_count(tabs) < 2)
+    if (!tabs || !m || !wui_tk_yasl_window_surface(w) || m->flight.running ||
+        !app_tab_is_live(app_tabs_entry(tabs, index)) ||
+        app_tabs_live_count(tabs) < 2)
         return false;
     struct app_tab_flight f = {
         .size = wui_tk_yasl_window_size(w),
