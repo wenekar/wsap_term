@@ -28,20 +28,23 @@ static bool shell_field(const char **pp, long *out)
     return true;
 }
 
-/* Is A a secondary prompt? Kitty sends k=s for continuation lines. Only the
- * k=i form, or no k option, starts a prompt. */
-static bool shell_secondary(const char *opts)
+/* Returns the value of a "key=value" option and writes its byte length to len,
+ * or returns NULL when the option is absent. */
+static const char *shell_option(const char *opts, const char *key, size_t *len)
 {
+    size_t k = strlen(key);
     while (*opts) {
         const char *end = strchr(opts, ';');
         size_t n = end ? (size_t)(end - opts) : strlen(opts);
-        if (n >= 2 && opts[0] == 'k' && opts[1] == '=' && !(n == 3 && opts[2] == 'i'))
-            return true;
+        if (n > k && !memcmp(opts, key, k) && opts[k] == '=') {
+            *len = n - k - 1;
+            return opts + k + 1;
+        }
         opts += n;
         if (*opts == ';')
             opts++;
     }
-    return false;
+    return NULL;
 }
 
 /* The exit status of OSC 133;D: an optional '-' and decimal digits that fit
@@ -74,25 +77,41 @@ void wsap_vtcore_osc133(struct wsap_vtcore *t, const char *params)
         return;
     const char *opts = params[1] ? params + 2 : "";
     switch (kind) {
-    case 'A':
-        if (shell_secondary(opts))
+    case 'A': {
+        size_t len;
+        const char *v = shell_option(opts, "k", &len);
+        if (v && !(len == 1 && *v == 'i')) {
+            /* Secondary prompts redraw only from this row onward. */
+            if (t->prompt_y >= 0)
+                t->prompt_y = t->cursor_y;
             break;
-        t->prompt_y = t->cursor_y;
+        }
+        v = shell_option(opts, "redraw", &len);
+        t->prompt_y = v && !(len == 1 && *v == '1') ? -1 : t->cursor_y;
+        /* Hold rows on resize only for shells that mark prompt end, so command
+         * output after an A-only prompt reflows normally. */
+        t->prompt_ends = t->shell_marks;
+        t->shell_marks = false;
         wsap_vtcore_marks_set(t, RF_PROMPT);
+        break;
+    }
+    case 'B':
+        t->shell_marks = t->prompt_ends = true;
         break;
     case 'C':
         t->prompt_y = -1;
+        t->shell_marks = true;
         wsap_vtcore_marks_set(t, RF_OUTPUT);
         break;
     case 'D': {
         t->prompt_y = -1;
+        t->shell_marks = true;
         int32_t status = 0;
         bool has_status = shell_status(opts, &status);
         wsap_vtcore_marks_finish(t, has_status, status);
         break;
     }
     default:
-        /* B (command input start) needs no state. */
         break;
     }
 }

@@ -31,7 +31,7 @@ Calling core functions on a freed terminal causes undefined behavior.
 Internal allocation failure preserves terminal state validity.
 Functions with boolean return types return false on allocation failure.
 Functions without failure return values drop unallocatable output without crashing.
-A full reset (`ESC c`) restores initial screen state after memory becomes available.
+A full reset (`ESC c`) restores initial screen state after memory becomes available, clears scrollback history and all shell marks, resets the palette and dynamic colors to the active theme, and clears the pointer shape.
 `alloc-failure-test` verifies core behavior under allocation failures.
 
 ## Threads and callbacks
@@ -95,7 +95,7 @@ Space (0x20), DEL (0x7F), and non-ASCII code points do not change.
 - `ESC - F`, `ESC . F`, and `ESC / F` designate 96-character sets into G1, G2, or G3.
 - SI activates G0 in GL. SO activates G1 in GL.
 - `ESC n` (LS2) and `ESC o` (LS3) activate G2 or G3 in GL.
-- `ESC N` (SS2) and `ESC O` (SS3) select G2 or G3 for the next character only. U+008E and U+008F provide equivalent C1 controls. Intervening control sequences do not cancel a pending single shift. Combining marks join the previous cell without consuming the single shift.
+- `ESC N` (SS2) and `ESC O` (SS3) select G2 or G3 for the next character only. UTF-8-encoded C1 controls (`U+0080`–`U+009F`) print nothing and execute no control sequence. Intervening control sequences do not cancel a pending single shift. Combining marks join the previous cell without consuming the single shift.
 - `ESC ~`, `ESC }`, and `ESC |` (LS1R, LS2R, LS3R) activate character sets in GR. Bytes from 0x80 decode as UTF-8, so GR mappings do not alter displayed text. The core retains GR designations for DECSC and DECCIR.
 
 | Final byte | Character set |
@@ -129,8 +129,8 @@ Character set mapping rules:
 
 - DEC Supplemental Graphics maps codes to DEC Multinational characters at `code + 0x80`. ISO Latin-1 Supplemental maps codes to `0x80 + code`. The core maps both sets in GL.
 - Unassigned DEC Technical positions (including summation components 0x38 to 0x3B) map to U+2426 (reversed question mark).
-- The parser ignores unknown set designators and designators with two intermediate bytes. C0 controls terminate designator sequences immediately. VT500 sets (such as `% 2` and `" 4`) are unsupported.
-- DECSC saves G0 through G3, GL, and GR. DECRC restores them. DECSC does not save active single shifts. DECRC preserves pending single shifts. Alternate screen switches (modes 47, 1047, 1049) save and restore character sets with cursor state.
+- The parser consumes and ignores unknown intermediate ESC sequences, including unknown set designators and designators with two intermediate bytes. C0 controls other than CAN (`0x18`) and SUB (`0x1A`) execute inside ESC sequences without ending them; CAN and SUB cancel the sequence, and DEL (`0x7F`) is ignored. VT500 sets (such as `% 2` and `" 4`) are unsupported.
+- DECSC saves G0 through G3, GL, and GR. DECRC restores them. DECSC does not save active single shifts. DECRC preserves pending single shifts. Normal and alternate screens maintain separate DECSC slots. Mode `1049` saves and restores character sets with cursor state across screen switches; modes `47` and `1047` switch screens without saving or restoring cursor state or character sets.
 - DECCIR restore (`DCS 1 $ t`) sets single shifts, GL, GR, and all four designations. Bit *n* of the Scss field indicates a 96-character set in G*n*.
 - Soft reset (DECSTR) and full reset (RIS) restore G0 through G3 to ASCII, set GL to G0, set GR to G2, and cancel pending single shifts.
 - REP repeats the previous character as displayed on screen without remapping. DECFRA does not remap its fill character.
@@ -225,7 +225,7 @@ Without a title callback, title stack commands perform no action.
 
 The core parses OSC sequences for shell integration:
 
-- `OSC 133 ; A` starts a prompt at the cursor row. A parameter other than `k=i` marks a secondary prompt, which the core ignores.
+- `OSC 133 ; A` starts a prompt at the cursor row. A `k` option other than `k=i` marks a secondary prompt, which advances the held prompt row when a primary prompt is active rather than adding a new prompt mark. A `redraw` option other than `redraw=1` disables holding prompt rows across resizes. The core holds rows on resize only for shells that mark prompt end with `OSC 133 ; B`, `C`, or `D`, and releases held prompt rows if they scroll off the screen.
 - `OSC 133 ; B` marks the start of command input.
 - `OSC 133 ; C` marks the start of command output.
 - `OSC 133 ; D` marks the end of command execution with an optional 32-bit exit code. The core ignores out-of-range or non-decimal exit codes.
@@ -233,7 +233,7 @@ The core parses OSC sequences for shell integration:
 A row can retain one prompt mark and one output mark.
 Marks follow rows into history, through scrolls, and through grid resizes.
 The alternate screen maintains no marks.
-Full reset (RIS) clears marks on visible screen rows.
+Full reset (RIS) clears scrollback history and all marks on visible screen and history rows.
 ED 3 removes marks from history rows.
 Erasing an entire line clears marks on that line.
 

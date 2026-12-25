@@ -168,8 +168,8 @@ static inline void sc_restore_cursor(struct wsap_vtcore *t, const struct wsap_vt
     wsap_vtcore_cursor_apply(t, s);
     sc_restore_position(t, s->x, s->y);
     int right = row_is_double(t, t->cursor_y) ? line_last_col(t->cols) : lr_right_limit(t);
-    if (t->cursor_x == s->x && t->cursor_y == s->y && s->x == right)
-        t->edge = s->edge;
+    if (s->edge != EDGE_NONE && t->cursor_x == s->x && t->cursor_y == s->y && s->x == right)
+        sc_reach_margin(t);
 }
 
 void wsap_vtcore_sc_deccara(struct wsap_vtcore *t, const struct csi *csi);
@@ -197,8 +197,8 @@ static inline struct span sc_span_begin(struct wsap_vtcore *t, int want)
     (void)want;
     if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
-        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
+        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         t->edge = EDGE_NONE;
     }
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
@@ -263,8 +263,8 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
         return 0;
     if (t->edge == EDGE_WRAP) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
-        t->cursor_x = 0;
         sc_linefeed(t, 1);
+        t->cursor_x = 0;
         t->edge = EDGE_NONE;
     }
     struct srow *row = text_append_row(t);

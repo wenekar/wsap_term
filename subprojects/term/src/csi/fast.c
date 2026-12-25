@@ -594,7 +594,7 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                 } else if (mode == 1) {
                     t->application_cursor = enabled;
                 } else if (mode == 12) {
-                    t->cursor_blink = enabled;
+                    t->cursor_blink_mode = enabled;
                 } else if (mode == 1004) {
                     t->focus_events = enabled;
                 } else if (mode == 2026 && !enabled) {
@@ -742,6 +742,9 @@ int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem)
                             }
                             *slot = wsap_vtcore_rgb(pv[j + 2], pv[j + 3], pv[j + 4]);
                             j += 4;
+                        } else {
+                            p = esc;
+                            goto done;
                         }
                         break;
                     }
@@ -865,8 +868,8 @@ tail:
         if (p < end && *p == '\n') {
             t->cur_fg = fg;
             t->cur_bg = bg;
-            if (wsap_vtcore_lnm(t)) sc_cr(t);
             sc_linefeed(t, 1);
+            if (wsap_vtcore_lnm(t)) sc_cr(t);
             p++;
             goto tail;
         }

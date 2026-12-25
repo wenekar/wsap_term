@@ -151,7 +151,7 @@ static void alternate_test(struct wsap_vtcore *t)
     feed(t, "\033[2J\033[Hhistory\n\n\n\n\033[Hshell\033[25Ghidden\033[2;3H\033[31m");
     int history = tt_history(t);
     assert(terminal_pointer_selects_text(t));
-    feed(t, "\033[?1049h\033[?25l");
+    feed(t, "\033[?1049h\033[H\033[?25l");
     assert(terminal_pointer_selects_text(t));
     feed(t, "\033[?1000hAPP\033[?1049h");
     assert(!terminal_pointer_selects_text(t));
@@ -163,7 +163,7 @@ static void alternate_test(struct wsap_vtcore *t)
     bool resized = tt_resize(t, 35, 5);
     assert(resized);
     feed(t, "\033[?1000l\033[?1049lZ");
-    assert(terminal_pointer_selects_text(t) && wsap_vtcore_cursor(t).visible);
+    assert(terminal_pointer_selects_text(t) && !wsap_vtcore_cursor(t).visible);
 
     assert(tt_cell(t, 0, 1)->text == 's' && tt_cell(t, 24, 1)->text == 'h');
     assert(tt_cell(t, 2, 2)->text == 'Z');

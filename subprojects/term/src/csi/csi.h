@@ -15,7 +15,7 @@ struct csi {
     int params[MAX_PARAMS];
 };
 
-enum csi_phase { CSI_ENTRY, CSI_PARAMETERS, CSI_INTERMEDIATES, CSI_IGNORE };
+enum csi_phase { CSI_ENTRY, CSI_PARAMETERS, CSI_EXCESS, CSI_INTERMEDIATES, CSI_IGNORE };
 enum csi_result { CSI_MORE, CSI_DISPATCH, CSI_DISCARD, CSI_CONTROL };
 
 struct csi_parser {
@@ -35,6 +35,12 @@ static inline void csi_parser_reset(struct csi_parser *p)
 static inline int csi_count(const struct csi *csi)
 {
     return csi->params[0] > 0 ? csi->params[0] : 1;
+}
+
+static inline int csi_count_max(const struct csi *csi, int max)
+{
+    int n = csi_count(csi);
+    return n < max ? n : max;
 }
 
 static inline enum csi_result csi_read(struct csi_parser *restrict p, const char *restrict s,
@@ -59,6 +65,7 @@ static inline enum csi_result csi_read(struct csi_parser *restrict p, const char
 
         unsigned digit = (unsigned)(ch - '0');
         if (digit <= (unsigned)(';' - '0')) {
+            if (p->phase == CSI_EXCESS) continue;
             if (p->phase == CSI_INTERMEDIATES) {
                 p->phase = CSI_IGNORE;
                 continue;
@@ -79,7 +86,7 @@ static inline enum csi_result csi_read(struct csi_parser *restrict p, const char
                 } else {
                     p->csi.params[n - 1] = value;
                     if (n == MAX_PARAMS) {
-                        p->phase = CSI_IGNORE;
+                        p->phase = CSI_EXCESS;
                         break;
                     }
                     if (ch == ':') p->csi.subparams |= 1u << n;

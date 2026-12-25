@@ -31,25 +31,27 @@ static inline int area_max_col(const struct wsap_vtcore *t)
     return right < t->cols - 1 ? right : t->cols - 1;
 }
 
+/* Parses coordinate parameter i, defaulting to def when zero or absent.
+ * Coordinates count from first and clamp to last. */
+static inline int area_coord(const struct csi *csi, int i, int def, int first, int last)
+{
+    int v = area_arg(csi, i);
+    v = (v > 0 ? v : def) - 1;
+    return v < last - first ? first + v : last;
+}
+
 bool wsap_vtcore_area_parse(const struct wsap_vtcore *t, const struct csi *csi, int first,
                             struct area *a)
 {
     int row0 = area_min_row(t), row1 = area_max_row(t);
     int col0 = area_min_col(t), col1 = area_max_col(t);
-    int64_t top = row0, left = col0, bottom = row1, right = col1;
-    int v;
-    if ((v = area_arg(csi, first)) > 0)
-        top = (int64_t)row0 + v - 1;
-    if ((v = area_arg(csi, first + 1)) > 0)
-        left = (int64_t)col0 + v - 1;
-    if ((v = area_arg(csi, first + 2)) > 0 && (int64_t)row0 + v - 1 < bottom)
-        bottom = (int64_t)row0 + v - 1;
-    if ((v = area_arg(csi, first + 3)) > 0 && (int64_t)col0 + v - 1 < right)
-        right = (int64_t)col0 + v - 1;
-    if (top > bottom || left > right)
-        return false;
-    *a = (struct area){ .top = (int)top, .left = (int)left, .bottom = (int)bottom, .right = (int)right };
-    return true;
+    *a = (struct area){
+        .top = area_coord(csi, first, 1, row0, row1),
+        .left = area_coord(csi, first + 1, 1, col0, col1),
+        .bottom = area_coord(csi, first + 2, INT_MAX, row0, row1),
+        .right = area_coord(csi, first + 3, INT_MAX, col0, col1),
+    };
+    return a->top <= a->bottom && a->left <= a->right;
 }
 
 void wsap_vtcore_area_row_span(const struct wsap_vtcore *t, const struct area *a, int y,
@@ -167,34 +169,29 @@ void wsap_vtcore_sc_deccra(struct wsap_vtcore *t, const struct csi *csi)
     /* Ps5 and Ps8 select pages. The core has one page, so the destination
      * comes from Ps6 and Ps7. */
     int row1 = area_max_row(t), col1 = area_max_col(t);
-    int64_t top = area_min_row(t), left = area_min_col(t);
-    int v;
-    if ((v = area_arg(csi, 5)) > 0)
-        top += v - 1;
-    if ((v = area_arg(csi, 6)) > 0)
-        left += v - 1;
-    if (top > row1 || left > col1)
-        return;
+    int top = area_coord(csi, 5, 1, area_min_row(t), row1);
+    int left = area_coord(csi, 6, 1, area_min_col(t), col1);
     /* The destination keeps the source size, clipped the same way. */
     int height = src.bottom - src.top + 1, width = src.right - src.left + 1;
     if (height > row1 - top + 1)
-        height = row1 - (int)top + 1;
+        height = row1 - top + 1;
     if (width > col1 - left + 1)
-        width = col1 - (int)left + 1;
+        width = col1 - left + 1;
     /* Copy the rows in an order that reads each source row before a copy
      * writes it. */
     bool up = top > src.top;
     for (int i = 0; i < height; i++) {
         int k = up ? height - 1 - i : i;
-        deccra_row(t, src.top + k, src.left, (int)top + k, (int)left, width);
+        deccra_row(t, src.top + k, src.left, top + k, left, width);
     }
 }
 
 void wsap_vtcore_screen_shift_cols(struct wsap_vtcore *t, int x, int count, bool insert)
 {
     /* Reuse ICH and DCH for each row, so every row changes as it would there;
-     * the cursor is restored below. */
+     * restore both cursor position and pending wrap afterward. */
     int cx = t->cursor_x, cy = t->cursor_y;
+    unsigned char edge = t->edge;
     for (int y = t->scroll_top; y <= t->scroll_bottom; y++) {
         t->cursor_x = x;
         t->cursor_y = y;
@@ -205,5 +202,5 @@ void wsap_vtcore_screen_shift_cols(struct wsap_vtcore *t, int x, int count, bool
     }
     t->cursor_x = cx;
     t->cursor_y = cy;
-    t->edge = EDGE_NONE;
+    t->edge = edge;
 }

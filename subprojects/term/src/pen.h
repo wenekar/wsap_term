@@ -91,29 +91,43 @@ static inline void pen_reset(struct wsap_vtcore_pen *p)
     p->attrs = 0;
 }
 
+/* Index immediately after params[i] and any colon-separated subparameters. */
+static inline int sgr_group_end(int nparams, uint32_t subparams, int i)
+{
+    do i++; while (i < nparams && ((subparams >> i) & 1u));
+    return i;
+}
+
+/* Parses an extended color after SGR 38, 48, or 58 at params[i] and returns
+ * the index after the last parameter consumed. Matching xterm, an incomplete
+ * or unrecognized color leaves the pen unchanged without reinterpreting its
+ * parameters as separate SGR codes. */
 static inline int sgr_extended_color(const int *params, int nparams, uint32_t subparams, int i,
                                      uint32_t *color, bool *assigned)
 {
-    *assigned = false;
-    if (i + 1 >= nparams)
-        return 0;
-    if (i + 2 < nparams && params[i + 1] == 5) {
-        int index = params[i + 2];
-        if (index >= 0 && index <= 255) {
-            *color = wsap_vtcore_color_index(index);
-            *assigned = true;
-        }
-        return 2;
+    int end = sgr_group_end(nparams, subparams, i);
+    bool colon = end > i + 1;
+    if (!colon && end < nparams) {
+        /* "38;2:R:G:B": colon subparameters belong to the color type. */
+        end = sgr_group_end(nparams, subparams, end);
+        colon = end > i + 2;
     }
-    if (params[i + 1] != 2)
-        return 0;
-    /* Four colon-separated fields after 2 include a color space before RGB. */
-    int skip = i + 5 < nparams && ((subparams >> (i + 2)) & 15u) == 15u;
-    if (i + 4 + skip >= nparams)
-        return 0;
-    *color = wsap_vtcore_rgb(params[i + 2 + skip], params[i + 3 + skip], params[i + 4 + skip]);
-    *assigned = true;
-    return 4 + skip;
+    int type = i + 1 < end ? params[i + 1] : 0;
+    int need = type == 5 ? 1 : type == 2 ? 3 : 0;
+    int first = i + 2;
+    if (!colon)
+        end = first + need < nparams ? first + need : nparams;
+    else if (type == 2 && end - first > 3)
+        first++; /* Skip the leading color space ID in ITU-T T.416 form. */
+    *assigned = false;
+    if (need && first + need <= end) {
+        if (type == 2)
+            *color = wsap_vtcore_rgb(params[first], params[first + 1], params[first + 2]);
+        else if ((unsigned)params[first] <= 255u)
+            *color = wsap_vtcore_color_index(params[first]);
+        *assigned = type == 2 || (unsigned)params[first] <= 255u;
+    }
+    return end;
 }
 
 enum wsap_vtcore_sgr_act {
@@ -214,8 +228,11 @@ static inline void sgr_apply(struct wsap_vtcore_pen *pen, const int *params, int
         pen_reset(pen);
         return;
     }
-    for (int i = 0; i < nparams; i++) {
+    /* Colon subparameters belong to their leading code and are never treated
+     * as standalone SGR codes. */
+    for (int i = 0, next; i < nparams; i = next) {
         int p = params[i];
+        next = sgr_group_end(nparams, subparams, i);
         if ((unsigned)p >= 110)
             continue;
         const struct wsap_vtcore_sgr_entry *entry = &wsap_vtcore_sgr_actions[p];
@@ -237,10 +254,8 @@ static inline void sgr_apply(struct wsap_vtcore_pen *pen, const int *params, int
             pen->underline = entry->val;
             break;
         case SGR_ACT_UL_STYLE: {
-            int style = 1;
-            if (i + 1 < nparams && (subparams & (1u << (i + 1))))
-                style = params[++i];
-            pen->underline = (uint8_t)(style <= 5 ? style : 1);
+            int style = next > i + 1 ? params[i + 1] : 1;
+            pen->underline = (uint8_t)((unsigned)style <= 5u ? style : 1);
             break;
         }
         case SGR_ACT_FG_DEF: pen->fg = WSAP_VTCORE_COLOR_FG; break;
@@ -248,19 +263,19 @@ static inline void sgr_apply(struct wsap_vtcore_pen *pen, const int *params, int
         case SGR_ACT_UL_DEF: pen->ul = 0; break;
         case SGR_ACT_EXT_FG: {
             uint32_t c; bool ok;
-            i += sgr_extended_color(params, nparams, subparams, i, &c, &ok);
+            next = sgr_extended_color(params, nparams, subparams, i, &c, &ok);
             if (ok) pen->fg = c;
             break;
         }
         case SGR_ACT_EXT_BG: {
             uint32_t c; bool ok;
-            i += sgr_extended_color(params, nparams, subparams, i, &c, &ok);
+            next = sgr_extended_color(params, nparams, subparams, i, &c, &ok);
             if (ok) pen->bg = c;
             break;
         }
         case SGR_ACT_EXT_UL: {
             uint32_t c; bool ok;
-            i += sgr_extended_color(params, nparams, subparams, i, &c, &ok);
+            next = sgr_extended_color(params, nparams, subparams, i, &c, &ok);
             if (ok) pen->ul = c;
             break;
         }

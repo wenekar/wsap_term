@@ -1845,6 +1845,9 @@ static void set_alternate(struct model *m, bool on, int mode)
     m->inactive = m->scr;
     m->inactive_cols = m->cols;
     m->inactive_rows = m->rows;
+    struct saved saved = m->saved;
+    m->saved = m->other_saved;
+    m->other_saved = saved;
     if (on) {
         m->normal_cursor = save_cursor(m);
         m->normal_style = m->style;
@@ -1894,9 +1897,6 @@ static void set_alternate(struct model *m, bool on, int mode)
             m->inactive = NULL;
         }
     }
-    struct saved saved = m->saved;
-    m->saved = m->other_saved;
-    m->other_saved = saved;
 }
 
 static void soft_reset(struct model *m)
@@ -2633,10 +2633,25 @@ static bool osc_linux_palette(struct model *m, unsigned char c)
     if (m->str_len > 7)
         return false;
     char first = m->str_len ? m->str[0] : (char)c;
-    if (first != 'R' && !(first == 'P' && (m->str_len == 0 || isxdigit(c))))
+    if (first == 'R') {
+        if (m->str_len != 0)
+            return false;
+        m->str_len = 0;
+        m->state = GROUND;
+        return true;
+    }
+    if (first != 'P')
         return false;
+    if (m->str_len > 0) {
+        if (!isxdigit(c))
+            return false;
+        for (size_t i = 1; i < m->str_len; i++) {
+            if (!isxdigit((unsigned char)m->str[i]))
+                return false;
+        }
+    }
     str_add(m, c);
-    if (first == 'R' || m->str_len == 8) {
+    if (m->str_len == 8) {
         m->str_len = 0;
         m->state = GROUND;
     }

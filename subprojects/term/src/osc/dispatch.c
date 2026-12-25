@@ -63,20 +63,40 @@ static void send_color_query_reply(struct wsap_vtcore *t, int code, int index, u
     if (index >= 0)
         snprintf(prefix, sizeof(prefix), "%d;", index);
     snprintf(resp, sizeof(resp),
-             "\x1b]%d;%srgb:%02x%02x/%02x%02x/%02x%02x\x1b\\",
-             code, prefix, r, r, g, g, b, b);
+             "\x1b]%d;%srgb:%02x%02x/%02x%02x/%02x%02x%s",
+             code, prefix, r, r, g, g, b, b, osc_terminator(t));
     send_response(t, resp);
 }
 
-static void osc_color_set_or_query(struct wsap_vtcore *t, int code, const char *params, int slot)
+static void osc_color_set_or_query(struct wsap_vtcore *t, int code, const char *params)
 {
-    if (!strcmp(params, "?")) {
-        send_color_query_reply(t, code, -1, t->palette.colors[slot]);
-        return;
+    static const int slots[] = {
+        WSAP_VTCORE_PALETTE_FG,
+        WSAP_VTCORE_PALETTE_BG,
+        WSAP_VTCORE_PALETTE_CURSOR,
+    };
+    const char *p = params;
+    while (*p && code <= 12) {
+        const char *end = p;
+        while (*end && *end != ';')
+            end++;
+        size_t len = (size_t)(end - p);
+        int slot = slots[code - 10];
+        if (len == 1 && p[0] == '?') {
+            send_color_query_reply(t, code, -1, t->palette.colors[slot]);
+        } else if (len > 0) {
+            char buf[128];
+            if (len < sizeof(buf)) {
+                memcpy(buf, p, len);
+                buf[len] = '\0';
+                uint32_t argb;
+                if (wsap_vtcore_color_parse(buf, &argb))
+                    wsap_vtcore_palette_set(&t->palette, slot, argb);
+            }
+        }
+        code++;
+        p = *end == ';' ? end + 1 : end;
     }
-    uint32_t argb;
-    if (wsap_vtcore_color_parse(params, &argb))
-        wsap_vtcore_palette_set(&t->palette, slot, argb);
 }
 
 static long osc_next_index(const char **pp)
@@ -124,7 +144,8 @@ static void osc4_handle(struct wsap_vtcore *t, const char *params)
 static void osc104_handle(struct wsap_vtcore *t, const char *params)
 {
     if (!*params) {
-        wsap_vtcore_palette_reset_all(&t->palette);
+        for (int i = 0; i < 256; i++)
+            wsap_vtcore_palette_reset(&t->palette, i);
         return;
     }
     const char *p = params;
@@ -166,14 +187,8 @@ void wsap_vtcore_osc_finish(struct wsap_vtcore *t)
             case 8:
                 wsap_vtcore_osc8(t, params);
                 break;
-            case 10:
-                osc_color_set_or_query(t, 10, params, WSAP_VTCORE_PALETTE_FG);
-                break;
-            case 11:
-                osc_color_set_or_query(t, 11, params, WSAP_VTCORE_PALETTE_BG);
-                break;
-            case 12:
-                osc_color_set_or_query(t, 12, params, WSAP_VTCORE_PALETTE_CURSOR);
+            case 10: case 11: case 12:
+                osc_color_set_or_query(t, (int)code, params);
                 break;
             case 52:
                 wsap_vtcore_osc52(t, params);

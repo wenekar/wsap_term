@@ -77,7 +77,7 @@ struct wsap_vtcore_cursor wsap_vtcore_cursor(const struct wsap_vtcore *t)
         .pos = { .x = t->cursor_x, .y = t->cursor_y },
         .style = t->cursor_style,
         .visible = t->cursor_visible,
-        .blink = t->cursor_blink,
+        .blink = t->cursor_blink || t->cursor_blink_mode,
     };
     wsap_vtcore_write_end((struct wsap_vtcore *)t);
     return c;

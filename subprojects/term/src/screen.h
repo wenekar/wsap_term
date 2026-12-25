@@ -15,8 +15,9 @@ void wsap_vtcore_screen_scroll_region(struct wsap_vtcore *t, int top, int bottom
  */
 void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, int left, int right,
                                     int count, bool down);
-/* Switches screens. If clear is true, clears the alternate screen on the transition. */
-void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear);
+/* Switches screens. Clears the alternate screen on the transition when clear is
+ * true, and restores the saved normal-screen cursor when cursor is true. */
+void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear, bool cursor);
 /* Clears the inactive alternate screen while the normal screen is active. */
 void wsap_vtcore_screen_clear_alternate(struct wsap_vtcore *t);
 void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode);
@@ -433,6 +434,13 @@ static inline void repair_wide_row(struct cell *row, int from, int to, int cols,
     }
 }
 
+/* An erased cell displays only the background color, so a non-default
+ * foreground does not prevent treating the cell as blank. */
+static inline bool erase_is_blank(const struct wsap_vtcore *t)
+{
+    return t->cur_bg == WSAP_VTCORE_COLOR_BG;
+}
+
 static inline bool using_default_colors(const struct wsap_vtcore *t)
 {
     return t->cur_fg == WSAP_VTCORE_COLOR_FG && t->cur_bg == WSAP_VTCORE_COLOR_BG;
@@ -472,7 +480,7 @@ static inline void write_cell_span(struct cell *row, int x,
 
 static inline void erase_span(struct wsap_vtcore *t, int p, int from, int to)
 {
-    bool pristine = using_default_colors(t);
+    bool pristine = erase_is_blank(t);
     struct srow *row = &t->scr.slot[p];
     int len = row->len;
     int width = to;
@@ -509,7 +517,7 @@ static inline void erase_span(struct wsap_vtcore *t, int p, int from, int to)
         return;
     }
     if (to < len) {
-        fill_cells(cells + from, to - from, t->cur_fg, t->cur_bg);
+        clear_cells_default(cells + from, to - from);
         row->version++;
         return;
     }
@@ -574,7 +582,7 @@ static inline void screen_new_row(struct wsap_vtcore *t, struct srow *row)
     row->version++;
     row->flags = ((row->kind == ROW_CELLS && row->len == 0) || row->kind == ROW_TEXT)
                  ? (row->flags & RF_TAIL_PADDED) : 0;
-    if (WSAP_VTCORE_EXPECT(using_default_colors(t), 1)) {
+    if (WSAP_VTCORE_EXPECT(erase_is_blank(t), 1)) {
         row->kind = ROW_CELLS;
         row->len = 0;
     } else {
@@ -602,7 +610,7 @@ static inline void wsap_vtcore_screen_scroll_up(struct wsap_vtcore *t)
         wsap_vtcore_screen_push_row(t, row);
     else
         screen_drop_top(s, row);
-    if (WSAP_VTCORE_EXPECT(t->prompt_y > 0, 0) && !t->alternate)
+    if (WSAP_VTCORE_EXPECT(t->prompt_y >= 0, 0) && !t->alternate)
         t->prompt_y--;
     s->top = s->top + 1 == s->rows ? 0 : s->top + 1;
     clamp_selection_after_scroll(t);

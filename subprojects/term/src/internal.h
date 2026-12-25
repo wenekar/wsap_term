@@ -164,8 +164,8 @@ struct wsap_vtcore {
     uint32_t last_char;
     uint32_t utf8_state;
     uint32_t utf8_codep;
-    enum { ST_GROUND, ST_ESC, ST_CSI, ST_OSC, ST_DCS, ST_STR_ESC, ST_CHARSET,
-           ST_DCS_ESC, ST_IGNORE, ST_IGNORE_ESC, ST_DOCS, ST_DECALN,
+    enum { ST_GROUND, ST_ESC, ST_CSI, ST_OSC, ST_DCS, ST_STR_ESC, ST_ESC_INTER,
+           ST_DCS_ESC, ST_IGNORE, ST_IGNORE_ESC,
            ST_APC_START, ST_APC, ST_APC_ESC } state;
     int prompt_y;
     int left_margin, right_margin;
@@ -208,6 +208,10 @@ struct wsap_vtcore {
     bool cursor_visible : 1;
     bool cursor_blink : 1;
     bool default_cursor_blink : 1;
+    /* DECSET 12 (att610 blink). Cursor blinking is active when cursor_blink or
+     * cursor_blink_mode is set, so DECRST 12 in cnorm does not stop a cursor
+     * configured to blink. */
+    bool cursor_blink_mode : 1;
     bool selection : 1;
     bool bracketed_paste : 1;
     bool lnm : 1;
@@ -219,6 +223,8 @@ struct wsap_vtcore {
     bool reverse_wrap_ext : 1; /* mode 1045 */
     bool alternate_scroll : 1; /* mode 1007 */
     bool nrcs : 1;             /* DECNRCM, mode 42 */
+    bool shell_marks : 1;      /* OSC 133;B, C, or D followed the previous A */
+    bool prompt_ends : 1;      /* Shell marks prompt end, so rows from prompt_y stay held on resize */
 
     /* CL 2..3 (128 B): active screen ring and ASCII stream buffers. */
     uint64_t next_row_uid;
@@ -285,7 +291,8 @@ struct wsap_vtcore {
 
     /* Cold 4-byte aligned sub-structs and scalars. */
     struct wsap_vtcore_saved_cursor normal_saved_cursor;
-    struct wsap_vtcore_saved_cursor normal_saved_decsc;
+    /* DECSC slot of the inactive screen. */
+    struct wsap_vtcore_saved_cursor other_saved;
     struct wsap_vtcore_saved_cursor saved;
     struct keyboard_mode keyboard[2];
     uint8_t modify_other_keys; /* XTMODKEYS resource 4 */
@@ -306,15 +313,14 @@ struct wsap_vtcore {
     bool dcs_graphics_disabled;
     bool sixel_fixed, sixel_scroll_right;
     bool alt_allocated;
-    bool normal_cursor_visible;
     uint8_t normal_cursor_style;
     bool normal_cursor_blink;
+    bool normal_cursor_blink_mode;
     bool custom_tabs;
     uint8_t decsace;
-    /* The intermediate byte of the designator that ST_CHARSET reads, or 0x7f
-     * when there is none. */
-    char charset_inter;
-    char charset_designation;
+    /* Intermediate bytes of the ESC sequence read in ST_ESC_INTER; the second
+     * byte is 0x7f when three or more intermediate bytes arrive. */
+    char esc_inter[2];
     uint8_t title_depth;
     /* Host data for reports. Zero means unknown. */
     uint8_t color_scheme;
@@ -415,6 +421,13 @@ static inline void wsap_vtcore_cursor_apply(struct wsap_vtcore *t, const struct 
     /* As in xterm, DECRC keeps a single shift that waits. */
     charset_unpack(&t->charsets, s->charsets);
     wsap_vtcore_charset_sync(t);
+}
+
+/* Returns the terminator of the OSC query being dispatched. The parser leaves
+ * ST_OSC at ESC, so ST_OSC indicates a BEL-terminated query. */
+static inline const char *osc_terminator(const struct wsap_vtcore *t)
+{
+    return t->state == ST_OSC ? "\a" : "\x1b\\";
 }
 
 static inline void send_response(struct wsap_vtcore *t, const char *str)

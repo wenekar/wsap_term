@@ -2,6 +2,7 @@
 #include "graphics/graphics.h"
 #include "marks.h"
 #include "osc/osc.h"
+#include "rect.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdatomic.h>
@@ -417,7 +418,7 @@ void wsap_vtcore_screen_delete_chars(struct wsap_vtcore *t, int n)
             srow->len = (uint16_t)x;
     }
     srow->flags &= (uint8_t)~RF_TAIL_PADDED;
-    bool pristine = using_default_colors(t);
+    bool pristine = erase_is_blank(t);
     if (!pristine) {
         int from = right - n;
         if (from < x)
@@ -465,7 +466,7 @@ void wsap_vtcore_screen_insert_chars(struct wsap_vtcore *t, int n)
             memmove(&row[x + n], &row[x], (size_t)shift * sizeof(struct cell));
     }
     fill_cells(&row[x], n, t->cur_fg, t->cur_bg);
-    bool pristine = using_default_colors(t);
+    bool pristine = erase_is_blank(t);
     int new_len = len;
     if (len <= right) {
         new_len = len + n > right ? right : len + n;
@@ -490,7 +491,7 @@ void wsap_vtcore_screen_erase_all(struct wsap_vtcore *t)
 {
     t->edge = EDGE_NONE;
     struct screen *s = &t->scr;
-    bool pristine = using_default_colors(t);
+    bool pristine = erase_is_blank(t);
     for (int y = 0; y < s->rows; y++) {
         int p = phys_row(t, y);
         if (pristine && row_erased(t, p))
@@ -624,7 +625,6 @@ static inline bool srow_has_text(const struct srow *r, int cols)
 
 void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
 {
-    t->edge = EDGE_NONE;
     if (mode == 3) {
         wsap_vtcore_hist_clear(&t->hist);
         wsap_vtcore_graphics_history_free(t);
@@ -634,11 +634,12 @@ void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
         t->full_gen++;
         return;
     }
+    t->edge = EDGE_NONE;
     if (mode == 2) {
         if (t->graphics_receive)
             wsap_vtcore_graphics_erase(t, 0, 0, t->cols, t->rows);
         int last_active = -1;
-        bool tail_clean = using_default_colors(t);
+        bool tail_clean = erase_is_blank(t);
         int rows = t->rows;
         int cols = t->cols;
         const struct srow *slots = t->scr.slot;
@@ -676,7 +677,7 @@ void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
     } else if (mode == 0) {
         int cur_p = phys_row(t, t->cursor_y);
         erase_span(t, cur_p, t->cursor_x, erase_width(t, cur_p));
-        bool pristine = using_default_colors(t);
+        bool pristine = erase_is_blank(t);
         for (int r = t->cursor_y + 1; r < t->rows; r++) {
             int p = phys_row(t, r);
             if (!t->graphics_receive && pristine && row_erased(t, p))
@@ -685,7 +686,7 @@ void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
         }
         t->scr.slot[cur_p].version++;
     } else if (mode == 1) {
-        bool pristine = using_default_colors(t);
+        bool pristine = erase_is_blank(t);
         for (int r = 0; r < t->cursor_y; r++) {
             int p = phys_row(t, r);
             if (!t->graphics_receive && pristine && row_erased(t, p))
@@ -733,11 +734,11 @@ static void erase_span_selective(struct wsap_vtcore *t, int p, int from, int to)
 
 void wsap_vtcore_screen_selective_erase(struct wsap_vtcore *t, int mode)
 {
-    t->edge = EDGE_NONE;
     if (mode == 3) {
         wsap_vtcore_screen_erase(t, 3);
         return;
     }
+    t->edge = EDGE_NONE;
     if (mode < 0 || mode > 2)
         return;
     /* Unlike ED 2, DECSED 2 keeps the protected cells in place. No row
@@ -747,7 +748,7 @@ void wsap_vtcore_screen_selective_erase(struct wsap_vtcore *t, int mode)
         erase_span_selective(t, cur_p, t->cursor_x, erase_width(t, cur_p));
     int first = mode == 0 ? t->cursor_y + 1 : 0;
     int last = mode == 1 ? t->cursor_y - 1 : t->rows - 1;
-    bool pristine = using_default_colors(t);
+    bool pristine = erase_is_blank(t);
     for (int y = first; y <= last; y++) {
         int p = phys_row(t, y);
         if (!t->graphics_receive && pristine && t->scr.slot[p].len == 0 &&
@@ -800,28 +801,11 @@ static void wipe_cells(struct wsap_vtcore *t, int y, int x0, int x1)
 
 void wsap_vtcore_screen_selective_erase_rect(struct wsap_vtcore *t, const struct csi *csi)
 {
-    /* In origin mode, the rows count from the scroll margins and stop at
-     * them. With DECLRMM, the columns count from the left and right margins
-     * and stop at them. */
-    bool lr = t->origin_mode && t->lr_margin_mode;
-    int top_limit = t->origin_mode ? t->scroll_top : 0;
-    int bottom_limit = t->origin_mode ? t->scroll_bottom : t->rows - 1;
-    int left_limit = lr ? t->left_margin : 0;
-    int right_limit = lr ? t->right_margin : t->cols - 1;
-    int64_t top = (int64_t)(csi->params[0] > 0 ? csi->params[0] : 1) - 1 + top_limit;
-    int64_t left = (int64_t)(csi->nparams > 1 && csi->params[1] > 0 ? csi->params[1] : 1) - 1 + left_limit;
-    int64_t bottom = csi->nparams > 2 && csi->params[2] > 0 ? (int64_t)csi->params[2] - 1 + top_limit
-                                                            : bottom_limit;
-    int64_t right = csi->nparams > 3 && csi->params[3] > 0 ? (int64_t)csi->params[3] - 1 + left_limit
-                                                           : right_limit;
-    if (bottom > bottom_limit)
-        bottom = bottom_limit;
-    if (right > right_limit)
-        right = right_limit;
-    if (top > bottom || left > right)
+    struct area a;
+    if (!wsap_vtcore_area_parse(t, csi, 0, &a))
         return;
-    for (int y = (int)top; y <= (int)bottom; y++)
-        wipe_cells(t, y, (int)left, (int)right);
+    for (int y = a.top; y <= a.bottom; y++)
+        wipe_cells(t, y, a.left, a.right);
 }
 
 static inline void reset_scrolled_row(struct wsap_vtcore *t, struct srow *row, bool def)
@@ -877,20 +861,12 @@ static void scroll_region(struct wsap_vtcore *t, int top, int bottom, int count,
         struct screen *s = &t->scr;
         int rows = s->rows;
         int orig_top = s->top;
-        bool def = using_default_colors(t);
+        bool def = erase_is_blank(t);
 
         if (!down) {
             bool has_hist = history && screen_has_history(t);
-            if (WSAP_VTCORE_EXPECT(t->prompt_y >= 0, 0) && !t->alternate) {
-                if (history) {
-                    if (t->prompt_y > 0)
-                        t->prompt_y = t->prompt_y > count ? t->prompt_y - count : 0;
-                } else {
-                    t->prompt_y -= count;
-                    if (t->prompt_y < 0)
-                        t->prompt_y = -1;
-                }
-            }
+            if (WSAP_VTCORE_EXPECT(t->prompt_y >= 0, 0) && !t->alternate)
+                t->prompt_y = t->prompt_y >= count ? t->prompt_y - count : -1;
             for (int i = 0; i < count; i++) {
                 int p = orig_top + i;
                 if (p >= rows) p -= rows;
@@ -948,7 +924,7 @@ static void scroll_region(struct wsap_vtcore *t, int top, int bottom, int count,
     }
 
     struct screen *s = &t->scr;
-    bool def = using_default_colors(t);
+    bool def = erase_is_blank(t);
 
     if (count == height) {
         int start = phys_row(t, top);
@@ -1025,7 +1001,7 @@ static void rect_copy_row(struct srow *dst, const struct srow *src, int left, in
 static void rect_blank_row(struct wsap_vtcore *t, struct srow *row, int left, int right)
 {
     int old_len = row->len;
-    if (using_default_colors(t)) {
+    if (erase_is_blank(t)) {
         int clear_end = old_len < right + 1 ? old_len : right + 1;
         if (left < clear_end)
             clear_cells_default(row->cells + left, clear_end - left);
@@ -1108,7 +1084,7 @@ void wsap_vtcore_screen_clear_alternate(struct wsap_vtcore *t)
     s->top_seg = 0;
 }
 
-void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear)
+void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool clear, bool cursor)
 {
     if (t->alternate == enabled)
         return;
@@ -1124,10 +1100,9 @@ void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool 
             return;
         }
         t->normal_saved_cursor = wsap_vtcore_cursor_save(t);
-        t->normal_saved_decsc = t->saved;
-        t->normal_cursor_visible = t->cursor_visible;
         t->normal_cursor_style = (uint8_t)t->cursor_style;
         t->normal_cursor_blink = t->cursor_blink;
+        t->normal_cursor_blink_mode = t->cursor_blink_mode;
     } else if (t->graphics_receive) {
         wsap_vtcore_graphics_discard_screen(t);
     }
@@ -1136,30 +1111,36 @@ void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool 
     t->scr = t->alt_scr;
     t->alt_scr = tmp;
     t->alternate = enabled;
-    if (enabled) {
-        t->cursor_x = 0;
-        t->cursor_y = 0;
-        t->edge = EDGE_NONE;
-    } else {
+    struct wsap_vtcore_saved_cursor saved = t->saved;
+    t->saved = t->other_saved;
+    t->other_saved = saved;
+    if (!enabled) {
         if (clear)
             wsap_vtcore_screen_clear_alternate(t);
+        t->cursor_style = (enum wsap_vtcore_cursor_style)t->normal_cursor_style;
+        t->cursor_blink = t->normal_cursor_blink;
+        t->cursor_blink_mode = t->normal_cursor_blink_mode;
+        struct wsap_vtcore_saved_cursor now = wsap_vtcore_cursor_save(t);
         int cols = t->cols;
         int rows = t->rows;
         t->cols = t->scr.cols;
         t->rows = t->scr.rows;
-        t->saved = t->normal_saved_decsc;
-        t->cursor_visible = t->normal_cursor_visible;
-        t->cursor_style = (enum wsap_vtcore_cursor_style)t->normal_cursor_style;
-        t->cursor_blink = t->normal_cursor_blink;
-        wsap_vtcore_cursor_apply(t, &t->normal_saved_cursor);
+        /* A resize on the alternate screen reflows the normal screen here and
+         * requires the normal screen's cursor position. */
         t->cursor_x = t->normal_saved_cursor.x;
         t->cursor_y = t->normal_saved_cursor.y;
         t->edge = t->normal_saved_cursor.edge;
         if (cols != t->cols || rows != t->rows)
             wsap_vtcore_resize_internal(t, cols, rows);
+        if (cursor) {
+            wsap_vtcore_cursor_apply(t, &t->normal_saved_cursor);
+        } else {
+            t->cursor_x = now.x < t->cols ? now.x : t->cols - 1;
+            t->cursor_y = now.y < t->rows ? now.y : t->rows - 1;
+            t->edge = now.edge;
+        }
         line_clamp_cursor(t);
     }
-    reset_margins(t);
     t->view.anchor = (struct view_anchor){0};
     wsap_vtcore_select_clear(t);
     t->full_gen++;
@@ -1271,7 +1252,7 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     t->cursor_blink = t->default_cursor_blink;
     t->autowrap = true;
     t->charsets = charset_state_initial();
-    t->saved = wsap_vtcore_saved_cursor_initial();
+    t->saved = t->other_saved = wsap_vtcore_saved_cursor_initial();
     memcpy(t->tcap_name, t->name, sizeof(t->name));
     wsap_vtcore_tabs_default(t);
     t->full_gen = 1;
@@ -1899,6 +1880,8 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
     };
     if (!r.cells)
         goto reflow_failed;
+    if (!t->prompt_ends)
+        t->prompt_y = -1;
     struct reflow_join join = {0};
     if (hist_is_open(&t->hist) && t->prompt_y != 0)
         join = reflow_append_open_line(t, &r);

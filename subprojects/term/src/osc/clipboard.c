@@ -1,5 +1,6 @@
 #include "osc.h"
 #include "../internal.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,8 +72,16 @@ void wsap_vtcore_osc52(struct wsap_vtcore *t, const char *params)
     if (!sep)
         return;
     const char *pd = sep + 1;
-    if (!strcmp(pd, "?") || !t->cb.clipboard)
+    if (!t->cb.clipboard)
         return;
+    if (!strcmp(pd, "?")) {
+        /* Clipboard contents remain private; return an empty reply so programs
+         * such as Neovim and Vim do not block waiting for a response. */
+        char resp[16];
+        snprintf(resp, sizeof(resp), "\x1b]52;%c;%s", *params == 'p' ? 'p' : 'c', osc_terminator(t));
+        send_response(t, resp);
+        return;
+    }
     size_t sel_len = (size_t)(sep - params);
     char sel[64];
     if (sel_len >= sizeof(sel))

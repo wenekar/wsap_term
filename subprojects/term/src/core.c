@@ -60,8 +60,8 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
 
     if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP, 0)) {
         row_set_wrapped(wsap_vtcore_row(t, t->cursor_y), true);
-        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
+        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         t->edge = EDGE_NONE;
     }
 
@@ -91,8 +91,8 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
             srow->len = (uint16_t)(cx + 1);
         srow->version++;
         row_set_wrapped(srow, true);
-        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         sc_linefeed(t, 1);
+        t->cursor_x = t->lr_margin_mode ? t->left_margin : 0;
         t->edge = EDGE_NONE;
         p = phys_row(t, t->cursor_y);
         row = row_cells(t, p);
@@ -200,6 +200,8 @@ bool wsap_vtcore_sc_extend_cluster(struct wsap_vtcore *t, uint32_t cp, int klass
         write_cell_span(row, x, cell, span);
         srow->flags |= RF_CLUSTER;
         srow->version++;
+        if (t->edge != EDGE_NONE)
+            sc_reach_margin(t);
         return true;
     }
     if (srow->len == x + span) {
@@ -251,7 +253,7 @@ static void scroll_up_bce(struct wsap_vtcore *t, size_t count)
         return;
     }
     size_t rem = count - rows;
-    if (!using_default_colors(t)) {
+    if (!erase_is_blank(t)) {
         size_t keep = screen_has_history(t) ? t->hist.line_limit : 0;
         for (size_t i = rows + (rem < keep ? rem : keep); i > 0; i--)
             wsap_vtcore_screen_scroll_up(t);
@@ -273,8 +275,7 @@ static void scroll_up_bce(struct wsap_vtcore *t, size_t count)
             wsap_vtcore_screen_scroll_up(t);
         push_blank_lines(t, rem);
     }
-    if (t->prompt_y > 0)
-        t->prompt_y = 0;
+    t->prompt_y = -1;
     clamp_selection_after_scroll(t);
     t->full_gen++;
 }
@@ -338,7 +339,7 @@ static void linefeed_slow(struct wsap_vtcore *t, size_t n)
         } else {
             wsap_vtcore_screen_scroll_region(t, t->scroll_top, t->scroll_bottom, height, false, true);
             size_t rem = scroll - (size_t)height;
-            if (using_default_colors(t)) {
+            if (erase_is_blank(t)) {
                 push_blank_lines(t, rem);
                 clamp_selection_after_scroll(t);
             } else {
@@ -379,15 +380,15 @@ void wsap_vtcore_sc_linefeed_slow(struct wsap_vtcore *t, size_t n)
     line_clamp_cursor(t);
 }
 
-/* A tab stops at the margin on the side it moves to, when the cursor starts
- * inside that margin. */
+/* Forward tabs stop at the right margin when starting inside it; backward
+ * tabs stop at the left margin only in origin mode. */
 static inline void tab_clamp_margins(struct wsap_vtcore *t, int before)
 {
     if (WSAP_VTCORE_EXPECT(!t->lr_margin_mode, 1))
         return;
     if (t->cursor_x > before && before <= t->right_margin && t->cursor_x > t->right_margin)
         t->cursor_x = t->right_margin;
-    else if (t->cursor_x < before && before >= t->left_margin && t->cursor_x < t->left_margin)
+    else if (t->origin_mode && t->cursor_x < before && t->cursor_x < t->left_margin)
         t->cursor_x = t->left_margin;
 }
 
@@ -442,7 +443,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
             t->cursor_x = prev > 0 ? prev : 0;
         }
         tab_clamp_margins(t, before);
-        t->edge = EDGE_NONE;
+        if (t->cursor_x != before) t->edge = EDGE_NONE;
         struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
         if (cur) cur->version++;
         return;
@@ -509,7 +510,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
     }
     t->cursor_x = cur_col;
     tab_clamp_margins(t, before);
-    t->edge = EDGE_NONE;
+    if (t->cursor_x != before) t->edge = EDGE_NONE;
     struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
     if (cur) cur->version++;
 }
@@ -560,10 +561,11 @@ static void deccara_plan_init(struct deccara_plan *p, const struct csi *csi, int
         return;
     }
 
-    for (int i = first; i < csi->nparams; i++) {
+    for (int i = first, next; i < csi->nparams; i = next) {
         int v = csi->params[i];
         uint32_t color;
         bool ok;
+        next = sgr_group_end(csi->nparams, csi->subparams, i);
         switch (v) {
         case 0:
             p->clear_flags = CELL_SGR_FLAGS;
@@ -584,10 +586,8 @@ static void deccara_plan_init(struct deccara_plan *p, const struct csi *csi, int
         case 2: p->set_flags |= CELL_FAINT; p->clear_flags &= (uint16_t)~CELL_FAINT; break;
         case 3: p->set_flags |= CELL_ITALIC; p->clear_flags &= (uint16_t)~CELL_ITALIC; break;
         case 4: {
-            int style = 1;
-            if (i + 1 < csi->nparams && (csi->subparams & (1u << (i + 1))))
-                style = csi->params[++i];
-            if (style < 0 || style > 5) style = 1;
+            int style = next > i + 1 ? csi->params[i + 1] : 1;
+            if ((unsigned)style > 5u) style = 1;
             p->clear_flags |= CELL_ANY_UNDERLINE;
             p->set_flags = (uint16_t)((p->set_flags & ~CELL_ANY_UNDERLINE) | wsap_vtcore_ul_flags[style]);
             break;
@@ -622,7 +622,7 @@ static void deccara_plan_init(struct deccara_plan *p, const struct csi *csi, int
             p->set_flags &= (uint16_t)~CELL_STRIKE;
             break;
         case 38:
-            i += sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
+            next = sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
             if (ok) { p->fg_src = DECCARA_SRC_CONST; p->const_fg = color; }
             break;
         case 39:
@@ -630,7 +630,7 @@ static void deccara_plan_init(struct deccara_plan *p, const struct csi *csi, int
             p->const_fg = WSAP_VTCORE_COLOR_FG;
             break;
         case 48:
-            i += sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
+            next = sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
             if (ok) { p->bg_src = DECCARA_SRC_CONST; p->const_bg = color; }
             break;
         case 49:
@@ -640,7 +640,7 @@ static void deccara_plan_init(struct deccara_plan *p, const struct csi *csi, int
         case 53: p->set_flags |= CELL_OVERLINE; p->clear_flags &= (uint16_t)~CELL_OVERLINE; break;
         case 55: p->clear_flags |= CELL_OVERLINE; p->set_flags &= (uint16_t)~CELL_OVERLINE; break;
         case 58:
-            i += sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
+            next = sgr_extended_color(csi->params, csi->nparams, csi->subparams, i, &color, &ok);
             break;
         default:
             if ((unsigned)(v - 30) < 8) {
@@ -788,7 +788,9 @@ void wsap_vtcore_sc_reset(struct wsap_vtcore *t)
 {
     t->cursor_x = t->cursor_y = 0;
     t->prompt_y = -1;
+    t->shell_marks = t->prompt_ends = false;
     wsap_vtcore_marks_rows_clear(t);
+    wsap_vtcore_marks_history_clear(t);
     t->edge = EDGE_NONE;
     t->last_char = 0;
     t->charsets = charset_state_initial();
@@ -796,6 +798,7 @@ void wsap_vtcore_sc_reset(struct wsap_vtcore *t)
     wsap_vtcore_charset_sync(t);
     wsap_vtcore_tabs_clear(t);
     wsap_vtcore_tabs_default(t);
+    wsap_vtcore_screen_erase(t, 3);
     wsap_vtcore_screen_erase_all(t);
     t->full_gen++;
 }
@@ -1132,8 +1135,8 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_wrapped(struct wsap_vtcore *t, c
         t->cursor_x = 0;
         t->edge = EDGE_NONE;
     }
-    if (t->prompt_y > 0)
-        t->prompt_y = t->prompt_y > scrolls ? t->prompt_y - scrolls : 0;
+    if (t->prompt_y >= 0)
+        t->prompt_y = t->prompt_y >= scrolls ? t->prompt_y - scrolls : -1;
     clamp_selection_after_scroll(t);
     t->full_gen++;
     return total_consumed;
@@ -1358,7 +1361,7 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_lines(struct wsap_vtcore *t, con
         t->cursor_x = 0;
         t->edge = EDGE_NONE;
     }
-    if (t->prompt_y > 0) t->prompt_y = 0;
+    t->prompt_y = -1;
     clamp_selection_after_scroll(t);
     t->last_char = last;
     t->full_gen++;
@@ -1545,9 +1548,9 @@ static WSAP_VTCORE_NOINLINE void stream_queue_finish(struct stream_emit_ctx *ctx
     bot->kind = ROW_CELLS;
     bot->len = 0;
     bot->flags = bot_tail;
-    if (t->prompt_y > 0) {
-        t->prompt_y = (size_t)t->prompt_y > loop_scrolled
-                      ? t->prompt_y - (int)loop_scrolled : 0;
+    if (t->prompt_y >= 0) {
+        t->prompt_y = (size_t)t->prompt_y >= loop_scrolled
+                      ? t->prompt_y - (int)loop_scrolled : -1;
     }
     clamp_selection_after_scroll(t);
 }

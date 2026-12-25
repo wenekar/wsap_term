@@ -14,18 +14,9 @@
 
 static inline void emit_codepoint(struct wsap_vtcore *t, uint32_t cp, int klass, uint16_t flags)
 {
-    if (cp >= 0x80 && cp <= 0x9f) {
-        static const char c1_map[32] = {
-            [4] = 'D', [5] = 'E', [8] = 'H', [13] = 'M', [14] = 'N', [15] = 'O',
-            [16] = 'P', [27] = '[', [28] = '\\', [29] = ']',
-        };
-        char ch = c1_map[cp - 0x80];
-        if (ch) {
-            t->state = ST_ESC;
-            wsap_vtcore_escape_byte(t, (unsigned char)ch);
-        }
+    /* UTF-8 text cannot carry C1 controls. */
+    if (cp >= 0x80 && cp <= 0x9f)
         return;
-    }
     if (WSAP_VTCORE_EXPECT(t->translate, 0)) {
         uint32_t mapped = wsap_vtcore_charset_map(t, cp);
         if (mapped != cp) {
@@ -70,8 +61,8 @@ void wsap_vtcore_text_ground(struct wsap_vtcore *t, unsigned char ch)
     if (WSAP_VTCORE_EXPECT(ch == 0x1b, 0)) {
         wsap_vtcore_escape_begin(t);
     } else if (ch == '\n' || ch == 0x0b || ch == 0x0c) {
-        if (wsap_vtcore_lnm(t)) sc_cr(t);
         sc_linefeed(t, 1);
+        if (wsap_vtcore_lnm(t)) sc_cr(t);
     } else if (ch == '\r') {
         sc_cr(t);
     } else if (ch == '\b') {
@@ -179,8 +170,8 @@ static inline bool try_text_run(struct wsap_vtcore *t, const char *buf, size_t l
                 newline = true;
             }
         } else if (i < len && buf[i] == '\n') {
-            if (wsap_vtcore_lnm(t)) sc_cr(t);
             sc_linefeed(t, 1);
+            if (wsap_vtcore_lnm(t)) sc_cr(t);
             i++;
             newline = true;
         }
@@ -286,8 +277,8 @@ static size_t wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, siz
                     i++;
                 }
             } else if (i < len && buf[i] == '\n') {
-                if (wsap_vtcore_lnm(t)) sc_cr(t);
                 sc_linefeed(t, 1);
+                if (wsap_vtcore_lnm(t)) sc_cr(t);
                 i++;
             }
             if (WSAP_VTCORE_EXPECT(can_stream_bottom(t), 1) && i < len) {
@@ -344,10 +335,16 @@ static size_t wsap_vtcore_feed_inner(struct wsap_vtcore *t, const char *buf, siz
                 case '\n':
                 case 0x0b:
                 case 0x0c: {
-                    size_t end = i + 1 + scan_byte_run(buf + i + 1, len - i - 1, '\n');
-                    if (wsap_vtcore_lnm(t)) sc_cr(t);
-                    sc_linefeed(t, end - i);
-                    i = end - 1;
+                    size_t n = 1 + scan_byte_run(buf + i + 1, len - i - 1, '\n');
+                    if (wsap_vtcore_lnm(t)) {
+                        sc_linefeed(t, 1);
+                        sc_cr(t);
+                        if (n > 1)
+                            sc_linefeed(t, n - 1);
+                    } else {
+                        sc_linefeed(t, n);
+                    }
+                    i += n - 1;
                     continue;
                 }
                 case '\r':
