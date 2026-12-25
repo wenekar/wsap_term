@@ -4,7 +4,13 @@
 
 term=${WSAP_SSH_TERM:-xterm-wsap-256color}
 fallback=xterm-256color
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/wsap_term/ssh
+if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    cache=$XDG_CACHE_HOME/wsap_term/ssh
+elif [ -n "${HOME:-}" ]; then
+    cache=$HOME/.cache/wsap_term/ssh
+else
+    cache=''
+fi
 user='' host='' port='' tty='' route='' socket='' command='' skip='' no_command='' no_share=''
 
 case ${WSAP_SSH:-1}:${TERM:-} in
@@ -62,11 +68,13 @@ choose_term() {
     TERM=$fallback
     [ -n "$entry" ] || return
     stamp=$(printf %s "$term$entry$route" | cksum)
-    find "$cache" -type f -mtime +29 -exec rm -f {} + 2>/dev/null
-    { read -r cached cached_stamp <"$cache/$user@$host:$port"; } 2>/dev/null
-    if [ "$cached_stamp" = "$stamp" ]; then
-        TERM=$cached
-        return
+    if [ -n "$cache" ]; then
+        find "$cache" -type f -mtime +29 -exec rm -f {} + 2>/dev/null
+        { read -r cached cached_stamp <"$cache/$user@$host:$port"; } 2>/dev/null
+        if [ "$cached_stamp" = "$stamp" ]; then
+            TERM=$cached
+            return
+        fi
     fi
 
     reply=$(install_entry "$@")
@@ -82,7 +90,7 @@ choose_term() {
     else
         printf 'wsap-ssh: %s@%s does not resolve %s. TERM is %s.\n' "$user" "$host" "$term" "$TERM" >&2
     fi
-    (umask 077 && mkdir -p "$cache" && printf '%s %s\n' "$TERM" "$stamp" >"$cache/$user@$host:$port") 2>/dev/null
+    [ -z "$cache" ] || (umask 077 && mkdir -p "$cache" && printf '%s %s\n' "$TERM" "$stamp" >"$cache/$user@$host:$port") 2>/dev/null
 }
 
 count_arguments "$@" || exec ssh "$@"

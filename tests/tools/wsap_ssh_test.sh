@@ -309,6 +309,9 @@ TERM=wsap_term-test
 reset
 out=$(env -u HOME -u XDG_CACHE_HOME $runner "$wrapper" box 2>&1 </dev/null)
 check "without HOME" "0 wsap-ssh: installed the terminfo entry $default_term on me@10.0.0.1" "$? $out"
+reset
+out=$(env -u HOME -u XDG_CACHE_HOME $runner "$wrapper" box 2>&1 </dev/null)
+check "without HOME, second run does not cache at /" "0 wsap-ssh: installed the terminfo entry $default_term on me@10.0.0.1" "$? $out"
 
 reset
 for n in 1 2 3 4; do $runner "$wrapper" box </dev/null >/dev/null 2>&1 & done
