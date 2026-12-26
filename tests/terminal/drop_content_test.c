@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +68,7 @@ static void expect_text(int fd, const char *value)
 
 int main(void)
 {
-    char runtime[512];
+    char runtime[PATH_MAX];
     test_make_temp_dir(runtime, sizeof(runtime), "wsap-drop-test");
     assert(setenv("XDG_RUNTIME_DIR", runtime, 1) == 0);
 
@@ -97,9 +98,9 @@ int main(void)
     /* An image drop saves the bytes and pastes the quoted file path. */
     const char image[] = "image bytes";
     drop(w, "image/png", image, sizeof(image) - 1, at);
-    char pasted[1024];
+    char pasted[PATH_MAX + 128];
     ssize_t length = take(fds[0], pasted, sizeof(pasted));
-    char prefix[768];
+    char prefix[PATH_MAX + 64];
     int need = snprintf(prefix, sizeof(prefix), "'%s/wsap_term/drops/drop-",
                         runtime);
     assert(need > 0 && (size_t)need < sizeof(prefix));
@@ -130,8 +131,8 @@ int main(void)
     close(fds[0]);
     close(fds[1]);
     assert(unlink(path) == 0);
-    char drops_dir[640];
-    char app_dir[640];
+    char drops_dir[PATH_MAX + 32];
+    char app_dir[PATH_MAX + 32];
     int dn = snprintf(drops_dir, sizeof(drops_dir), "%s/wsap_term/drops", runtime);
     int an = snprintf(app_dir, sizeof(app_dir), "%s/wsap_term", runtime);
     assert(dn > 0 && (size_t)dn < sizeof(drops_dir));

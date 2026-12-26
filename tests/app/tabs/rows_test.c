@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -354,7 +355,7 @@ static bool shell_size(wui_tk_yasl_window *w, struct terminal *content,
     /* Remove the old result first, so a stale line can not pass. */
     unlink(path);
     struct session *session = terminal_session(content);
-    char command[256];
+    char command[PATH_MAX + 64];
     int n = snprintf(command, sizeof(command), "stty size > '%s'\n", path);
     assert(n > 0 && (size_t)n < sizeof(command));
     assert(session_write_bytes(session, command, (size_t)n));
@@ -383,7 +384,7 @@ static bool shell_size(wui_tk_yasl_window *w, struct terminal *content,
 
 static void live_shell_rows_follow_the_content_test(void)
 {
-    char path[1024];
+    char path[PATH_MAX];
     test_write_temp_file(path, sizeof(path), "wsap-tab-rows", "", 0);
     unlink(path);
 

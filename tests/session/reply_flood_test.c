@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -63,7 +64,7 @@ int main(void)
     test_session_bind_pipe(&s, blocked);
     fill_pipe(blocked[1]);
 
-    char err_path[512];
+    char err_path[PATH_MAX];
     int en = snprintf(err_path, sizeof(err_path), "%s/wsap-reply-err-XXXXXX",
                       test_temp_dir_root());
     assert(en > 0 && (size_t)en < sizeof(err_path));

@@ -36,7 +36,7 @@ int main(void)
     assert(!strcmp(out, real_child));
 
     assert(chdir("/") == 0);
-    rmdir(child);
-    rmdir(parent);
+    assert(rmdir(child) == 0);
+    assert(rmdir(parent) == 0);
     return 0;
 }

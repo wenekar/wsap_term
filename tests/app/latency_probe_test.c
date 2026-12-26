@@ -8,6 +8,7 @@
 #  undef NDEBUG
 #endif
 
+#include "helpers/test_util.h"
 #include "session/latency_probe.h"
 
 #include <wui_tk/platform.h>
@@ -364,12 +365,9 @@ static void late_reports_across_requests(wsap_latency_probe_shm *p)
 
 int main(void)
 {
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !*dir) {
-        dir = ".";
-    }
     char path[PATH_MAX];
-    int path_len = snprintf(path, sizeof(path), "%s/wsap-latency-probe-test-XXXXXX", dir);
+    int path_len = snprintf(path, sizeof(path), "%s/wsap-latency-probe-test-XXXXXX",
+                            test_temp_dir_root());
     assert(path_len > 0 && (size_t)path_len < sizeof(path));
     int fd = mkstemp(path);
     assert(fd >= 0);

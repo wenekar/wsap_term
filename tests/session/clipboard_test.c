@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <assert.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdbool.h>
@@ -52,11 +53,12 @@ static void on_exited(void *ud)
  * overwrite an earlier clipboard payload before the loop dispatches it. */
 static struct clip_watch run_payload(const char *data, size_t len)
 {
-    char path[512];
+    char path[PATH_MAX];
     test_write_temp_file(path, sizeof(path), "wsap-clip", data, len);
 
-    char command[600];
-    snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", path);
+    char command[PATH_MAX + 64];
+    int cn = snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", path);
+    assert(cn > 0 && (size_t)cn < sizeof(command));
 
     static const struct session_host host = {
         .clipboard = on_clipboard,

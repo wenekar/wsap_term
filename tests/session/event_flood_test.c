@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <assert.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdbool.h>
@@ -85,7 +86,7 @@ static bool screen_has_marker(struct wsap_vtcore *term,
 
 int main(void)
 {
-    char payload[512];
+    char payload[PATH_MAX];
     int pn = snprintf(payload, sizeof(payload), "%s/wsap-evflood-XXXXXX",
                       test_temp_dir_root());
     assert(pn > 0 && (size_t)pn < sizeof(payload));
@@ -106,8 +107,9 @@ int main(void)
     assert(fputs("\033]2;FINAL-TITLE\007DONE", fp) >= 0);
     assert(fclose(fp) == 0);
 
-    char command[600];
-    snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", payload);
+    char command[PATH_MAX + 64];
+    int cn = snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", payload);
+    assert(cn > 0 && (size_t)cn < sizeof(command));
 
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);

@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <dirent.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdbool.h>
@@ -87,13 +88,15 @@ static void write_padded(FILE *fp, const char *prefix, size_t target, char fill)
 
 int main(void)
 {
-    char dir[512];
+    char dir[PATH_MAX];
     test_make_temp_dir(dir, sizeof(dir), "wsap-notify-test");
 
-    char stub[640];
-    char payload[640];
-    snprintf(stub, sizeof(stub), "%s/notify-send", dir);
-    snprintf(payload, sizeof(payload), "%s/payload.bin", dir);
+    char stub[PATH_MAX + 32];
+    char payload[PATH_MAX + 32];
+    int sn = snprintf(stub, sizeof(stub), "%s/notify-send", dir);
+    int pn = snprintf(payload, sizeof(payload), "%s/payload.bin", dir);
+    assert(sn > 0 && (size_t)sn < sizeof(stub));
+    assert(pn > 0 && (size_t)pn < sizeof(payload));
 
     FILE *sf = fopen(stub, "w");
     assert(sf);
@@ -124,8 +127,9 @@ int main(void)
     assert(setenv("PATH", new_path, 1) == 0);
     free(new_path);
 
-    char command[768];
-    snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", payload);
+    char command[PATH_MAX + 64];
+    int cn = snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", payload);
+    assert(cn > 0 && (size_t)cn < sizeof(command));
 
     static const struct session_host host = { .exited = on_exited };
     static alignas(64) struct session s;
@@ -169,8 +173,9 @@ int main(void)
     }
 
     if (first_name[0]) {
-        char call_path[1024];
-        snprintf(call_path, sizeof(call_path), "%s/%s", dir, first_name);
+        char call_path[PATH_MAX + 280];
+        int fn = snprintf(call_path, sizeof(call_path), "%s/%s", dir, first_name);
+        assert(fn > 0 && (size_t)fn < sizeof(call_path));
         FILE *cf = fopen(call_path, "rb");
         assert(cf);
         assert(fseek(cf, 0, SEEK_END) == 0);

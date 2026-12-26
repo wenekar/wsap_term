@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,13 +181,15 @@ static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd
     (void)read_fd;
     return true;
 #else
-    char dir[512];
+    char dir[PATH_MAX];
     test_make_temp_dir(dir, sizeof(dir), "wsap-notify");
 
-    char script[560];
-    char marker[560];
-    snprintf(script, sizeof(script), "%s/notify-send", dir);
-    snprintf(marker, sizeof(marker), "%s/called", dir);
+    char script[PATH_MAX + 32];
+    char marker[PATH_MAX + 32];
+    int sn = snprintf(script, sizeof(script), "%s/notify-send", dir);
+    int mn = snprintf(marker, sizeof(marker), "%s/called", dir);
+    assert(sn > 0 && (size_t)sn < sizeof(script));
+    assert(mn > 0 && (size_t)mn < sizeof(marker));
 
     FILE *fp = fopen(script, "w");
     assert(fp);

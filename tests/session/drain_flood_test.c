@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <assert.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdbool.h>
@@ -249,15 +250,16 @@ static int check_screen(struct session *s, long line_at_exit)
 
 int main(void)
 {
-    char path[512];
+    char path[PATH_MAX];
     int pn = snprintf(path, sizeof path, "%s/wsap-drain-flood-XXXXXX",
                       test_temp_dir_root());
     if (pn <= 0 || (size_t)pn >= sizeof path || make_flood(path) < 0) {
         fprintf(stderr, "FAIL: no flood file\n");
         return 1;
     }
-    char command[600];
-    snprintf(command, sizeof command, "/bin/sh -c 'cat \"%s\"'", path);
+    char command[PATH_MAX + 64];
+    int cn = snprintf(command, sizeof command, "/bin/sh -c 'cat \"%s\"'", path);
+    assert(cn > 0 && (size_t)cn < sizeof command);
 
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);

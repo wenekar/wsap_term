@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,7 +215,7 @@ int main(void)
 {
     static const char initial_conf[] =
         "# Keep this note.\nfont-size = 10\nunknown-key = keep\n";
-    char path[1024];
+    char path[PATH_MAX];
     test_write_temp_file(path, sizeof(path), "wsap-settings-test",
                          initial_conf, sizeof(initial_conf) - 1);
     struct test_app app;

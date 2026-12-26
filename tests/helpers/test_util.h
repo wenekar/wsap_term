@@ -15,15 +15,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static inline const char *test_temp_dir_root(void)
+/* Resolves the scratch directory root to an absolute path without a trailing
+ * slash (except "/"): uses TMPDIR when set and non-empty, and falls back to
+ * the current working directory. XDG directory lookups ignore relative paths,
+ * and tests that call chdir() require absolute cleanup paths. */
+static inline void test_temp_dir_root_buf(char *out, size_t cap)
 {
     const char *dir = getenv("TMPDIR");
-    return dir && dir[0] ? dir : ".";
+    if (dir && dir[0]) {
+        if (dir[0] == '/') {
+            int n = snprintf(out, cap, "%s", dir);
+            assert(n > 0 && (size_t)n < cap);
+        } else {
+            char resolved[PATH_MAX];
+            assert(realpath(dir, resolved) != NULL);
+            int n = snprintf(out, cap, "%s", resolved);
+            assert(n > 0 && (size_t)n < cap);
+        }
+    } else {
+        assert(getcwd(out, cap) != NULL);
+    }
+    size_t len = strlen(out);
+    while (len > 1 && out[len - 1] == '/')
+        out[--len] = '\0';
+}
+
+static inline const char *test_temp_dir_root(void)
+{
+    static char buf[PATH_MAX];
+    test_temp_dir_root_buf(buf, sizeof(buf));
+    return buf;
 }
 
 static inline void test_make_temp_dir(char *out, size_t cap, const char *prefix)
 {
-    int n = snprintf(out, cap, "%s/%s-XXXXXX", test_temp_dir_root(), prefix);
+    char root[PATH_MAX];
+    test_temp_dir_root_buf(root, sizeof(root));
+    const char *sep = (root[0] == '/' && root[1] == '\0') ? "" : "/";
+    int n = snprintf(out, cap, "%s%s%s-XXXXXX", root, sep, prefix);
     assert(n > 0 && (size_t)n < cap);
     assert(mkdtemp(out) != NULL);
 }
@@ -44,12 +73,17 @@ static inline void test_write_text_file(const char *path, const char *content)
 static inline void test_write_temp_file(char *out, size_t cap, const char *prefix,
                                         const char *data, size_t len)
 {
-    int n = snprintf(out, cap, "%s/%s-XXXXXX", test_temp_dir_root(), prefix);
+    char root[PATH_MAX];
+    test_temp_dir_root_buf(root, sizeof(root));
+    const char *sep = (root[0] == '/' && root[1] == '\0') ? "" : "/";
+    int n = snprintf(out, cap, "%s%s%s-XXXXXX", root, sep, prefix);
     assert(n > 0 && (size_t)n < cap);
     int fd = mkstemp(out);
     assert(fd >= 0);
     for (size_t off = 0; off < len;) {
         ssize_t w = write(fd, data + off, len - off);
+        if (w < 0 && errno == EINTR)
+            continue;
         assert(w > 0);
         off += (size_t)w;
     }

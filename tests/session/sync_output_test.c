@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <assert.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdalign.h>
 #include <stdbool.h>
@@ -47,7 +48,7 @@ struct watch {
     int spurious_after_exit;
     int next_ack;
     uint64_t start_ms;
-    char script[512];
+    char script[PATH_MAX];
 };
 
 static uint64_t on_hold_timer(void *ud, uint64_t id, uint64_t interval_ns)
@@ -159,7 +160,7 @@ static void start_case(struct watch *w, struct session *s, struct yasl_loop *loo
     assert(w->frame != NULL);
     test_write_temp_file(w->script, sizeof(w->script), "wsap-sync", body,
                          strlen(body));
-    char command[600];
+    char command[PATH_MAX + 64];
     int cn = snprintf(command, sizeof(command), "/bin/sh %s", w->script);
     assert(cn > 0 && (size_t)cn < sizeof(command));
 
