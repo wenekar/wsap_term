@@ -10,6 +10,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 #include <wui_tk/types.h>
@@ -71,21 +73,6 @@ static void on_exited(void *ud)
     yasl_loop_quit(w->loop);
 }
 
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id;
-    (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
-}
-
 static bool screen_has_marker(struct wsap_vtcore *term,
                               struct wsap_vtcore_snapshot *snap)
 {
@@ -98,11 +85,9 @@ static bool screen_has_marker(struct wsap_vtcore *term,
 
 int main(void)
 {
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !dir[0])
-        dir = ".";
     char payload[512];
-    int pn = snprintf(payload, sizeof(payload), "%s/wsap-evflood-XXXXXX", dir);
+    int pn = snprintf(payload, sizeof(payload), "%s/wsap-evflood-XXXXXX",
+                      test_temp_dir_root());
     assert(pn > 0 && (size_t)pn < sizeof(payload));
     int fd = mkstemp(payload);
     assert(fd >= 0);
@@ -127,7 +112,7 @@ int main(void)
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
     assert(yasl_loop_watch_signals(loop, (const int[]){ SIGCHLD }, 1,
-                                   on_signal, NULL) == 0);
+                                   test_session_on_signal, NULL) == 0);
 
     static const struct session_host host = {
         .title = on_title,
@@ -143,20 +128,19 @@ int main(void)
     session_set_host(&s, &host, &w);
     long rss_before = read_rss_kib();
 
-    /* Keep the loop thread blocked for at least 200 ms and until the worker
-     * has parsed the trailing marker so the entire burst queues before the
-     * first loop turn runs. */
+    /* Keep the loop thread blocked until the worker has parsed the trailing
+     * marker so the entire burst queues before the first loop turn runs. */
     struct wsap_vtcore_snapshot *snap = wsap_vtcore_snapshot_new();
     assert(snap);
-    usleep(200000);
-    for (int i = 0; i < 500 && !screen_has_marker(s.term, snap); i++)
-        usleep(10000);
+    for (int i = 0; i < 1000 && !screen_has_marker(s.term, snap); i++)
+        usleep(5000);
     wsap_vtcore_snapshot_free(snap);
 
     long rss_after = read_rss_kib();
     long rss_growth = rss_after > rss_before ? (rss_after - rss_before) : 0;
 
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(10000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(10000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
     unlink(payload);
 

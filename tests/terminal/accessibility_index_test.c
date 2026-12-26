@@ -4,6 +4,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "helpers/accessibility_test.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
@@ -30,30 +31,13 @@ static void feed(struct wsap_vtcore *term, const char *text)
 
 static void feed_lines(struct wsap_vtcore *term, int first, int last)
 {
-    char block[8192];
-    size_t used = 0;
-    for (int i = first; i <= last; i++) {
-        char line[32];
-        int n = snprintf(line, sizeof(line), "line %05d\n", i);
-        assert(n > 0 && (size_t)n < sizeof(line));
-        if (used + (size_t)n > sizeof(block)) {
-            assert(wsap_vtcore_feed(term, block, used, 0));
-            used = 0;
-        }
-        memcpy(block + used, line, (size_t)n);
-        used += (size_t)n;
-    }
-    if (used)
-        assert(wsap_vtcore_feed(term, block, used, 0));
+    test_a11y_feed_lines(term, "line", first, last, 5);
 }
 
 static const struct wui_tk_accessibility_node *build_node(struct terminal *content,
                                                       struct wui_tk_accessibility_tree *tree)
 {
-    wui_tk_accessibility_tree_destroy(tree);
-    assert(wui_tk_accessibility_tree_build(&content->view.widget, tree));
-    assert(tree->count > 0);
-    return &tree->nodes[0];
+    return test_a11y_build_node(content, tree);
 }
 
 static char *read_document(const struct wui_tk_accessibility_node *node, size_t *out_len)
@@ -96,17 +80,6 @@ static size_t count(const char *text, const char *needle)
     return n;
 }
 
-/* A fixed random stream keeps the test the same on every run. A line can hold
- * a wide cell, a combining mark, a tab, and blanks, so a rewrap gives a row
- * that wastes its last column. */
-static uint64_t next_random(uint64_t *state)
-{
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    return *state;
-}
-
 static void feed_wide_lines(struct wsap_vtcore *term, int lines)
 {
     static const char *const pieces[] = {
@@ -118,9 +91,9 @@ static void feed_wide_lines(struct wsap_vtcore *term, int lines)
     char block[4096];
     size_t used = 0;
     for (int i = 0; i < lines; i++) {
-        int count = 1 + (int)(next_random(&state) % 200u);
+        int count = 1 + (int)(test_a11y_next_random(&state) % 200u);
         for (int k = 0; k < count; k++) {
-            const char *piece = pieces[next_random(&state) % kinds];
+            const char *piece = pieces[test_a11y_next_random(&state) % kinds];
             size_t n = strlen(piece);
             if (used + n + 2 > sizeof(block)) {
                 assert(wsap_vtcore_feed(term, block, used, 0));
@@ -344,18 +317,21 @@ int main(void)
     free(before);
     free(after);
 
-    /* A7: a content change without a caret move publishes the node. The
-     * text build interval delays a change within a burst, so wait for it. */
+    /* A7: a content change without a caret move publishes the node. Advance
+     * the host frame clock past the text build interval without sleeping. */
     feed(term, "\x1b[H\x1b[2J\x1b[3J");
     feed(term, "$ 10%\r");
-    node = build_node(content, &tree);
+    uint64_t frame_ms = 0;
+    wui_tk_yasl_window *w = app.app->host.windows[0];
+    node = test_a11y_build_node_fresh(w, content, &tree, &frame_ms);
     struct wui_tk_accessibility_tree previous = {0};
+    wui_tk_yasl_host *host = wui_tk_yasl_window_host(w);
+    host->frame_ms = frame_ms;
     assert(wui_tk_accessibility_tree_build(&content->view.widget, &previous));
+    host->frame_ms = 0;
     uint64_t terminal_id = tree.nodes[0].id;
     feed(term, "$ 20%\r");
-    struct timespec delay = { .tv_nsec = 110000000 };
-    nanosleep(&delay, NULL);
-    node = build_node(content, &tree);
+    node = test_a11y_build_node_fresh(w, content, &tree, &frame_ms);
     struct wui_tk_accessibility_publish_set set = {0};
     assert(wui_tk_accessibility_publish_set_build(&previous, &tree, &set));
     assert(wui_tk_accessibility_publish_set_has(&set, terminal_id));

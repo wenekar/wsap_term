@@ -9,6 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "wsap_vtcore/wsap_vtcore.h"
 #include "yasl/yasl.h"
@@ -124,21 +126,6 @@ static void on_exited(void *ud)
     /* The child is gone, so every byte that it wrote has arrived. */
     w->line_at_exit = last_line(w->session->term);
     yasl_loop_quit(w->loop);
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id;
-    (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
-}
-
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
 }
 
 static const struct session_host HOST = { .exited = on_exited };
@@ -262,11 +249,9 @@ static int check_screen(struct session *s, long line_at_exit)
 
 int main(void)
 {
-    const char *base = getenv("TMPDIR");
-    if (!base || !base[0])
-        base = ".";
     char path[512];
-    int pn = snprintf(path, sizeof path, "%s/wsap-drain-flood-XXXXXX", base);
+    int pn = snprintf(path, sizeof path, "%s/wsap-drain-flood-XXXXXX",
+                      test_temp_dir_root());
     if (pn <= 0 || (size_t)pn >= sizeof path || make_flood(path) < 0) {
         fprintf(stderr, "FAIL: no flood file\n");
         return 1;
@@ -276,7 +261,8 @@ int main(void)
 
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
-    assert(yasl_loop_watch_signals(loop, (const int[]){SIGCHLD}, 1, on_signal, NULL) == 0);
+    assert(yasl_loop_watch_signals(loop, (const int[]){SIGCHLD}, 1,
+                                   test_session_on_signal, NULL) == 0);
 
     static alignas(64) struct session s;
     struct watch w = { .session = &s, .loop = loop, .line_at_exit = -1 };
@@ -286,7 +272,8 @@ int main(void)
         .scrollback = FLOOD_LINES,
     }));
     session_set_host(&s, &HOST, &w);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(120000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(120000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
 
     int status = 0;

@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "app/config/config.h"
+#include "helpers/test_util.h"
 #include <wui_tk/font.h>
 #include <wsap_vtcore/wsap_vtcore.h>
 #include <wui_tk/platform.h>
@@ -17,12 +18,7 @@ static char tmpdir[4096];
 
 static void write_file(const char *path, const char *content)
 {
-    FILE *f = fopen(path, "w");
-    assert(f);
-    int written = fputs(content, f);
-    int closed = fclose(f);
-    assert(written >= 0);
-    assert(closed == 0);
+    test_write_text_file(path, content);
 }
 
 static size_t read_text_file(const char *path, char *buf, size_t cap)
@@ -37,7 +33,8 @@ static size_t read_text_file(const char *path, char *buf, size_t cap)
 
 static char *path_join(char *out, const char *a, const char *b)
 {
-    snprintf(out, 4096, "%s/%s", a, b);
+    int n = snprintf(out, 4096, "%s/%s", a, b);
+    assert(n > 0 && n < 4096);
     return out;
 }
 
@@ -617,10 +614,9 @@ static void test_hinting_names(void)
 
 int main(void)
 {
-    assert(getcwd(tmpdir, sizeof(tmpdir)) != NULL);
-    snprintf(tmpdir + strlen(tmpdir), sizeof(tmpdir) - strlen(tmpdir),
-             "/cfg-test-%d", (int)getpid());
-    assert(mkdir(tmpdir, 0700) == 0);
+    char orig_cwd[PATH_MAX];
+    assert(getcwd(orig_cwd, sizeof(orig_cwd)) != NULL);
+    test_make_temp_dir(tmpdir, sizeof(tmpdir), "cfg-test");
     clear_env();
 
     test_xdg_path_and_creation();
@@ -635,10 +631,8 @@ int main(void)
     test_option_values();
     test_hinting_names();
 
-    char cmd[4400];
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmpdir);
-    int rc = system(cmd);
-    assert(rc == 0);
+    assert(chdir(orig_cwd) == 0);
+    test_remove_tree(tmpdir);
     printf("PASS: config checks\n");
     return 0;
 }

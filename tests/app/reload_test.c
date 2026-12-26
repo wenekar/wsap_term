@@ -7,24 +7,16 @@
 #include <unistd.h>
 
 #include "app/app.h"
+#include "helpers/test_util.h"
 #include "yasl/yasl.h"
 
-static char dir[64];
-
-static void write_file(const char *path, const char *content)
-{
-    FILE *f = fopen(path, "w");
-    assert(f);
-    int written = fputs(content, f);
-    int closed = fclose(f);
-    assert(written >= 0 && closed == 0);
-}
+static char dir[PATH_MAX];
 
 static void test_reload_keeps_command_line(void)
 {
-    char path[128];
+    char path[PATH_MAX + 32];
     snprintf(path, sizeof(path), "%s/term.conf", dir);
-    write_file(path, "height = 400\n");
+    test_write_text_file(path, "height = 400\n");
     char width[] = "700";
     char *argv[] = { "wsap_term", "--config", path, "--width", width, NULL };
     int status = 0;
@@ -33,7 +25,7 @@ static void test_reload_keeps_command_line(void)
     strcpy(width, "999");
     assert(a->config.window.size.x == 700 && a->config.window.size.y == 400);
 
-    write_file(path, "height = 500\nwidth = 900\n");
+    test_write_text_file(path, "height = 500\nwidth = 900\n");
     assert(app_watch_signals(a));
     raise(SIGUSR1);
     uint64_t deadline = yasl_time_ns() + 2000000000ull;
@@ -54,12 +46,9 @@ int main(void)
     unsetenv("WSAP_WIDTH");
     unsetenv("WSAP_HEIGHT");
     unsetenv("WSAP_THEME");
-    snprintf(dir, sizeof(dir), "/tmp/wsap-reload-XXXXXX");
-    assert(mkdtemp(dir));
+    test_make_temp_dir(dir, sizeof(dir), "wsap-reload");
     test_reload_keeps_command_line();
-    char cleanup[160];
-    snprintf(cleanup, sizeof(cleanup), "rm -rf '%s'", dir);
-    assert(system(cleanup) == 0);
+    test_remove_tree(dir);
     puts("PASS: SIGUSR1 reloads the config file and keeps the command line");
     return 0;
 }

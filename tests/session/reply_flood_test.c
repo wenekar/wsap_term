@@ -11,6 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 
@@ -48,15 +50,6 @@ static size_t count_lines(const char *path)
 
 int main(void)
 {
-    int blocked[2];
-    assert(pipe(blocked) == 0);
-    for (int i = 0; i < 2; i++) {
-        assert(fcntl(blocked[i], F_SETFD, FD_CLOEXEC) == 0);
-        assert(fcntl(blocked[i], F_SETFL,
-                     fcntl(blocked[i], F_GETFL) | O_NONBLOCK) == 0);
-    }
-    fill_pipe(blocked[1]);
-
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
 
@@ -66,13 +59,13 @@ int main(void)
         .command = "/bin/cat",
         .grid = { .x = 80, .y = 24 },
     }));
-    assert(session_write_queue_bind(&s.input_writer, loop, blocked[1]));
+    int blocked[2];
+    test_session_bind_pipe(&s, blocked);
+    fill_pipe(blocked[1]);
 
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !dir[0])
-        dir = ".";
     char err_path[512];
-    int en = snprintf(err_path, sizeof(err_path), "%s/wsap-reply-err-XXXXXX", dir);
+    int en = snprintf(err_path, sizeof(err_path), "%s/wsap-reply-err-XXXXXX",
+                      test_temp_dir_root());
     assert(en > 0 && (size_t)en < sizeof(err_path));
     int err_fd = mkstemp(err_path);
     assert(err_fd >= 0);

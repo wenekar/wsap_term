@@ -15,7 +15,9 @@
 #include <wui_tk/font.h>
 #include <wui_tk/grid.h>
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "terminal/graphics.h"
 #include "terminal/render/term_frame.h"
@@ -33,52 +35,6 @@ static void feedn(struct wsap_vtcore *term, const char *s, size_t n)
 static void feed(struct wsap_vtcore *term, const char *s)
 {
     feedn(term, s, strlen(s));
-}
-
-static size_t read_replies(int fd, char *buf, size_t cap)
-{
-    size_t used = 0;
-    while (used + 1 < cap) {
-        ssize_t n = read(fd, buf + used, cap - 1 - used);
-        if (n > 0) {
-            used += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        assert(n < 0 && errno == EAGAIN);
-        break;
-    }
-    buf[used] = '\0';
-    return used;
-}
-
-static void drain_replies(int fd)
-{
-    char scratch[512];
-    while (read_replies(fd, scratch, sizeof(scratch)) == sizeof(scratch) - 1)
-        ;
-}
-
-static char *encode_b64(const unsigned char *in, size_t n, size_t *out_len)
-{
-    static const char lut[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    char *out = malloc(((n + 2) / 3) * 4 + 1);
-    assert(out);
-    char *p = out;
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned v = ((unsigned)in[i] << 16) |
-                     (i + 1 < n ? (unsigned)in[i + 1] << 8 : 0u) |
-                     (i + 2 < n ? (unsigned)in[i + 2] : 0u);
-        *p++ = lut[(v >> 18) & 63u];
-        *p++ = lut[(v >> 12) & 63u];
-        *p++ = i + 1 < n ? lut[(v >> 6) & 63u] : '=';
-        *p++ = i + 2 < n ? lut[v & 63u] : '=';
-    }
-    *p = '\0';
-    *out_len = (size_t)(p - out);
-    return out;
 }
 
 static void send_zlib_chunks(struct wsap_vtcore *term, const char *keys,
@@ -338,15 +294,8 @@ int main(void)
     assert(pixel(&fb, grid, 0, 2 * ch) != 0xFFFF0000u);
 
     int reply_fds[2];
-    assert(pipe(reply_fds) == 0);
-    for (int i = 0; i < 2; i++) {
-        assert(fcntl(reply_fds[i], F_SETFD, FD_CLOEXEC) == 0);
-        assert(fcntl(reply_fds[i], F_SETFL,
-                     fcntl(reply_fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    }
     struct session *session = terminal_session(terminal);
-    assert(session_write_queue_bind(&session->input_writer, session->loop,
-                                    reply_fds[1]));
+    test_session_bind_pipe(session, reply_fds);
 
     const char *only = getenv("WSAP_GRAPHICS_CASE");
     int failures = 0;
@@ -496,21 +445,21 @@ int main(void)
         assert(compress2(zbuf, &zlen, zeros, (uLong)frame_bytes, 1) == Z_OK);
         free(zeros);
         size_t b64_len = 0;
-        char *b64 = encode_b64(zbuf, (size_t)zlen, &b64_len);
+        char *b64 = test_encode_b64(zbuf, (size_t)zlen, &b64_len);
         free(zbuf);
 
-        drain_replies(reply_fds[0]);
+        test_drain_nonblock(reply_fds[0]);
         send_zlib_chunks(term, "a=t,i=73", dim, dim, b64, b64_len);
         char reply[256];
-        (void)read_replies(reply_fds[0], reply, sizeof(reply));
+        (void)test_read_nonblock(reply_fds[0], reply, sizeof(reply));
         assert(strstr(reply, ";OK") != NULL);
         size_t decoded_total = frame_bytes;
         bool got_enospc = false;
 
         for (int f = 0; f < 6; f++) {
-            drain_replies(reply_fds[0]);
+            test_drain_nonblock(reply_fds[0]);
             send_zlib_chunks(term, "a=f,i=73", dim, dim, b64, b64_len);
-            (void)read_replies(reply_fds[0], reply, sizeof(reply));
+            (void)test_read_nonblock(reply_fds[0], reply, sizeof(reply));
             if (strstr(reply, "ENOSPC") != NULL) {
                 got_enospc = true;
                 break;
@@ -546,10 +495,10 @@ int main(void)
                 "\033_Ga=f,i=70,c=%u,f=32,s=1,v=1;AAAAAA==\033\\",
             };
             for (size_t j = 0; j < sizeof(forms) / sizeof(forms[0]); j++) {
-                drain_replies(reply_fds[0]);
+                test_drain_nonblock(reply_fds[0]);
                 snprintf(seq, sizeof(seq), forms[j], v);
                 feed(term, seq);
-                (void)read_replies(reply_fds[0], reply, sizeof(reply));
+                (void)test_read_nonblock(reply_fds[0], reply, sizeof(reply));
                 if (!strstr(reply, "ENOENT")) {
                     fprintf(stderr,
                             "FAIL boundary-1 form=%zu val=%u: reply=\"%s\" (expected ENOENT)\n",
@@ -580,10 +529,10 @@ int main(void)
             uint32_t v = oob_2frame[i];
             char seq[128];
             char reply[256];
-            drain_replies(reply_fds[0]);
+            test_drain_nonblock(reply_fds[0]);
             snprintf(seq, sizeof(seq), "\033_Ga=a,i=75,s=3,v=1,c=%u\033\\", v);
             feed(term, seq);
-            (void)read_replies(reply_fds[0], reply, sizeof(reply));
+            (void)test_read_nonblock(reply_fds[0], reply, sizeof(reply));
             if (!strstr(reply, "ENOENT")) {
                 fprintf(stderr,
                         "FAIL boundary-1 playing-c val=%u: reply=\"%s\" (expected ENOENT)\n",

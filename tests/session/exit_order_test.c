@@ -7,6 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 
@@ -36,36 +38,22 @@ static void on_title(void *ud)
 
 static const struct session_host HOST = { .title = on_title, .exited = on_exited };
 
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id; (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
-}
-
 int main(void)
 {
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
-    assert(yasl_loop_watch_signals(loop, (const int[]){SIGCHLD}, 1, on_signal, NULL) == 0);
+    assert(yasl_loop_watch_signals(loop, (const int[]){SIGCHLD}, 1,
+                                   test_session_on_signal, NULL) == 0);
 
-    char script[] = "/tmp/wsap-exit-order-XXXXXX";
-    int fd = mkstemp(script);
-    assert(fd >= 0);
     static const char body[] =
         "yes \"$(printf '\\033]0;x\\007')\" | head -n 2000\n"
         "printf '\\033]0;END\\007'\n";
-    assert(write(fd, body, sizeof(body) - 1) == (ssize_t)(sizeof(body) - 1));
-    close(fd);
-    char command[64];
-    snprintf(command, sizeof(command), "/bin/sh %s", script);
+    char script[PATH_MAX];
+    test_write_temp_file(script, sizeof(script), "wsap-exit-order", body,
+                         sizeof(body) - 1);
+    char command[PATH_MAX + 32];
+    int cn = snprintf(command, sizeof(command), "/bin/sh %s", script);
+    assert(cn > 0 && (size_t)cn < sizeof(command));
 
     static alignas(64) struct session s;
     struct watch w = { .session = &s, .loop = loop };
@@ -74,7 +62,8 @@ int main(void)
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &HOST, &w);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(20000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(20000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
     unlink(script);
 

@@ -45,7 +45,7 @@ static uint32_t view_palette(struct wsap_vtcore *t, int entry)
 
 static uint32_t color_of(struct wsap_vtcore *t, wsap_vtcore_color c)
 {
-    return wsap_vtcore_color_is_slot(c) ? view_palette(t, (int)(c & 0x1FFu)) : c;
+    return tt_color(t, c);
 }
 
 static struct wsap_vtcore_cell cell_at(struct wsap_vtcore *t, int col, int row)

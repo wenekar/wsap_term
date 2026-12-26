@@ -68,6 +68,10 @@ struct overlay {
     wui_tk_rect2i ink;
 };
 
+enum { SCROLL_MODES = 3 };
+
+static const char *const scroll_modes[SCROLL_MODES] = { "auto", "move", "paint" };
+
 struct world {
     struct tterm term[2];
     int active;
@@ -75,7 +79,7 @@ struct world {
     wui_tk_grid_font fonts[2];
     int font;
     wui_tk_grid_font ui_font;
-    struct tcanvas canvas;
+    struct tcanvas canvas[SCROLL_MODES];
     wui_tk_rect2i grid;
     struct overlay ov[OV_COUNT];
     bool ov_changed[OV_COUNT];
@@ -161,7 +165,7 @@ static void ov_random(struct world *w, struct overlay *o)
     static const char *const texts[] = {
         "Find: needle", "tab 1", "⚠ warning", "cpu 42%", "->=>!=", "日本語メニュー",
     };
-    wui_tk_vec2i c = w->canvas.size;
+    wui_tk_vec2i c = w->canvas[0].size;
     o->on = true;
     o->kind = (enum ov_kind)rnd_n(OV_KINDS);
     /* Narrow rects put window edges next to spilling cells. */
@@ -409,7 +413,7 @@ static void op_overlay(struct world *w)
 
 static void op_grid_rect(struct world *w)
 {
-    wui_tk_vec2i c = w->canvas.size;
+    wui_tk_vec2i c = w->canvas[0].size;
     int x = rnd_p(50) ? 0 : 1 + rnd_n(9), y = rnd_p(50) ? 0 : 1 + rnd_n(7);
     w->grid = trect(x, y, c.x - x - rnd_n(5), c.y - y - rnd_n(5));
 }
@@ -425,7 +429,8 @@ static void op_canvas(struct world *w)
     wui_tk_grid_cell_metrics m = test_font_metrics(w->fonts[0]);
     int cw = w->max_cols * m.cell_w + 11 + rnd_n(9);
     int ch = w->max_rows * m.cell_h + 7 + rnd_n(5);
-    tcanvas_resize(&w->canvas, cw, ch);
+    for (int i = 0; i < SCROLL_MODES; i++)
+        tcanvas_resize(&w->canvas[i], cw, ch);
     w->grid = trect(5, 3, cw - 5, ch - 3);
     all_ui_damage(w);
 }
@@ -454,7 +459,10 @@ static bool step_change(struct world *w)
         w->ov[OV_SCROLLBAR].on = false;
     }
     else if (r < 810) op_overlay(w);
-    else if (r < 817) w->canvas.fresh = true;
+    else if (r < 817) {
+        for (int i = 0; i < SCROLL_MODES; i++)
+            w->canvas[i].fresh = true;
+    }
     else if (r < 824) w->repaint = true;
     else if (r < 834) feedf(w, rnd_p(50) ? "\033[?1049h" : "\033[?1049l");
     else if (r < 836) feedf(w, "\033[2J");
@@ -485,8 +493,16 @@ static void run(const struct config *cfg, wui_tk_grid_font big, wui_tk_renderer 
     wui_tk_renderer_desc opt = cfg->opt;
     opt.disable_gpu = true;
     opt.fonts = test_fonts();
-    wui_tk_renderer *r = wui_tk_renderer_create(&opt);
-    TCHECK(r, "renderer");
+
+    /* Create one renderer per scroll mode (the renderer reads WUI_TK_RENDER_SCROLL
+     * once at creation) and compare all three against one shared oracle paint
+     * per step. */
+    wui_tk_renderer *renderers[SCROLL_MODES];
+    for (int m = 0; m < SCROLL_MODES; m++) {
+        setenv("WUI_TK_RENDER_SCROLL", scroll_modes[m], 1);
+        renderers[m] = wui_tk_renderer_create(&opt);
+        TCHECK(renderers[m], "renderer %s", scroll_modes[m]);
+    }
 
     struct world w = {
         .cursor = true,
@@ -502,28 +518,35 @@ static void run(const struct config *cfg, wui_tk_grid_font big, wui_tk_renderer 
     TCHECK(wui_tk_scene_reset(&w.scene, wui_tk_rect2f_make(0, 0, 0, 0)) == WUI_TK_OK, "scene");
     op_canvas(&w);
 
-    size_t cap = tcanvas_px(&w.canvas);
+    size_t cap = tcanvas_px(&w.canvas[0]);
     uint32_t *want = malloc(cap * sizeof(*want));
     uint32_t *before = malloc(cap * sizeof(*before));
     TCHECK(want && before, "buffers");
 
-    long damaged = 0, total = 0;
+    long damaged[SCROLL_MODES] = {0};
+    long total = 0;
     for (int step = 0; step < cfg->steps; step++) {
         w.ui_damage = (wui_tk_damage){0};
         memset(w.ov_changed, 0, sizeof(w.ov_changed));
         w.repaint = false;
-        size_t n = tcanvas_px(&w.canvas);
+        size_t prev_n = tcanvas_px(&w.canvas[0]);
         bool changed = step == 0 || step_change(&w);
-        bool resized = n != tcanvas_px(&w.canvas) || w.canvas.fresh;
-        n = tcanvas_px(&w.canvas);
+        bool resized = prev_n != tcanvas_px(&w.canvas[0]) || w.canvas[0].fresh;
+        size_t n = tcanvas_px(&w.canvas[0]);
         if (n > cap) {
             cap = n;
             want = realloc(want, cap * sizeof(*want));
             before = realloc(before, cap * sizeof(*before));
             TCHECK(want && before, "buffers");
         }
-        if (!resized)
-            memcpy(before, w.canvas.px, n * sizeof(*before));
+        /* The previous step verified every mode canvas equals `want`, so
+         * swapping `before` and `want` preserves the exact pre-step pixels
+         * without copying the framebuffer. */
+        if (!resized) {
+            uint32_t *tmp = before;
+            before = want;
+            want = tmp;
+        }
         bool scene_dirty = step == 0;
         for (int i = 0; i < OV_COUNT; i++)
             scene_dirty |= w.ov_changed[i];
@@ -542,36 +565,45 @@ static void run(const struct config *cfg, wui_tk_grid_font big, wui_tk_renderer 
             .ui_damage = &w.ui_damage,
             .repaint = w.repaint,
         };
-        wui_tk_grid_result res = tdraw(r, &w.canvas, &frame);
-        tdraw_fresh(oracle, want, w.canvas.size, &frame);
+        wui_tk_vec2i size = w.canvas[0].size;
+        tdraw_fresh(oracle, want, size, &frame);
 
-        char what[96];
-        snprintf(what, sizeof(what), "seed %llu step %d", (unsigned long long)cfg->seed, step);
-        tcheck_same(what, w.canvas.px, want, w.canvas.size);
-        if (resized)
-            TCHECK(wui_tk_damage_is_all(&res.damage), "%s: a fresh canvas reports all damage", what);
-        else
-            tcheck_damage(what, before, w.canvas.px, w.canvas.size, &res.damage);
-        if (!changed)
-            TCHECK(wui_tk_damage_is_empty(&res.damage), "%s: an idle step damages (%d rects)",
-                   what, res.damage.count);
+        for (int m = 0; m < SCROLL_MODES; m++) {
+            wui_tk_grid_result res = tdraw(renderers[m], &w.canvas[m], &frame);
+
+            char what[112];
+            snprintf(what, sizeof(what), "scroll %s seed %llu step %d",
+                     scroll_modes[m], (unsigned long long)cfg->seed, step);
+            tcheck_same(what, w.canvas[m].px, want, size);
+            if (resized)
+                TCHECK(wui_tk_damage_is_all(&res.damage), "%s: a fresh canvas reports all damage", what);
+            else
+                tcheck_damage(what, before, w.canvas[m].px, size, &res.damage);
+            if (!changed)
+                TCHECK(wui_tk_damage_is_empty(&res.damage), "%s: an idle step damages (%d rects)",
+                       what, res.damage.count);
+            damaged[m] += wui_tk_damage_is_all(&res.damage);
+        }
         total++;
-        damaged += wui_tk_damage_is_all(&res.damage);
     }
-    printf("seed %llu: %d steps, %ld full frames, isa %d, threads %d, cache %td\n",
-           (unsigned long long)cfg->seed, cfg->steps, damaged, wui_tk_renderer_isa(r),
-           cfg->opt.cpu_threads, cfg->opt.cache_bytes);
-    /* The walk must stay mostly incremental, or it tests nothing. */
-    TCHECK(damaged * 3 < total, "seed %llu: %ld of %ld frames were full",
-           (unsigned long long)cfg->seed, damaged, total);
+    for (int m = 0; m < SCROLL_MODES; m++) {
+        printf("scroll %-5s seed %llu: %d steps, %ld full frames, isa %d, threads %d, cache %td\n",
+               scroll_modes[m], (unsigned long long)cfg->seed, cfg->steps, damaged[m],
+               wui_tk_renderer_isa(renderers[m]), cfg->opt.cpu_threads, cfg->opt.cache_bytes);
+        /* The walk must stay mostly incremental, or it tests nothing. */
+        TCHECK(damaged[m] * 3 < total, "scroll %s seed %llu: %ld of %ld frames were full",
+               scroll_modes[m], (unsigned long long)cfg->seed, damaged[m], total);
+    }
 
     free(want);
     free(before);
     wui_tk_scene_destroy(&w.scene);
-    tcanvas_free(&w.canvas);
+    for (int m = 0; m < SCROLL_MODES; m++) {
+        tcanvas_free(&w.canvas[m]);
+        wui_tk_renderer_destroy(renderers[m]);
+    }
     for (int i = 0; i < 2; i++)
         tterm_close(&w.term[i]);
-    wui_tk_renderer_destroy(r);
 }
 
 int main(void)
@@ -592,24 +624,18 @@ int main(void)
         { 5, 84, 22, 180, { .disable_gpu = true, .cpu_threads = 2, .cache_bytes = 64 << 10 }, WUI_TK_FONT_AA_RGB },
         { 6, 52, 14, 180, { .disable_gpu = true, .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = 96 << 10 }, WUI_TK_FONT_AA_GRAYSCALE },
     };
-    static const char *const scroll_modes[] = { "auto", "move", "paint" };
-    for (unsigned m = 0; m < sizeof(scroll_modes) / sizeof(scroll_modes[0]); m++) {
-        /* The renderer reads the value once, in renderer_create(). */
-        setenv("WUI_TK_RENDER_SCROLL", scroll_modes[m], 1);
-        wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
-            .disable_gpu = true,
-            .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
-            .fonts = test_fonts() });
-        TCHECK(oracle, "oracle");
-        printf("scroll method: %s\n", scroll_modes[m]);
-        for (unsigned i = 0; i < sizeof(cfgs) / sizeof(cfgs[0]); i++) {
-            struct config c = cfgs[i];
-            if (steps > 0)
-                c.steps = steps;
-            run(&c, big, oracle);
-        }
-        wui_tk_renderer_destroy(oracle);
+    wui_tk_renderer *oracle = wui_tk_renderer_create(&(wui_tk_renderer_desc){
+        .disable_gpu = true,
+        .cpu_threads = WUI_TK_RENDER_NONE, .cache_bytes = WUI_TK_RENDER_NONE,
+        .fonts = test_fonts() });
+    TCHECK(oracle, "oracle");
+    for (unsigned i = 0; i < sizeof(cfgs) / sizeof(cfgs[0]); i++) {
+        struct config c = cfgs[i];
+        if (steps > 0)
+            c.steps = steps;
+        run(&c, big, oracle);
     }
+    wui_tk_renderer_destroy(oracle);
     unsetenv("WUI_TK_RENDER_SCROLL");
     test_font_apply(WUI_TK_FONT_AA_GRAYSCALE);
     wui_tk_shadow_release_thread_cache();

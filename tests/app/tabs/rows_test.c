@@ -17,6 +17,7 @@
 #include "app/tabs/tabs.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "terminal/terminal.h"
 #include <wui_tk/audit.h>
@@ -361,7 +362,7 @@ static bool shell_size(wui_tk_yasl_window *w, struct terminal *content,
     struct yasl_loop *loop = wui_tk_yasl_window_host(w)->loop;
     uint64_t end = yasl_time_ns() + (uint64_t)SHELL_WAIT_MS * 1000000ull;
     while (yasl_time_ns() < end) {
-        assert(yasl_loop_step(loop, 20) >= 0);
+        assert(yasl_loop_step(loop, 2) >= 0);
         FILE *f = fopen(path, "r");
         if (!f)
             continue;
@@ -382,15 +383,8 @@ static bool shell_size(wui_tk_yasl_window *w, struct terminal *content,
 
 static void live_shell_rows_follow_the_content_test(void)
 {
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !*dir)
-        dir = ".";
     char path[1024];
-    int n = snprintf(path, sizeof(path), "%s/wsap-tab-rows-XXXXXX", dir);
-    assert(n > 0 && (size_t)n < sizeof(path));
-    int probe = mkstemp(path);
-    assert(probe >= 0);
-    close(probe);
+    test_write_temp_file(path, sizeof(path), "wsap-tab-rows", "", 0);
     unlink(path);
 
     struct test_app a;
@@ -428,7 +422,7 @@ static void live_shell_rows_follow_the_content_test(void)
         assert(shell_size(w, first, path, &rows, &cols));
         if (rows == first_grid.y && cols == first_grid.x)
             break;
-        assert(yasl_loop_step(wui_tk_yasl_window_host(w)->loop, 20) >= 0);
+        assert(yasl_loop_step(wui_tk_yasl_window_host(w)->loop, 2) >= 0);
     } while (yasl_time_ns() < end);
     assert(rows == first_grid.y);
     assert(cols == first_grid.x);

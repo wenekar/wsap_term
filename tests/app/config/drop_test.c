@@ -7,6 +7,8 @@
 #include "app/config/settings.h"
 #include "app/style.h"
 #include "helpers/app_fixture.h"
+#include "helpers/settings_window.h"
+#include "helpers/terminal_window.h"
 #include <wui_tk/audit.h>
 #include <wui_tk/geom.h>
 #include <wui_tk/host_yasl.h>
@@ -23,30 +25,10 @@
  * through wui_tk_yasl_window_native_input(), as a backend does.
  */
 
-static bool settings_apply(void *ud, const struct app_config *draft)
-{
-    return app_apply_config(ud, draft);
-}
-
-static bool settings_save(void *ud, const struct app_config *draft,
-                          const char *const *keys, size_t count)
-{
-    return app_save_config(ud, draft, keys, count);
-}
-
 static wui_tk_yasl_window *open_settings(struct app *app)
 {
-    wui_tk_yasl_window *w = wui_tk_yasl_window_create(&app->host, &(wui_tk_yasl_open_spec){
-        .title = "Settings", .size = { .x = 980, .y = 740 }, .windowed = true,
-    });
+    wui_tk_yasl_window *w = test_open_settings(app);
     assert(w);
-    assert(settings_mount(w, &(struct settings_host){
-        .config = &app->config, .config_path = app->config_path,
-        .look = &app->look, .apply = settings_apply, .save = settings_save,
-        .ud = app,
-    }));
-    wui_tk_yasl_ui_set_style(w, app_style_sheet(), wui_tk_look_sheet(&app->look),
-                             app->palette.bg);
     wui_tk_surface_resize(wui_tk_yasl_ui_surface(w),
                           (wui_tk_vec2i){ .x = 980, .y = 740 });
     wui_tk_surface_prepare(wui_tk_yasl_ui_surface(w));
@@ -77,12 +59,7 @@ static void drop_event(wui_tk_yasl_window *w, enum yasl_drop_action action,
     if (mime)
         snprintf(e.drop.mime, sizeof e.drop.mime, "%s", mime);
     wui_tk_yasl_window_native_input(w, &e);
-    wui_tk_input_event ev;
-    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
-    while (wui_tk_input_queue_take(q, &ev)) {
-        wui_tk_yasl_ui_test_route(w, &ev);
-        wui_tk_input_event_release(&ev);
-    }
+    test_drain_native_queue(w);
 }
 
 /* A text drop in the Wayland order: OVER, LEAVE, then the release. */

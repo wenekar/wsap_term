@@ -10,6 +10,7 @@
 #include "app/tabs/tabs.h"
 #include "app/tabs/terminal_content.h"
 #include "helpers/app_fixture.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include <wui_tk/geom.h>
 #include <wui_tk/host_yasl.h>
@@ -69,8 +70,8 @@ int main(void)
 {
     struct fixture f = {0};
     test_app_init(&f.app, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
-    char path[] = "/tmp/wsap-tabs-cwd-XXXXXX";
-    assert(mkdtemp(path));
+    char path[PATH_MAX];
+    test_make_temp_dir(path, sizeof(path), "wsap-tabs-cwd");
     char resolved[PATH_MAX];
     assert(realpath(path, resolved));
 

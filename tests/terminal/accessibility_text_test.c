@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "helpers/accessibility_test.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
@@ -101,12 +102,7 @@ static void feed_line(struct fixture *f, const char *text, size_t len)
  * then holds the values of the current term, not of an earlier build. */
 static void build_tree(struct fixture *f)
 {
-    wui_tk_yasl_host *host = wui_tk_yasl_window_host(f->window);
-    f->frame_ms = f->frame_ms ? f->frame_ms + 1000 : yasl_time_ns() / 1000000;
-    host->frame_ms = f->frame_ms;
-    wui_tk_accessibility_tree_destroy(&f->tree);
-    assert(wui_tk_accessibility_tree_build(&f->content->view.widget, &f->tree));
-    host->frame_ms = 0;
+    (void)test_a11y_build_node_fresh(f->window, f->content, &f->tree, &f->frame_ms);
 }
 
 static char *read_document(struct fixture *f, size_t *out_len)
@@ -196,14 +192,6 @@ static void blank_at_history_edge(struct fixture *f)
     expect_document(f, "blank at the history edge");
 }
 
-static uint64_t next_random(uint64_t *state)
-{
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    return *state;
-}
-
 /* Feeds lines of wide cells, clusters, emoji, and blanks. A line has no tab:
  * a tab stop depends on the width at the write. */
 static void feed_wide_lines(struct fixture *f, uint64_t *state, int lines,
@@ -217,9 +205,9 @@ static void feed_wide_lines(struct fixture *f, uint64_t *state, int lines,
     char line[8192];
     for (int i = 0; i < lines; i++) {
         size_t n = (size_t)snprintf(line, sizeof(line), "L%04d:", i);
-        int count = 1 + (int)(next_random(state) % (uint64_t)max_pieces);
+        int count = 1 + (int)(test_a11y_next_random(state) % (uint64_t)max_pieces);
         for (int k = 0; k < count; k++) {
-            const char *piece = pieces[next_random(state) % kinds];
+            const char *piece = pieces[test_a11y_next_random(state) % kinds];
             size_t m = strlen(piece);
             memcpy(line + n, piece, m);
             n += m;

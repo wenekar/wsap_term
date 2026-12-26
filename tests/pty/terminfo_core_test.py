@@ -10,6 +10,7 @@ from __future__ import annotations
 import curses
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -111,7 +112,7 @@ def entry_value(name: str) -> bytes | None:
 
 def check_entry(infocmp: str, program: str, entry: str) -> int:
     """Validates one compiled terminfo entry in an isolated process."""
-    dump = subprocess.run([infocmp, "-1", entry], capture_output=True, text=True)
+    dump = subprocess.run([infocmp, "-x", "-1", entry], capture_output=True, text=True)
     if dump.returncode != 0:
         print(f"FAIL {entry}: entry missing from compiled terminfo database", file=sys.stderr)
         return 1
@@ -124,92 +125,119 @@ def check_entry(infocmp: str, program: str, entry: str) -> int:
 
     failures: list[str] = []
 
+    worker = subprocess.Popen(
+        [program, "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert worker.stdin is not None and worker.stdout is not None
+
+    def read_exact(n: int) -> bytes:
+        chunks = bytearray()
+        while len(chunks) < n:
+            part = worker.stdout.read(n - len(chunks))
+            if not part:
+                raise EOFError("core-reply batch worker exited early")
+            chunks.extend(part)
+        return bytes(chunks)
+
     def core(data: bytes) -> bytes:
-        return subprocess.run([program], input=data, capture_output=True, check=True).stdout
+        worker.stdin.write(struct.pack("<I", len(data)))
+        worker.stdin.write(data)
+        worker.stdin.flush()
+        (reply_len,) = struct.unpack("<I", read_exact(4))
+        return read_exact(reply_len) if reply_len else b""
 
     def compare(what: str, got: bytes, want: bytes | None) -> None:
         if got != want:
             failures.append(f"{entry}: {what}: core returned {got!r}, expected {want!r}")
 
-    # Older tcell releases (micro 2.0, lf 28) fail when TERM is an alias rather
-    # than the primary name of the terminfo entry.
-    header = next(
-        (line for line in dump.stdout.splitlines() if line and not line.startswith("#")),
-        "",
-    )
-    primary = header.split("|")[0]
-    if primary != entry:
-        failures.append(f"{entry}: primary name is {primary!r}, expected {entry!r}")
-
-    declared = capability_names(infocmp, entry)
-
-    # ncurses 6.0 and earlier (including macOS system ncurses) only read 16-bit
-    # numeric capabilities.
-    for name in sorted(declared):
-        val = curses.tigetnum(name)
-        if val > 32767:
-            failures.append(f"{entry}: {name}={val} exceeds 16-bit limit (32767)")
-
-    # Vim interprets Cs as its undercurl start sequence, breaking curly underlines.
-    for forbidden in ("Cs", "Cr"):
-        if forbidden in declared or curses.tigetstr(forbidden) is not None:
-            failures.append(f"{entry}: {forbidden} must be absent")
-
-    # wsap_vtcore does not implement an attached printer.
-    if (
-        curses.tigetstr("mc5")
-        or curses.tigetstr("mc0")
-        or curses.tigetstr("mc4")
-        or curses.tigetflag("mc5i") > 0
-    ):
-        failures.append(f"{entry}: printer capabilities (mc0/mc4/mc5/mc5i) must be absent")
-
-    if curses.tigetflag("ccc") <= 0:
-        failures.append(f"{entry}: missing boolean capability ccc")
-
-    hls = curses.tigetstr("Hls")
-    if hls != EXPECTED_HLS:
-        failures.append(f"{entry}: Hls is {hls!r}, expected {EXPECTED_HLS!r}")
-
-    swd = curses.tigetstr("Swd")
-    if swd != EXPECTED_SWD:
-        failures.append(f"{entry}: Swd is {swd!r}, expected {EXPECTED_SWD!r}")
-
-    system_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-    system_caps = capability_names(infocmp, "xterm-256color", system_env)
-    for name in sorted(declared | REQUIRED | system_caps):
-        key = name.encode().hex().encode()
-        reply = core(b"\x1bP+q" + key + b"\x1b\\")
-        want = entry_value(name) if name in declared else None
-        if reply == b"\x1bP0+r" + key + b"\x1b\\":
-            if name in REQUIRED or (name in declared and re.match(r"k(?!m$)", name)):
-                failures.append(
-                    f"{entry}: XTGETTCAP {name}: core does not report capability (entry={want!r})"
-                )
-        elif name not in REPORTS_ONLY:
-            if want is None:
-                failures.append(
-                    f"{entry}: XTGETTCAP {name}: core reported {reply!r}, but entry omits {name}"
-                )
-            else:
-                value = b"" if not want else b"=" + want.hex().encode()
-                compare(f"XTGETTCAP {name}", reply, b"\x1bP1+r" + key + value + b"\x1b\\")
-
-    for before, calls, query, want in EFFECTS:
-        what = ", ".join(f"{c[0]}{c[1:] if len(c) > 1 else ''}" for c in calls)
-        strings = [curses.tigetstr(c[0]) for c in calls]
-        if any(s is None for s in strings):
-            missing = [c[0] for c, s in zip(calls, strings) if s is None]
-            failures.append(f"{entry}: {what}: entry omits {', '.join(missing)}")
-            continue
-        sent = b"".join(curses.tparm(s, *c[1:]) for s, c in zip(strings, calls))
-        got = core(before + sent + query)
-        expected = (
-            want
-            if want.startswith((b"\x1bP", b"\x1b[", b"\x1b]4;1;rgb"))
-            else core(want + query)
+    try:
+        # Older tcell releases (micro 2.0, lf 28) fail when TERM is an alias rather
+        # than the primary name of the terminfo entry.
+        header = next(
+            (line for line in dump.stdout.splitlines() if line and not line.startswith("#")),
+            "",
         )
-        compare(what, got, expected)
+        primary = header.split("|")[0]
+        if primary != entry:
+            failures.append(f"{entry}: primary name is {primary!r}, expected {entry!r}")
+
+        declared = set(re.findall(r"^\t([^=#,@]+)", dump.stdout, re.M))
+
+        # ncurses 6.0 and earlier (including macOS system ncurses) only read 16-bit
+        # numeric capabilities.
+        for name in sorted(declared):
+            val = curses.tigetnum(name)
+            if val > 32767:
+                failures.append(f"{entry}: {name}={val} exceeds 16-bit limit (32767)")
+
+        # Vim interprets Cs as its undercurl start sequence, breaking curly underlines.
+        for forbidden in ("Cs", "Cr"):
+            if forbidden in declared or curses.tigetstr(forbidden) is not None:
+                failures.append(f"{entry}: {forbidden} must be absent")
+
+        # wsap_vtcore does not implement an attached printer.
+        if (
+            curses.tigetstr("mc5")
+            or curses.tigetstr("mc0")
+            or curses.tigetstr("mc4")
+            or curses.tigetflag("mc5i") > 0
+        ):
+            failures.append(f"{entry}: printer capabilities (mc0/mc4/mc5/mc5i) must be absent")
+
+        if curses.tigetflag("ccc") <= 0:
+            failures.append(f"{entry}: missing boolean capability ccc")
+
+        hls = curses.tigetstr("Hls")
+        if hls != EXPECTED_HLS:
+            failures.append(f"{entry}: Hls is {hls!r}, expected {EXPECTED_HLS!r}")
+
+        swd = curses.tigetstr("Swd")
+        if swd != EXPECTED_SWD:
+            failures.append(f"{entry}: Swd is {swd!r}, expected {EXPECTED_SWD!r}")
+
+        system_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        system_caps = capability_names(infocmp, "xterm-256color", system_env)
+        for name in sorted(declared | REQUIRED | system_caps):
+            key = name.encode().hex().encode()
+            reply = core(b"\x1bP+q" + key + b"\x1b\\")
+            want = entry_value(name) if name in declared else None
+            if reply == b"\x1bP0+r" + key + b"\x1b\\":
+                if name in REQUIRED or (name in declared and re.match(r"k(?!m$)", name)):
+                    failures.append(
+                        f"{entry}: XTGETTCAP {name}: core does not report capability (entry={want!r})"
+                    )
+            elif name not in REPORTS_ONLY:
+                if want is None:
+                    failures.append(
+                        f"{entry}: XTGETTCAP {name}: core reported {reply!r}, but entry omits {name}"
+                    )
+                else:
+                    value = b"" if not want else b"=" + want.hex().encode()
+                    compare(f"XTGETTCAP {name}", reply, b"\x1bP1+r" + key + value + b"\x1b\\")
+
+        for before, calls, query, want in EFFECTS:
+            what = ", ".join(f"{c[0]}{c[1:] if len(c) > 1 else ''}" for c in calls)
+            strings = [curses.tigetstr(c[0]) for c in calls]
+            if any(s is None for s in strings):
+                missing = [c[0] for c, s in zip(calls, strings) if s is None]
+                failures.append(f"{entry}: {what}: entry omits {', '.join(missing)}")
+                continue
+            sent = b"".join(curses.tparm(s, *c[1:]) for s, c in zip(strings, calls))
+            got = core(before + sent + query)
+            expected = (
+                want
+                if want.startswith((b"\x1bP", b"\x1b[", b"\x1b]4;1;rgb"))
+                else core(want + query)
+            )
+            compare(what, got, expected)
+    finally:
+        worker.stdin.close()
+        worker.stdout.close()
+        rc = worker.wait()
+        if rc != 0:
+            failures.append(f"{entry}: core-reply batch worker exited with {rc}")
 
     if failures:
         print("\n".join(failures), file=sys.stderr)

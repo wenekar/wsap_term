@@ -5,6 +5,19 @@
 #include "wsap_vtcore/wsap_vtcore.h"
 
 #include <assert.h>
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#if defined(__has_feature)
+#if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && \
+    !__has_feature(memory_sanitizer)
+#define TEST_USE_MALLOPT 1
+#endif
+#else
+#define TEST_USE_MALLOPT 1
+#endif
+#endif
+#ifdef TEST_USE_MALLOPT
+#include <malloc.h>
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -314,10 +327,19 @@ static void check_and_compare_screen(const struct wsap_vtcore_snapshot *a,
     assert(va && va->palette && va->size.x > 0 && va->size.y > 0);
     bool same = va->size.x == vb->size.x && va->size.y == vb->size.y &&
                 va->cursor.pos.x == vb->cursor.pos.x && va->cursor.pos.y == vb->cursor.pos.y;
+    bool same_palette = same && !memcmp(va->palette, vb->palette,
+                                        WSAP_VTCORE_PALETTE_SIZE * sizeof(va->palette[0]));
     for (int y = 0; same && y < va->size.y; y++) {
         const struct wsap_vtcore_cell *ra = wsap_vtcore_snapshot_row(a, y);
         const struct wsap_vtcore_cell *rb = wsap_vtcore_snapshot_row(b, y);
         assert(ra && rb);
+        if (same_palette && !memcmp(ra, rb, (size_t)va->size.x * sizeof(*ra))) {
+            uint32_t slow = 0;
+            for (int x = 0; x < va->size.x; x++)
+                slow |= (ra[x].text & WSAP_VTCORE_TEXT_CLUSTER) | (uint32_t)(ra[x].width > 2);
+            if (!slow)
+                continue;
+        }
         for (int x = 0; same && x < va->size.x; x++) {
             assert(ra[x].width <= 2);
             bool text_same;
@@ -401,6 +423,13 @@ static long sweep(const struct workload *w, const struct wsap_vtcore_snapshot *f
 
 int main(void)
 {
+#ifdef TEST_USE_MALLOPT
+    /* Retain large screen and snapshot slabs in the glibc heap across failure
+     * sweeps to avoid hundreds of mmap/munmap page-fault cycles on the 520x260
+     * workload. */
+    mallopt(M_MMAP_THRESHOLD, 16 * 1024 * 1024);
+    mallopt(M_TRIM_THRESHOLD, -1);
+#endif
     build_large_inputs();
     for (size_t i = 0; i < sizeof(workloads) / sizeof(workloads[0]); i++) {
         const struct workload *w = &workloads[i];

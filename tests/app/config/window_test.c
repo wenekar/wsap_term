@@ -9,6 +9,8 @@
 #include "app/style.h"
 #include "app/config/settings.h"
 #include "helpers/app_fixture.h"
+#include "helpers/settings_window.h"
+#include "helpers/test_util.h"
 #include <wui_tk/audit.h>
 #include <wui_tk/color.h>
 #include <wui_tk/css.h>
@@ -30,40 +32,6 @@ static wui_tk_widget *find(wui_tk_yasl_window *window, const char *selector)
         wui_tk_yasl_ui_root(window), selector);
     assert(widget);
     return widget;
-}
-
-static bool settings_apply(void *ud, const struct app_config *draft)
-{
-    return app_apply_config(ud, draft);
-}
-
-static bool settings_save(void *ud, const struct app_config *draft,
-                          const char *const *keys, size_t count)
-{
-    return app_save_config(ud, draft, keys, count);
-}
-
-static wui_tk_yasl_window *open_settings(struct app *app)
-{
-    wui_tk_yasl_window *w = settings_find(&app->host);
-    if (w)
-        return w;
-    w = wui_tk_yasl_window_create(&app->host, &(wui_tk_yasl_open_spec){
-        .title = "Settings", .size = { .x = 980, .y = 740 }, .windowed = true,
-    });
-    if (!w)
-        return NULL;
-    if (!settings_mount(w, &(struct settings_host){
-            .config = &app->config, .config_path = app->config_path,
-            .look = &app->look, .apply = settings_apply, .save = settings_save,
-            .ud = app,
-        })) {
-        wui_tk_yasl_window_close(w);
-        return NULL;
-    }
-    wui_tk_yasl_ui_set_style(w, app_style_sheet(), wui_tk_look_sheet(&app->look),
-                             app->palette.bg);
-    return w;
 }
 
 static void key(wui_tk_yasl_window *window, wui_tk_ui_key key_code, unsigned mods)
@@ -236,7 +204,7 @@ static wui_tk_yasl_window *reopen_settings(struct app *app, int w, int h)
 {
     wui_tk_yasl_host_reap(&app->host);
     assert(app->host.count == 0);
-    wui_tk_yasl_window *window = open_settings(app);
+    wui_tk_yasl_window *window = test_open_settings(app);
     assert(window);
     resize_and_prepare(window, w, h);
     return window;
@@ -244,26 +212,18 @@ static wui_tk_yasl_window *reopen_settings(struct app *app, int w, int h)
 
 int main(void)
 {
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !*dir)
-        dir = ".";
+    static const char initial_conf[] =
+        "# Keep this note.\nfont-size = 10\nunknown-key = keep\n";
     char path[1024];
-    int path_len = snprintf(path, sizeof(path), "%s/wsap-settings-test-XXXXXX", dir);
-    assert(path_len > 0 && (size_t)path_len < sizeof(path));
-    int fd = mkstemp(path);
-    assert(fd >= 0);
-    FILE *file = fdopen(fd, "w");
-    assert(file);
-    int written = fputs("# Keep this note.\nfont-size = 10\nunknown-key = keep\n", file);
-    int closed = fclose(file);
-    assert(written >= 0 && closed == 0);
+    test_write_temp_file(path, sizeof(path), "wsap-settings-test",
+                         initial_conf, sizeof(initial_conf) - 1);
     struct test_app app;
     test_app_init(&app, NULL, (wui_tk_vec2i){0});
     app.app->config_path = strdup(path);
     assert(app.app->config_path);
-    wui_tk_yasl_window *window = open_settings(app.app);
+    wui_tk_yasl_window *window = test_open_settings(app.app);
     assert(window);
-    assert(open_settings(app.app) == window);
+    assert(test_open_settings(app.app) == window);
     resize_and_prepare(window, 980, 740);
     assert(painted(window, "Settings"));
     row_help_text_test(window);
@@ -279,7 +239,7 @@ int main(void)
     edit(window, "#font-size", "14");
     click(window, "#settings-save");
     assert(app.app->config.window.font_size == 14);
-    file = fopen(path, "r");
+    FILE *file = fopen(path, "r");
     assert(file);
     char contents[512] = {0};
     assert(fread(contents, 1, sizeof(contents) - 1, file) > 0);
@@ -289,7 +249,7 @@ int main(void)
     assert(strstr(contents, "unknown-key = keep\n"));
 
     free((char *)app.app->config_path);
-    app.app->config_path = strdup("/tmp");
+    app.app->config_path = strdup(test_temp_dir_root());
     edit(window, "#font-size", "16");
     click(window, "#settings-save");
     assert(app.app->config.window.font_size == 14);
@@ -394,7 +354,7 @@ int main(void)
     wui_tk_yasl_host_reap(&app.app->host);
     assert(app.app->host.count == 0);
 
-    window = open_settings(app.app);
+    window = test_open_settings(app.app);
     assert(window);
     wui_tk_input_event close_tab = { .kind = WUI_TK_INPUT_KIND_SHORTCUT,
         .shortcut = { .action = WUI_TK_COMMAND_CLOSE_TAB } };

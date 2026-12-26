@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
 #include <wui_tk/font.h>
@@ -26,12 +27,7 @@ static void feed(struct wsap_vtcore *term, const char *bytes)
 
 static void bind_replies(struct session *session)
 {
-    assert(pipe(reply_pipe) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(reply_pipe[i], F_SETFL,
-                     fcntl(reply_pipe[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop,
-                                    reply_pipe[1]));
+    test_session_bind_pipe(session, reply_pipe);
 }
 
 static void expect_reply(const char *want)

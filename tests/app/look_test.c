@@ -6,24 +6,21 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "helpers/test_util.h"
 #include <wui_tk/color.h>
 #include <wui_tk/css.h>
 #include <wui_tk/look.h>
 #include <wui_tk/platform.h>
 #include <wui_tk/str.h>
 
-static char user_themes[4096];
+static char user_themes[4096 + 32];
 static wui_tk_app_identity identity;
 
 static void write_file(const char *dir, const char *name, const char *text)
 {
     char path[8192];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
-    FILE *f = fopen(path, "w");
-    assert(f);
-    int written = fputs(text, f);
-    int closed = fclose(f);
-    assert(written >= 0 && closed == 0);
+    test_write_text_file(path, text);
 }
 
 static wui_tk_look open_look(const char *theme)
@@ -295,14 +292,14 @@ static void test_theme_data_blocks(void)
 
 static void setup_user_themes(char *root, size_t n)
 {
-    assert(getcwd(root, n));
-    snprintf(root + strlen(root), n - strlen(root), "/theme-test-%d", (int)getpid());
-    assert(mkdir(root, 0700) == 0);
+    test_make_temp_dir(root, n, "theme-test");
     setenv("XDG_CONFIG_HOME", root, 1);
     assert(wui_tk_app_identity_init(&identity, "look-test"));
-    snprintf(user_themes, sizeof(user_themes), "%s/look-test", root);
+    int un = snprintf(user_themes, sizeof(user_themes), "%s/look-test", root);
+    assert(un > 0 && (size_t)un < sizeof(user_themes));
     assert(mkdir(user_themes, 0700) == 0);
-    strcat(user_themes, "/themes");
+    un = snprintf(user_themes, sizeof(user_themes), "%s/look-test/themes", root);
+    assert(un > 0 && (size_t)un < sizeof(user_themes));
     assert(mkdir(user_themes, 0700) == 0);
     write_file(user_themes, "my-custom-theme.css", ".tab-bar { background: #102030; }\n");
     write_file(user_themes, "breeze-dark.css", ".tab-bar { background: #010101; }\n");
@@ -405,9 +402,7 @@ int main(void)
     test_theme_apply_by_name();
     test_theme_root_overrides_and_defaults();
 
-    char cmd[4200];
-    snprintf(cmd, sizeof(cmd), "rm -rf '%s'", root);
-    assert(system(cmd) == 0);
+    test_remove_tree(root);
     puts("PASS: theme tests");
     return 0;
 }

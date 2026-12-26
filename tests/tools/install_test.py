@@ -14,7 +14,10 @@ import main as installer
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(
+        prefix="wsap-install-themes-",
+        dir=os.environ.get("TMPDIR") or os.getcwd(),
+    ) as tmp:
         home = Path(tmp)
         # A set uid makes the context use `home` and ignore XDG_CONFIG_HOME.
         ctx = installer.InstallContext(root=home, destdir="", prefix=home,

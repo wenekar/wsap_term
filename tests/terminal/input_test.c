@@ -10,8 +10,10 @@
 #include <unistd.h>
 
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "app/tabs/tabs.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include "terminal/internal.h"
 #include <wui_tk/audit.h>
 #include <wui_tk/css.h>
@@ -27,6 +29,7 @@
 static void commit(wui_tk_yasl_window *w, const char *value, uint64_t key_id,
                     enum yasl_event_type type)
 {
+    assert(value != NULL);
     wui_tk_yasl_window_native_input(w, &(struct yasl_event){
         .type = type,
         .text = value,
@@ -42,20 +45,12 @@ static void text(wui_tk_yasl_window *w, const char *value)
 
 static void drain(wui_tk_yasl_window *w)
 {
-    wui_tk_input_event input;
-    while (wui_tk_input_queue_take(wui_tk_yasl_window_input_queue(w), &input)) {
-        wui_tk_yasl_ui_test_route(w, &input);
-        wui_tk_input_event_release(&input);
-    }
+    test_drain_native_queue(w);
 }
 
 static void bind_pipe(struct session *session, int fds[2])
 {
-    assert(session);
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+    test_session_bind_pipe(session, fds);
 }
 
 static void key_send(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
@@ -185,13 +180,8 @@ static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd
     (void)read_fd;
     return true;
 #else
-    const char *base = getenv("TMPDIR");
-    if (!base || !base[0])
-        base = ".";
     char dir[512];
-    int dn = snprintf(dir, sizeof(dir), "%s/wsap-notify-XXXXXX", base);
-    assert(dn > 0 && (size_t)dn < sizeof(dir));
-    assert(mkdtemp(dir));
+    test_make_temp_dir(dir, sizeof(dir), "wsap-notify");
 
     char script[560];
     char marker[560];
@@ -204,8 +194,7 @@ static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd
     assert(fclose(fp) == 0);
     assert(chmod(script, 0755) == 0);
 
-    const char *old_path = getenv("PATH");
-    char *saved_path = old_path ? strdup(old_path) : NULL;
+    char *saved_path = test_env_dup("PATH");
     size_t new_len = strlen(dir) + 1 + (saved_path ? strlen(saved_path) : 0) + 1;
     char *new_path = malloc(new_len);
     assert(new_path);
@@ -224,23 +213,16 @@ static bool paste_over_limit_notifies_test(struct terminal *content, int read_fd
     assert(read(read_fd, extra, sizeof(extra)) == -1 && errno == EAGAIN);
 
     bool notified = false;
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < 150; i++) {
         if (access(marker, F_OK) == 0) {
             notified = true;
             break;
         }
-        usleep(10000);
+        usleep(2000);
     }
 
-    if (saved_path) {
-        assert(setenv("PATH", saved_path, 1) == 0);
-        free(saved_path);
-    } else {
-        unsetenv("PATH");
-    }
-    unlink(marker);
-    unlink(script);
-    rmdir(dir);
+    test_env_restore("PATH", saved_path);
+    test_remove_tree(dir);
 
     if (!notified)
         fprintf(stderr, "FAIL input-18 paste-over-limit-notify: notify-send was not invoked\n");

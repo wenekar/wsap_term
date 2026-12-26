@@ -41,26 +41,15 @@ static void feed_seq(struct wsap_vtcore *t, const char *s, unsigned flags)
 }
 static const char *row_text(struct wsap_vtcore *t, int r, char *buf)
 {
-    tt_snapshot_row_text(tt_snapshot_for(t), r, buf, (size_t)tt_cols(t) + 1);
-    return buf;
+    return tt_row_text(t, r, buf, (size_t)tt_cols(t) + 1);
 }
 static bool row_eq(struct wsap_vtcore *t, int r, const char *want)
 {
-    char *got = malloc((size_t)tt_cols(t) + 1);
-    assert(got);
-    bool equal = !strcmp(row_text(t, r, got), want);
-    free(got);
-    return equal;
+    return tt_row_eq(t, r, want);
 }
 static bool row_is(struct wsap_vtcore *t, int r, const char *want)
 {
-    char *got = malloc((size_t)tt_cols(t) + 1);
-    assert(got);
-    bool equal = !strcmp(row_text(t, r, got), want);
-    if (!equal)
-        fprintf(stderr, "row %d: got \"%s\" want \"%s\"\n", r, got, want);
-    free(got);
-    return equal;
+    return tt_row_is(t, r, want);
 }
 
 static void write_both(struct wsap_vtcore *whole, struct wsap_vtcore *bytes, const char *s)
@@ -138,24 +127,21 @@ static void assert_same_snap_rows(const struct wsap_vtcore_snapshot *sa,
     int cols = wsap_vtcore_snapshot_view(sa)->size.x;
     assert(cols == wsap_vtcore_snapshot_view(sb)->size.x);
     for (int y = 0; y < rows; y++) {
+        int x = 0;
+        if (tt_same_snap_row_cells(sa, sb, y, &x))
+            continue;
         const struct wsap_vtcore_cell *ra = wsap_vtcore_snapshot_row(sa, y);
         const struct wsap_vtcore_cell *rb = wsap_vtcore_snapshot_row(sb, y);
         assert(ra && rb);
-        for (int x = 0; x < cols; x++) {
-            const struct wsap_vtcore_cell *ac = &ra[x], *bc = &rb[x];
-            if (tt_same_cell_text(sa, ac->text, sb, bc->text) &&
-                ac->fg == bc->fg && ac->bg == bc->bg &&
-                ac->attrs == bc->attrs && ac->width == bc->width)
-                continue;
-            uint32_t acp[32], bcp[32];
-            int an = wsap_vtcore_snapshot_cluster(sa, ac->text, acp, 32);
-            int bn = wsap_vtcore_snapshot_cluster(sb, bc->text, bcp, 32);
-            fprintf(stderr, "x=%d y=%d: a(cp=%x fg=%x bg=%x attrs=%x width=%d) "
-                    "b(cp=%x fg=%x bg=%x attrs=%x width=%d)\n", x, y,
-                    an ? acp[0] : 0, ac->fg, ac->bg, ac->attrs, ac->width,
-                    bn ? bcp[0] : 0, bc->fg, bc->bg, bc->attrs, bc->width);
-            assert(0);
-        }
+        const struct wsap_vtcore_cell *ac = &ra[x], *bc = &rb[x];
+        uint32_t acp[32], bcp[32];
+        int an = wsap_vtcore_snapshot_cluster(sa, ac->text, acp, 32);
+        int bn = wsap_vtcore_snapshot_cluster(sb, bc->text, bcp, 32);
+        fprintf(stderr, "x=%d y=%d: a(cp=%x fg=%x bg=%x attrs=%x width=%d) "
+                "b(cp=%x fg=%x bg=%x attrs=%x width=%d)\n", x, y,
+                an ? acp[0] : 0, ac->fg, ac->bg, ac->attrs, ac->width,
+                bn ? bcp[0] : 0, bc->fg, bc->bg, bc->attrs, bc->width);
+        assert(0);
     }
 }
 
@@ -375,23 +361,33 @@ static void test_csi_recovery(void)
 static void test_csi_byte_boundaries(void)
 {
     static const char *prefixes[] = {"\033[", "\033[31;", "\033[?", "\033[1 ", "\033[1$ "};
+    struct wsap_vtcore_options opt = {
+        .size = { .x = 20, .y = 4 },
+        .scrollback = 8,
+        .callbacks = reply_cb,
+    };
+    struct wsap_vtcore *whole = wsap_vtcore_new(&opt);
+    struct wsap_vtcore *parts = wsap_vtcore_new(&opt);
+    assert(whole && parts);
     for (size_t p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+        size_t plen = strlen(prefixes[p]);
         for (unsigned byte = 0; byte < 256; byte++) {
             char input[64];
-            size_t n = strlen(prefixes[p]);
+            size_t n = plen;
             memcpy(input, prefixes[p], n);
             input[n++] = (char)byte;
             static const char suffix[] = "mX\033[6n\033[?25l\033[?25h\033[0mY";
             memcpy(input + n, suffix, sizeof(suffix) - 1);
             n += sizeof(suffix) - 1;
-            struct wsap_vtcore *whole = tt_new_opts(20, 4, &reply_cb);
+            /* CAN aborts any open sequence before RIS restores initial state. */
+            tt_write(whole, "\x18\033c", 3);
             response_len = 0;
             tt_write(whole, input, n);
             char expected_response[64];
             size_t expected_len = response_len;
             memcpy(expected_response, response, expected_len);
-            for (size_t split = 0; split <= strlen(prefixes[p]) + 2; split++) {
-                struct wsap_vtcore *parts = tt_new_opts(20, 4, &reply_cb);
+            for (size_t split = 1; split <= plen + 2; split++) {
+                tt_write(parts, "\x18\033c", 3);
                 response_len = 0;
                 tt_write(parts, input, split);
                 tt_write(parts, input + split, n - split);
@@ -399,11 +395,11 @@ static void test_csi_byte_boundaries(void)
                 assert(wsap_vtcore_cursor(whole).visible == wsap_vtcore_cursor(parts).visible);
                 assert(response_len == expected_len);
                 assert(!memcmp(response, expected_response, expected_len));
-                wsap_vtcore_free(parts);
             }
-            wsap_vtcore_free(whole);
         }
     }
+    wsap_vtcore_free(parts);
+    wsap_vtcore_free(whole);
 }
 
 static void test_parameter_limits(void)
@@ -2349,12 +2345,22 @@ static void test_batched_recycled_lines(void)
         "short\r\nx\r\nyz\r\n界\xcc\x81",
         "short\r\nx\r\nyz\r\npartial\r",
     };
+    const char *old = "\033[31;44mabcdefghijklmnopqrst界界界\r\n";
+    size_t old_len = strlen(old);
+    enum { PREFILL_LINES = TEST_SCROLLBACK };
+    char *prefill = malloc((size_t)PREFILL_LINES * old_len);
+    assert(prefill);
+    for (int i = 0; i < PREFILL_LINES; i++)
+        memcpy(prefill + (size_t)i * old_len, old, old_len);
     for (size_t k = 0; k < sizeof(endings) / sizeof(endings[0]); k++) {
         struct wsap_vtcore *bulk = tt_new(32, 3);
         struct wsap_vtcore *bytes = tt_new(32, 3);
-        const char *old = "\033[31;44mabcdefghijklmnopqrst界界界\r\n";
-        for (int i = 0; i < TEST_SCROLLBACK + 10; i++) {
-            tt_write(bulk, old, strlen(old));
+        /* Fill scrollback identically so both rings recycle across pages, then
+         * feed the wrap-around lines and ending byte-by-byte vs bulk. */
+        tt_write(bulk, prefill, (size_t)PREFILL_LINES * old_len);
+        tt_write(bytes, prefill, (size_t)PREFILL_LINES * old_len);
+        for (int i = 0; i < 10; i++) {
+            tt_write(bulk, old, old_len);
             write_seq(bytes, old);
         }
         write_seq(bulk, "\033[0;1;3m");
@@ -2371,6 +2377,7 @@ static void test_batched_recycled_lines(void)
         wsap_vtcore_free(bulk);
         wsap_vtcore_free(bytes);
     }
+    free(prefill);
 }
 
 static void test_full_width_line_endings(void)
@@ -2461,11 +2468,11 @@ static void test_bulk_line_flood(void)
     static const struct wsap_vtcore_vector2i geoms[] = {
         {.x = 80, .y = 24}, {.x = 27, .y = 8}, {.x = 10, .y = 5}, {.x = 120, .y = 80},
     };
-    for (size_t g = 0; g < 2 * sizeof(geoms) / sizeof(geoms[0]); g++) {
-        int cols = geoms[g / 2].x, rows = geoms[g / 2].y;
-        size_t cap = 1u << 18;
-        char *buf = malloc(cap);
-        assert(buf);
+    size_t cap = 1u << 18;
+    char *buf = malloc(cap);
+    assert(buf);
+    for (size_t g = 0; g < sizeof(geoms) / sizeof(geoms[0]); g++) {
+        int cols = geoms[g].x, rows = geoms[g].y;
         size_t n = 0;
         unsigned state = 12345;
         while (n < cap / 3) {
@@ -2491,44 +2498,46 @@ static void test_bulk_line_flood(void)
             buf[n++] = pick == 26 ? '\n' : (char)('a' + pick);
         }
 
-        struct wsap_vtcore *bulk = tt_new(cols, rows);
-        struct wsap_vtcore *chunks = tt_new(cols, rows);
-        struct wsap_vtcore *stream = tt_new(cols, rows);
-        struct wsap_vtcore *bytes = tt_new(cols, rows);
-        unsigned flags = g % 2 != 0 ? WSAP_VTCORE_FEED_ONLCR : 0;
-        for (size_t i = 0; i < n; i += 65536)
-            wsap_vtcore_feed(bulk, buf + i, n - i < 65536 ? n - i : 65536, flags);
-        for (size_t i = 0; i < n; i += 4096)
-            wsap_vtcore_feed(chunks, buf + i, n - i < 4096 ? n - i : 4096, flags);
-        wsap_vtcore_feed(stream, buf, n, flags);
-        for (size_t i = 0; i < n; i++) wsap_vtcore_feed(bytes, buf + i, 1, flags);
+        for (int mode = 0; mode < 2; mode++) {
+            struct wsap_vtcore *bulk = tt_new(cols, rows);
+            struct wsap_vtcore *chunks = tt_new(cols, rows);
+            struct wsap_vtcore *stream = tt_new(cols, rows);
+            struct wsap_vtcore *bytes = tt_new(cols, rows);
+            unsigned flags = mode != 0 ? WSAP_VTCORE_FEED_ONLCR : 0;
+            for (size_t i = 0; i < n; i += 65536)
+                wsap_vtcore_feed(bulk, buf + i, n - i < 65536 ? n - i : 65536, flags);
+            for (size_t i = 0; i < n; i += 4096)
+                wsap_vtcore_feed(chunks, buf + i, n - i < 4096 ? n - i : 4096, flags);
+            wsap_vtcore_feed(stream, buf, n, flags);
+            for (size_t i = 0; i < n; i++) wsap_vtcore_feed(bytes, buf + i, 1, flags);
 
-        assert_same_screen(bulk, bytes);
-        assert_same_screen(chunks, bytes);
-        assert_same_screen(stream, bytes);
-        int history = tt_history(bulk);
-        ensure_cmp_snaps();
-        for (int off = rows; off <= history + rows - 1; off += rows) {
-            int clamped = off < history ? off : history;
-            wsap_vtcore_scroll_to(bulk, clamped);
-            wsap_vtcore_scroll_to(chunks, clamped);
-            wsap_vtcore_scroll_to(stream, clamped);
-            wsap_vtcore_scroll_to(bytes, clamped);
-            assert(wsap_vtcore_snapshot_update(cmp_sb, bytes));
-            struct wsap_vtcore *peers[3] = { bulk, chunks, stream };
-            for (size_t p = 0; p < 3; p++) {
-                assert(wsap_vtcore_snapshot_update(cmp_sa, peers[p]));
-                assert_same_snap_rows(cmp_sa, cmp_sb, rows);
+            assert_same_screen(bulk, bytes);
+            assert_same_screen(chunks, bytes);
+            assert_same_screen(stream, bytes);
+            int history = tt_history(bulk);
+            ensure_cmp_snaps();
+            for (int off = rows; off <= history + rows - 1; off += rows) {
+                int clamped = off < history ? off : history;
+                wsap_vtcore_scroll_to(bulk, clamped);
+                wsap_vtcore_scroll_to(chunks, clamped);
+                wsap_vtcore_scroll_to(stream, clamped);
+                wsap_vtcore_scroll_to(bytes, clamped);
+                assert(wsap_vtcore_snapshot_update(cmp_sb, bytes));
+                struct wsap_vtcore *peers[3] = { bulk, chunks, stream };
+                for (size_t p = 0; p < 3; p++) {
+                    assert(wsap_vtcore_snapshot_update(cmp_sa, peers[p]));
+                    assert_same_snap_rows(cmp_sa, cmp_sb, rows);
+                }
+                if (clamped == history)
+                    break;
             }
-            if (clamped == history)
-                break;
+            wsap_vtcore_free(bulk);
+            wsap_vtcore_free(chunks);
+            wsap_vtcore_free(stream);
+            wsap_vtcore_free(bytes);
         }
-        wsap_vtcore_free(bulk);
-        wsap_vtcore_free(chunks);
-        wsap_vtcore_free(stream);
-        wsap_vtcore_free(bytes);
-        free(buf);
     }
+    free(buf);
 }
 
 static void test_ascii_flood_edits(void)
@@ -2546,31 +2555,45 @@ static void test_ascii_flood_edits(void)
         "\033[1;1Hé漢x̂\033[T\033[2;1HEND"
         "\033[?1049hALT\033[?1049l\033[6;1Htail\n";
     for (size_t w = 0; w < sizeof(widths) / sizeof(widths[0]); w++) {
-        for (size_t chunk = 4096; chunk <= sizeof(input); chunk *= 16) {
-            struct wsap_vtcore *bulk = tt_new(widths[w], 6);
-            struct wsap_vtcore *bytes = tt_new(widths[w], 6);
-            for (size_t i = 0; i < sizeof(input); i += chunk)
-                wsap_vtcore_feed(bulk, input + i, chunk, WSAP_VTCORE_FEED_ONLCR);
-            for (size_t i = 0; i < sizeof(input); i++)
-                wsap_vtcore_feed(bytes, input + i, 1, WSAP_VTCORE_FEED_ONLCR);
-            assert_same_screen(bulk, bytes);
-            wsap_vtcore_feed(bulk, edit, sizeof(edit) - 1, WSAP_VTCORE_FEED_ONLCR);
-            for (size_t i = 0; i < sizeof(edit) - 1; i++)
-                wsap_vtcore_feed(bytes, edit + i, 1, WSAP_VTCORE_FEED_ONLCR);
-            assert_same_screen(bulk, bytes);
-            for (int i = 0; i < tt_history(bulk); i += 6) {
-                wsap_vtcore_scroll(bulk, 6);
-                wsap_vtcore_scroll(bytes, 6);
-                assert_same_screen(bulk, bytes);
-            }
-            wsap_vtcore_scroll_to(bulk, 0);
-            wsap_vtcore_scroll_to(bytes, 0);
-            assert(tt_resize(bulk, widths[w] + 3, 7));
-            assert(tt_resize(bytes, widths[w] + 3, 7));
-            assert_same_screen(bulk, bytes);
-            wsap_vtcore_free(bulk);
-            wsap_vtcore_free(bytes);
+        struct wsap_vtcore *bulk4k = tt_new(widths[w], 6);
+        struct wsap_vtcore *bulk64k = tt_new(widths[w], 6);
+        struct wsap_vtcore *bytes = tt_new(widths[w], 6);
+        for (size_t i = 0; i < sizeof(input); i += 4096)
+            wsap_vtcore_feed(bulk4k, input + i, 4096, WSAP_VTCORE_FEED_ONLCR);
+        wsap_vtcore_feed(bulk64k, input, sizeof(input), WSAP_VTCORE_FEED_ONLCR);
+        for (size_t i = 0; i < sizeof(input); i++)
+            wsap_vtcore_feed(bytes, input + i, 1, WSAP_VTCORE_FEED_ONLCR);
+        assert_same_screen(bulk4k, bytes);
+        assert_same_screen(bulk64k, bytes);
+        wsap_vtcore_feed(bulk4k, edit, sizeof(edit) - 1, WSAP_VTCORE_FEED_ONLCR);
+        wsap_vtcore_feed(bulk64k, edit, sizeof(edit) - 1, WSAP_VTCORE_FEED_ONLCR);
+        for (size_t i = 0; i < sizeof(edit) - 1; i++)
+            wsap_vtcore_feed(bytes, edit + i, 1, WSAP_VTCORE_FEED_ONLCR);
+        assert_same_screen(bulk4k, bytes);
+        assert_same_screen(bulk64k, bytes);
+        int history = tt_history(bytes);
+        ensure_cmp_snaps();
+        for (int i = 0; i < history; i += 6) {
+            wsap_vtcore_scroll(bulk4k, 6);
+            wsap_vtcore_scroll(bulk64k, 6);
+            wsap_vtcore_scroll(bytes, 6);
+            assert(wsap_vtcore_snapshot_update(cmp_sb, bytes));
+            assert(wsap_vtcore_snapshot_update(cmp_sa, bulk4k));
+            assert_same_snap_rows(cmp_sa, cmp_sb, 6);
+            assert(wsap_vtcore_snapshot_update(cmp_sa, bulk64k));
+            assert_same_snap_rows(cmp_sa, cmp_sb, 6);
         }
+        wsap_vtcore_scroll_to(bulk4k, 0);
+        wsap_vtcore_scroll_to(bulk64k, 0);
+        wsap_vtcore_scroll_to(bytes, 0);
+        assert(tt_resize(bulk4k, widths[w] + 3, 7));
+        assert(tt_resize(bulk64k, widths[w] + 3, 7));
+        assert(tt_resize(bytes, widths[w] + 3, 7));
+        assert_same_screen(bulk4k, bytes);
+        assert_same_screen(bulk64k, bytes);
+        wsap_vtcore_free(bulk4k);
+        wsap_vtcore_free(bulk64k);
+        wsap_vtcore_free(bytes);
     }
 }
 
@@ -3187,16 +3210,25 @@ static void test_grow_past_reservation(void)
     assert(row_is(t, 0, "alt"));
     tt_write(t, "\033[?1049l", 8);
 
+    char *got = malloc((size_t)tt_cols(t) + 1);
+    assert(got);
     bool found = false;
     wsap_vtcore_scroll(t, tt_history(t));
-    for (int y = 0; y < tt_rows(t) && !found; y++)
-        found = row_eq(t, y, "hist 00");
+    struct wsap_vtcore_snapshot *snap = tt_snapshot_for(t);
+    for (int y = 0; y < tt_rows(t) && !found; y++) {
+        tt_snapshot_row_text(snap, y, got, (size_t)tt_cols(t) + 1);
+        found = !strcmp(got, "hist 00");
+    }
     assert(found);
     wsap_vtcore_scroll(t, -tt_history(t));
     bool last = false;
-    for (int y = 0; y < tt_rows(t) && !last; y++)
-        last = row_eq(t, y, "fill 0999");
+    snap = tt_snapshot_for(t);
+    for (int y = 0; y < tt_rows(t) && !last; y++) {
+        tt_snapshot_row_text(snap, y, got, (size_t)tt_cols(t) + 1);
+        last = !strcmp(got, "fill 0999");
+    }
     assert(last);
+    free(got);
     wsap_vtcore_free(t);
 }
 
@@ -4934,55 +4966,45 @@ int main(void)
     tt_puts(t, "\033[?12l");
     assert(wsap_vtcore_cursor(t).blink == false);
 
-    write_seq(t, "\033[3 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE);
-    assert(wsap_vtcore_cursor(t).blink == true);
-
-    write_seq(t, "\033[4 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE);
-    assert(wsap_vtcore_cursor(t).blink == false);
-
-    write_seq(t, "\033[5 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BAR);
-    assert(wsap_vtcore_cursor(t).blink == true);
-
-    write_seq(t, "\033[6 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BAR);
-    assert(wsap_vtcore_cursor(t).blink == false);
-
-    write_seq(t, "\033[0 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK);
-    assert(wsap_vtcore_cursor(t).blink == true);
-
-    write_seq(t, "\033[5 q");
-    write_seq(t, "\033[ q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK);
-    assert(wsap_vtcore_cursor(t).blink == true);
-
-    write_seq(t, "\033[6 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BAR && !wsap_vtcore_cursor(t).blink);
-    write_seq(t, "\033[?1049h");
-    write_seq(t, "\033[3 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE && wsap_vtcore_cursor(t).blink);
-    write_seq(t, "\033[?1049l");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BAR && !wsap_vtcore_cursor(t).blink);
+    static const struct {
+        const char *seq;
+        enum wsap_vtcore_cursor_style style;
+        bool blink;
+    } decscusr_default[] = {
+        { "\033[3 q", WSAP_VTCORE_CURSOR_UNDERLINE, true },
+        { "\033[4 q", WSAP_VTCORE_CURSOR_UNDERLINE, false },
+        { "\033[5 q", WSAP_VTCORE_CURSOR_BAR, true },
+        { "\033[6 q", WSAP_VTCORE_CURSOR_BAR, false },
+        { "\033[0 q", WSAP_VTCORE_CURSOR_BLOCK, true },
+        { "\033[5 q\033[ q", WSAP_VTCORE_CURSOR_BLOCK, true },
+        { "\033[6 q", WSAP_VTCORE_CURSOR_BAR, false },
+        { "\033[?1049h\033[3 q", WSAP_VTCORE_CURSOR_UNDERLINE, true },
+        { "\033[?1049l", WSAP_VTCORE_CURSOR_BAR, false },
+    };
+    for (size_t i = 0; i < sizeof(decscusr_default) / sizeof(decscusr_default[0]); i++) {
+        write_seq(t, decscusr_default[i].seq);
+        struct wsap_vtcore_cursor cur = wsap_vtcore_cursor(t);
+        assert(cur.style == decscusr_default[i].style && cur.blink == decscusr_default[i].blink);
+    }
 
     wsap_vtcore_set_cursor_default(t, WSAP_VTCORE_CURSOR_UNDERLINE, true);
-
-    write_seq(t, "\033[5 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BAR && wsap_vtcore_cursor(t).blink);
-    write_seq(t, "\033[0 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE && !wsap_vtcore_cursor(t).blink);
-
-    write_seq(t, "\033[2 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK && !wsap_vtcore_cursor(t).blink);
-    write_seq(t, "\033[ q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE && !wsap_vtcore_cursor(t).blink);
-
-    write_seq(t, "\033[1 q");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_BLOCK && wsap_vtcore_cursor(t).blink);
-    write_seq(t, "\033[!p");
-    assert(wsap_vtcore_cursor(t).style == WSAP_VTCORE_CURSOR_UNDERLINE && !wsap_vtcore_cursor(t).blink);
+    static const struct {
+        const char *seq;
+        enum wsap_vtcore_cursor_style style;
+        bool blink;
+    } decscusr_steady[] = {
+        { "\033[5 q", WSAP_VTCORE_CURSOR_BAR, true },
+        { "\033[0 q", WSAP_VTCORE_CURSOR_UNDERLINE, false },
+        { "\033[2 q", WSAP_VTCORE_CURSOR_BLOCK, false },
+        { "\033[ q", WSAP_VTCORE_CURSOR_UNDERLINE, false },
+        { "\033[1 q", WSAP_VTCORE_CURSOR_BLOCK, true },
+        { "\033[!p", WSAP_VTCORE_CURSOR_UNDERLINE, false },
+    };
+    for (size_t i = 0; i < sizeof(decscusr_steady) / sizeof(decscusr_steady[0]); i++) {
+        write_seq(t, decscusr_steady[i].seq);
+        struct wsap_vtcore_cursor cur = wsap_vtcore_cursor(t);
+        assert(cur.style == decscusr_steady[i].style && cur.blink == decscusr_steady[i].blink);
+    }
 
     /* Steady default cursor blinks only while mode 12 is set; alternate screen
      * saves and restores mode 12, and DECSTR clears it. */

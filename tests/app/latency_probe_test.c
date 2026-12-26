@@ -68,10 +68,12 @@ struct reporter {
 };
 
 struct reporter_pool {
-    _Atomic uint64_t epoch;
-    _Atomic int ready;
-    _Atomic int done;
-    _Atomic bool stop;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    uint64_t epoch;
+    int ready;
+    int done;
+    bool stop;
     struct reporter items[REPORTERS];
 };
 
@@ -86,22 +88,28 @@ static void *report(void *ud)
     struct reporter_pool *pool = arg->pool;
     uint64_t seen = 0;
     for (;;) {
-        uint64_t cur;
-        while ((cur = atomic_load_explicit(&pool->epoch, memory_order_acquire)) == seen) {
-            if (atomic_load_explicit(&pool->stop, memory_order_acquire)) {
-                return NULL;
-            }
-            sched_yield();
+        pthread_mutex_lock(&pool->mu);
+        while (pool->epoch == seen && !pool->stop)
+            pthread_cond_wait(&pool->cv, &pool->mu);
+        if (pool->stop) {
+            pthread_mutex_unlock(&pool->mu);
+            return NULL;
         }
-        seen = cur;
+        seen = pool->epoch;
         struct reporter r = pool->items[arg->index];
-        atomic_fetch_add_explicit(&pool->ready, 1, memory_order_acq_rel);
-        while (atomic_load_explicit(&pool->ready, memory_order_acquire) < REPORTERS) {
-            sched_yield();
-        }
+        if (++pool->ready == REPORTERS)
+            pthread_cond_broadcast(&pool->cv);
+        while (pool->ready < REPORTERS && !pool->stop)
+            pthread_cond_wait(&pool->cv, &pool->mu);
+        pthread_mutex_unlock(&pool->mu);
+
         wsap_latency_probe_presented(r.sample, r.presented_ns, r.presented_ns + 1000u,
                                      r.refresh_ns, r.flags);
-        atomic_fetch_add_explicit(&pool->done, 1, memory_order_release);
+
+        pthread_mutex_lock(&pool->mu);
+        if (++pool->done == REPORTERS)
+            pthread_cond_broadcast(&pool->cv);
+        pthread_mutex_unlock(&pool->mu);
     }
 }
 
@@ -120,7 +128,10 @@ static bool record_of(const wsap_latency_probe_shm *p, const struct reporter *re
 
 static void concurrent_reporters(wsap_latency_probe_shm *p)
 {
-    struct reporter_pool pool = {0};
+    struct reporter_pool pool = {
+        .mu = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+    };
     struct reporter_arg args[REPORTERS];
     pthread_t threads[REPORTERS];
     for (int i = 0; i < REPORTERS; i++) {
@@ -137,6 +148,7 @@ static void concurrent_reporters(wsap_latency_probe_shm *p)
         p->presentation_received_ns = 0;
         p->presentation_refresh_ns = 0;
         p->presentation_flags = 0;
+        pthread_mutex_lock(&pool.mu);
         for (int i = 0; i < REPORTERS; i++) {
             pool.items[i] = (struct reporter){
                 .sample = id,
@@ -145,9 +157,11 @@ static void concurrent_reporters(wsap_latency_probe_shm *p)
                 .flags = (i % 2) ? 0u : WSAP_LATENCY_PRESENTATION_VSYNC,
             };
         }
-        atomic_store_explicit(&pool.ready, 0, memory_order_relaxed);
-        atomic_store_explicit(&pool.done, 0, memory_order_relaxed);
-        atomic_store_explicit(&pool.epoch, round + 1u, memory_order_release);
+        pool.ready = 0;
+        pool.done = 0;
+        pool.epoch = round + 1u;
+        pthread_cond_broadcast(&pool.cv);
+        pthread_mutex_unlock(&pool.mu);
 
         for (uint64_t deadline = wui_tk_time_now_ns() + 5000000000ull;
              wui_tk_time_now_ns() < deadline &&
@@ -156,32 +170,39 @@ static void concurrent_reporters(wsap_latency_probe_shm *p)
         }
         assert(wsap_latency_probe_shm_presented(p) == id);
         assert(record_of(p, pool.items));
-        for (uint64_t deadline = wui_tk_time_now_ns() + 5000000000ull;
-             wui_tk_time_now_ns() < deadline &&
-             atomic_load_explicit(&pool.done, memory_order_acquire) < REPORTERS;) {
-            sched_yield();
-        }
-        assert(atomic_load_explicit(&pool.done, memory_order_acquire) == REPORTERS);
+
+        pthread_mutex_lock(&pool.mu);
+        while (pool.done < REPORTERS)
+            pthread_cond_wait(&pool.cv, &pool.mu);
+        pthread_mutex_unlock(&pool.mu);
+
         assert(record_of(p, pool.items));
         uint64_t taken = p->presentation_ns;
         wsap_latency_probe_presented(id, 7000000, 7001000, 1000000, 0);
         assert(p->presentation_ns == taken);
     }
 
-    atomic_store_explicit(&pool.stop, true, memory_order_release);
+    pthread_mutex_lock(&pool.mu);
+    pool.stop = true;
+    pthread_cond_broadcast(&pool.cv);
+    pthread_mutex_unlock(&pool.mu);
     for (int i = 0; i < REPORTERS; i++) {
         assert(pthread_join(threads[i], NULL) == 0);
     }
+    pthread_cond_destroy(&pool.cv);
+    pthread_mutex_destroy(&pool.mu);
 }
 
 struct late_pool {
     wsap_latency_probe_shm *p;
-    _Atomic uint64_t epoch;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    uint64_t epoch;
     _Atomic bool stop_round;
-    _Atomic bool stop_all;
+    bool stop_all;
     _Atomic unsigned long calls;
     _Atomic unsigned long reads;
-    _Atomic int done;
+    int done;
     uint64_t old_sample;
     uint64_t cur_sample;
     bool changed;
@@ -200,21 +221,26 @@ static void *report_late(void *ud)
     uint64_t presented_ns = 3000000ull + (unsigned long long)arg->index * 1000u;
     uint64_t seen = 0;
     for (;;) {
-        uint64_t cur;
-        while ((cur = atomic_load_explicit(&pool->epoch, memory_order_acquire)) == seen) {
-            if (atomic_load_explicit(&pool->stop_all, memory_order_acquire)) {
-                return NULL;
-            }
-            sched_yield();
+        pthread_mutex_lock(&pool->mu);
+        while (pool->epoch == seen && !pool->stop_all)
+            pthread_cond_wait(&pool->cv, &pool->mu);
+        if (pool->stop_all) {
+            pthread_mutex_unlock(&pool->mu);
+            return NULL;
         }
-        seen = cur;
+        seen = pool->epoch;
         uint64_t sample = pool->old_sample;
+        pthread_mutex_unlock(&pool->mu);
+
         while (!atomic_load_explicit(&pool->stop_round, memory_order_acquire)) {
             wsap_latency_probe_presented(sample, presented_ns, presented_ns + 1000u,
                                          8333333u, 0u);
             atomic_fetch_add_explicit(&pool->calls, 1, memory_order_relaxed);
         }
-        atomic_fetch_add_explicit(&pool->done, 1, memory_order_release);
+        pthread_mutex_lock(&pool->mu);
+        if (++pool->done == REPORTERS + 1)
+            pthread_cond_broadcast(&pool->cv);
+        pthread_mutex_unlock(&pool->mu);
     }
 }
 
@@ -223,15 +249,17 @@ static void *read_record(void *ud)
     struct late_pool *pool = ud;
     uint64_t seen = 0;
     for (;;) {
-        uint64_t cur;
-        while ((cur = atomic_load_explicit(&pool->epoch, memory_order_acquire)) == seen) {
-            if (atomic_load_explicit(&pool->stop_all, memory_order_acquire)) {
-                return NULL;
-            }
-            sched_yield();
+        pthread_mutex_lock(&pool->mu);
+        while (pool->epoch == seen && !pool->stop_all)
+            pthread_cond_wait(&pool->cv, &pool->mu);
+        if (pool->stop_all) {
+            pthread_mutex_unlock(&pool->mu);
+            return NULL;
         }
-        seen = cur;
+        seen = pool->epoch;
         uint64_t sample = pool->cur_sample;
+        pthread_mutex_unlock(&pool->mu);
+
         bool saw_cur = false;
         while (!atomic_load_explicit(&pool->stop_round, memory_order_acquire)) {
             uint64_t id = wsap_latency_probe_shm_presented(pool->p);
@@ -250,13 +278,20 @@ static void *read_record(void *ud)
                 pool->changed = true;
             }
         }
-        atomic_fetch_add_explicit(&pool->done, 1, memory_order_release);
+        pthread_mutex_lock(&pool->mu);
+        if (++pool->done == REPORTERS + 1)
+            pthread_cond_broadcast(&pool->cv);
+        pthread_mutex_unlock(&pool->mu);
     }
 }
 
 static void late_reports_across_requests(wsap_latency_probe_shm *p)
 {
-    struct late_pool pool = { .p = p };
+    struct late_pool pool = {
+        .p = p,
+        .mu = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+    };
     struct late_arg args[REPORTERS];
     pthread_t threads[REPORTERS];
     pthread_t reader_thread;
@@ -274,15 +309,18 @@ static void late_reports_across_requests(wsap_latency_probe_shm *p)
         wsap_latency_probe_presented(old, 2000000u, 2001000u, 8333333u, 0u);
         assert(wsap_latency_probe_shm_presented(p) == old);
 
+        pthread_mutex_lock(&pool.mu);
         pool.old_sample = old;
         pool.cur_sample = cur;
         pool.changed = false;
         pool.regressed = false;
         atomic_store_explicit(&pool.calls, 0, memory_order_relaxed);
         atomic_store_explicit(&pool.reads, 0, memory_order_relaxed);
-        atomic_store_explicit(&pool.done, 0, memory_order_relaxed);
+        pool.done = 0;
         atomic_store_explicit(&pool.stop_round, false, memory_order_relaxed);
-        atomic_store_explicit(&pool.epoch, (uint64_t)round + 1u, memory_order_release);
+        pool.epoch = (uint64_t)round + 1u;
+        pthread_cond_broadcast(&pool.cv);
+        pthread_mutex_unlock(&pool.mu);
 
         for (uint64_t deadline = wui_tk_time_now_ns() + 2000000000ull;
              wui_tk_time_now_ns() < deadline &&
@@ -301,12 +339,10 @@ static void late_reports_across_requests(wsap_latency_probe_shm *p)
         }
 
         atomic_store_explicit(&pool.stop_round, true, memory_order_release);
-        for (uint64_t deadline = wui_tk_time_now_ns() + 5000000000ull;
-             wui_tk_time_now_ns() < deadline &&
-             atomic_load_explicit(&pool.done, memory_order_acquire) < REPORTERS + 1;) {
-            sched_yield();
-        }
-        assert(atomic_load_explicit(&pool.done, memory_order_acquire) == REPORTERS + 1);
+        pthread_mutex_lock(&pool.mu);
+        while (pool.done < REPORTERS + 1)
+            pthread_cond_wait(&pool.cv, &pool.mu);
+        pthread_mutex_unlock(&pool.mu);
         assert(!pool.changed);
         assert(!pool.regressed);
         assert(atomic_load_explicit(&pool.reads, memory_order_acquire) > 0);
@@ -314,11 +350,16 @@ static void late_reports_across_requests(wsap_latency_probe_shm *p)
                             WSAP_LATENCY_PRESENTATION_VSYNC);
     }
 
-    atomic_store_explicit(&pool.stop_all, true, memory_order_release);
+    pthread_mutex_lock(&pool.mu);
+    pool.stop_all = true;
+    pthread_cond_broadcast(&pool.cv);
+    pthread_mutex_unlock(&pool.mu);
     for (int i = 0; i < REPORTERS; i++) {
         assert(pthread_join(threads[i], NULL) == 0);
     }
     assert(pthread_join(reader_thread, NULL) == 0);
+    pthread_cond_destroy(&pool.cv);
+    pthread_mutex_destroy(&pool.mu);
 }
 
 int main(void)

@@ -8,26 +8,24 @@
 
 #define VIEW_TEXT_CAP 256
 
-static void view_row_text(struct wsap_vtcore *t, int row, char *buf, size_t cap)
-{
-    tt_snapshot_row_text(tt_snapshot_for(t), row, buf, cap);
-}
-
 static bool view_row_is(struct wsap_vtcore *t, int row, const char *want)
 {
-    char got[VIEW_TEXT_CAP];
-    view_row_text(t, row, got, sizeof(got));
-    return !strcmp(got, want);
+    return tt_row_eq(t, row, want);
 }
 
 static void assert_view_rows_equal(struct wsap_vtcore *t, struct wsap_vtcore *want)
 {
+    struct wsap_vtcore_snapshot *sa = wsap_vtcore_snapshot_new();
+    struct wsap_vtcore_snapshot *sb = wsap_vtcore_snapshot_new();
+    assert(sa && sb && wsap_vtcore_snapshot_update(sa, t) && wsap_vtcore_snapshot_update(sb, want));
     for (int row = 0; row < tt_rows(t); row++) {
         char got[VIEW_TEXT_CAP], expect[VIEW_TEXT_CAP];
-        view_row_text(t, row, got, sizeof(got));
-        view_row_text(want, row, expect, sizeof(expect));
+        tt_snapshot_row_text(sa, row, got, sizeof(got));
+        tt_snapshot_row_text(sb, row, expect, sizeof(expect));
         assert(!strcmp(got, expect));
     }
+    wsap_vtcore_snapshot_free(sa);
+    wsap_vtcore_snapshot_free(sb);
 }
 
 static void assert_offset_agrees(struct wsap_vtcore *t)

@@ -14,6 +14,7 @@
 #include "app/tabs/tabs.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include <wui_tk/color.h>
 #include <wui_tk/css.h>
 #include <wui_tk/geom.h>
@@ -111,13 +112,8 @@ static uint64_t quit_loop(void *ud, uint64_t id, uint64_t interval_ns)
     return 0;
 }
 
-static void capture_survives_next_build_test(void)
+static void capture_survives_next_build_test(wui_tk_yasl_window *w)
 {
-    struct test_app ta;
-    test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
-    wui_tk_yasl_window *w = test_terminal_window(ta.app);
-    assert(w && app_tabs_new(w));
-    test_window_set_scale(w, (wui_tk_vec2i){ .x = 800, .y = 600 });
     wui_tk_yasl_debug_toggle_overlay(w);
 
     wui_tk_scene *scene = wui_tk_yasl_ui_scene_scratch(w);
@@ -134,21 +130,22 @@ static void capture_survives_next_build_test(void)
     assert(after && !strcmp(before, after));
     free(before);
     free(after);
-
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&ta);
+    wui_tk_yasl_debug_toggle_overlay(w);
 }
 
 int main(void)
 {
-    /* Keep this test on its own app: closing the only window triggers
-     * host_empty(), which quits that app's event loop. */
-    capture_survives_next_build_test();
-
-    char dir[] = "/tmp/wsap-debug-test-XXXXXX";
-    assert(mkdtemp(dir));
-    char path[128];
-    snprintf(path, sizeof(path), "%s/sock", dir);
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char dir[sizeof(path) - 6];
+    const char *base = test_temp_dir_root();
+    /* AF_UNIX sun_path is 108 bytes; fall back to cwd when TMPDIR is too long. */
+    if (strlen(base) + sizeof("/wsap-dbg-XXXXXX/sock") > sizeof(path))
+        base = ".";
+    int dn = snprintf(dir, sizeof(dir), "%s/wsap-dbg-XXXXXX", base);
+    assert(dn > 0 && (size_t)dn < sizeof(dir));
+    assert(mkdtemp(dir) != NULL);
+    int pn = snprintf(path, sizeof(path), "%s/sock", dir);
+    assert(pn > 0 && (size_t)pn < sizeof(path));
 
     struct test_app ta;
     test_app_init(&ta, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 600 });
@@ -159,6 +156,8 @@ int main(void)
     assert(w && app_tabs_new(w) && app_tabs_new(w));
     test_window_set_scale(w, (wui_tk_vec2i){ .x = 800, .y = 600 });
     wui_tk_surface_tick(wui_tk_yasl_ui_surface(w), wui_tk_yasl_window_frame_time_ms(w) + 100000);
+
+    capture_survives_next_build_test(w);
 
     wui_tk_yasl_debug_set_hooks(&(wui_tk_yasl_debug_hooks){ .option_set = record_option });
     assert(wui_tk_yasl_debug_server_start(loop, windows, path));
@@ -171,7 +170,7 @@ int main(void)
     c.loop = loop;
     c.fd = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    memcpy(addr.sun_path, path, (size_t)pn + 1);
     assert(connect(c.fd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
 
     exchange(&c, "windows\ntree --depth 2\nbogus\nwidget tabbar\n", 4);
@@ -211,8 +210,8 @@ int main(void)
 
     close(c.fd);
     bool fired = false;
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(20), mark_fired, &fired) != 0);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(40), quit_loop, loop) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(2), mark_fired, &fired) != 0);
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5), quit_loop, loop) != 0);
     assert(yasl_loop_run(loop) == 0);
     assert(fired);
 

@@ -11,15 +11,22 @@ have_cxx=true
 command -v "${cxx[0]}" >/dev/null || have_cxx=false
 
 status=0
+pids=()
 
 check() {
     local label=$1 src
     src=$(cat)
-    printf '%s\n' "$src" | "${cc[@]}" -std=c11 -Wall -Wextra -Wpedantic -Werror \
-        -Iinclude -x c -fsyntax-only - || { echo "$label: not valid C11" >&2; status=1; }
+    (
+        printf '%s\n' "$src" | "${cc[@]}" -std=c11 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude -x c -fsyntax-only - || { echo "$label: not valid C11" >&2; exit 1; }
+    ) &
+    pids+=($!)
     $have_cxx || return 0
-    printf '%s\n' "$src" | "${cxx[@]}" -std=c++17 -Wall -Wextra -Wpedantic -Werror \
-        -Iinclude -x c++ -fsyntax-only - || { echo "$label: not valid C++" >&2; status=1; }
+    (
+        printf '%s\n' "$src" | "${cxx[@]}" -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude -x c++ -fsyntax-only - || { echo "$label: not valid C++" >&2; exit 1; }
+    ) &
+    pids+=($!)
 }
 
 check wsap_vtcore.h <<'EOF'
@@ -64,6 +71,9 @@ int host_use(void)
     return in_ranges + unicode_width(1) + UTF8_ACCEPT + GRAPHEME_MAX_LEN;
 }
 EOF
+for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+done
 (( status == 0 )) || exit 1
 # Meson reports exit 77 as a skip. Do not pass without the C++ check.
 $have_cxx || { echo "no C++ compiler; set CXX to check the headers as C++" >&2; exit 77; }

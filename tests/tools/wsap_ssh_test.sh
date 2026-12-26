@@ -32,8 +32,19 @@ chmod +x "$dir/root/tic" "$dir/root/tput"
 # emulates the remote host behavior selected by $HOST_KIND.
 cat >"$dir/bin/ssh" <<'EOF'
 #!/bin/sh
-{ printf 'TERM=%s' "$TERM"; for arg do printf ' [%s]' "$arg"; done; } | tr '\n' '~' >>"$LOG"
-echo >>"$LOG"
+_nl='
+'
+case "$TERM$*" in
+    *"$_nl"*)
+        { printf 'TERM=%s' "$TERM"; for arg do printf ' [%s]' "$arg"; done; } | tr '\n' '~' >>"$LOG"
+        echo >>"$LOG"
+        ;;
+    *)
+        _line="TERM=$TERM"
+        for arg do _line="$_line [$arg]"; done
+        printf '%s\n' "$_line" >>"$LOG"
+        ;;
+esac
 if [ "$1" = -G ]; then
     [ -n "$CONFIG" ] || exit 255
     printf '%s\n' "$CONFIG"
@@ -53,7 +64,9 @@ case $HOST_KIND in
     refused) echo wsap-ssh:connected; echo "exec request failed on channel 0" >&2; exit 255 ;;
     shared) echo "Session open refused by peer" >&2; exit 255 ;;
     down) echo "ssh: connect to host box port 22: Connection refused" >&2; exit 255 ;;
-    hang) echo wsap-ssh:connected; trap 'exit 255' INT; sleep 5 & wait ;;
+    # Close stdout on sleep so the command substitution pipe closes immediately
+    # when the INT trap kills the sleep process and exits 255.
+    hang) echo wsap-ssh:connected; trap 'kill $pid 2>/dev/null; exit 255' INT; sleep 5 >/dev/null 2>&1 & pid=$!; : >"$DIR/hang-ready"; wait ;;
 esac
 EOF
 chmod +x "$dir/bin/ssh"
@@ -82,7 +95,7 @@ main='[-o] [SendEnv=COLORTERM TERM_PROGRAM]'
 
 # Restores a reachable host without the entry and clears the local cache.
 reset() {
-    rm -rf "$REMOTE" "$XDG_CACHE_HOME" "$dir/header"
+    rm -rf "$REMOTE" "$XDG_CACHE_HOME" "$dir/header" "$dir/hang-ready"
     mkdir "$REMOTE"
     CONFIG=$interactive HOST_KIND=normal STATUS=0 LOGIN_SHELL=sh
 }
@@ -92,10 +105,17 @@ run() {
     : >"$LOG"
     out=$(printf 'input' | $runner "$wrapper" "$@" 2>"$dir/err")
     status=$?
-    err=$(cat "$dir/err")
-    calls=$(wc -l <"$LOG" | tr -d ' ')
-    setup=$(sed -n 2p "$LOG")
-    last=$(tail -n 1 "$LOG")
+    if [ -s "$dir/err" ]; then
+        err=$(cat "$dir/err")
+    else
+        err=''
+    fi
+    calls=0 setup='' last=''
+    while IFS= read -r _line; do
+        calls=$((calls + 1))
+        [ "$calls" = 2 ] && setup=$_line
+        last=$_line
+    done <"$LOG"
 }
 
 check() {
@@ -118,7 +138,13 @@ check_plain() {
 }
 
 check_session() {
-    check "$1: TERM" "$2" "$(expr "$last" : 'TERM=\([^ ]*\)')"
+    _term=${last#TERM=}
+    if [ "$_term" != "$last" ]; then
+        _term=${_term%% *}
+    else
+        _term=''
+    fi
+    check "$1: TERM" "$2" "$_term"
     check "$1: calls" "$3" "$calls"
     check "$1: status" "$4" "$status"
 }
@@ -162,6 +188,7 @@ requesttty auto
 remotecommand uptime"
 check_plain "RemoteCommand without a terminal" 2 box
 
+expected_entry=$(infocmp -x wsap_term-test | sed 1,2d)
 for shell in sh bash dash ksh zsh 'fish --no-config' tcsh csh; do
     command -v ${shell%% *} >/dev/null 2>&1 || continue
     reset
@@ -170,7 +197,7 @@ for shell in sh bash dash ksh zsh 'fish --no-config' tcsh csh; do
     check_session "first session, $shell" "$default_term" 3 0
     check "session arguments, $shell" "TERM=$default_term $main [box]" "$last"
     check "session streams, $shell" "input" "$out"
-    check "installed entry, $shell" "$(infocmp -x wsap_term-test | sed 1,2d)" \
+    check "installed entry, $shell" "$expected_entry" \
         "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
     check "files on the host, $shell" "$REMOTE/.terminfo/x/$default_term" \
         "$(find "$REMOTE/.terminfo" -type f 2>/dev/null)"
@@ -256,23 +283,28 @@ case $setup in
 esac
 check "session with a command" "TERM=$default_term $main [-4] [box] [-p] [22] [-tt] [--] [a  b] [] [*] [it's] [x~y]" "$last"
 
+has_substr() {
+    case $1 in *"$2"*) echo 1 ;; *) echo 0 ;; esac
+}
+
 reset
 run box
-check "setup without RemoteCommand and master" 0 "$(echo "$setup" | grep -c 'RemoteCommand=\|-Snone')"
-check "setup without port forwards" 1 "$(echo "$setup" | grep -c '\[ClearAllForwardings=yes\]')"
-check "limit for a silent host" 1 "$(echo "$setup" | grep -c '\[-oServerAliveCountMax=0\]')"
+case $setup in *RemoteCommand=* | *-Snone*) _has=1 ;; *) _has=0 ;; esac
+check "setup without RemoteCommand and master" 0 "$_has"
+check "setup without port forwards" 1 "$(has_substr "$setup" "[ClearAllForwardings=yes]")"
+check "limit for a silent host" 1 "$(has_substr "$setup" "[-oServerAliveCountMax=0]")"
 reset
 CONFIG="$interactive
 controlpath $dir/runtime/none"
 run box
-check "no limit for a shared connection" 0 "$(echo "$setup" | grep -c 'ServerAlive')"
+check "no limit for a shared connection" 0 "$(has_substr "$setup" "ServerAlive")"
 for line in "remotecommand uptime:-oRemoteCommand=none" "controlmaster true:-Snone" "controlmaster ask:-Snone" \
     "permitlocalcommand yes:-Snone"; do
     reset
     CONFIG="$interactive
 ${line%%:*}"
     run box
-    check "setup for ${line%%:*}" 1 "$(echo "$setup" | grep -c -e "\[${line#*:}\]")"
+    check "setup for ${line%%:*}" 1 "$(has_substr "$setup" "[${line#*:}]")"
     check_session "${line%%:*}" "$default_term" 3 0
 done
 
@@ -369,13 +401,13 @@ p = subprocess.Popen(
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
 )
+ready = os.path.join(os.environ["DIR"], "hang-ready")
 deadline = time.monotonic() + 5.0
-while p.poll() is None and open(os.environ["LOG"]).read().count("TERM=") < 2:
+while p.poll() is None and not os.path.exists(ready):
     if time.monotonic() >= deadline:
         break
-    time.sleep(0.05)
+    time.sleep(0.01)
 if p.poll() is None:
-    time.sleep(0.3)
     try:
         os.killpg(p.pid, signal.SIGINT)
     except ProcessLookupError:

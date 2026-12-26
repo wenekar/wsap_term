@@ -198,10 +198,10 @@ static int live_thread_count(void)
 /* A joined thread can stay in /proc for a short time. */
 static bool thread_count_settles(int want)
 {
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 2000; i++) {
         if (live_thread_count() == want)
             return true;
-        nanosleep(&(struct timespec){ .tv_nsec = 10 * 1000 * 1000 }, NULL);
+        nanosleep(&(struct timespec){ .tv_nsec = 1000 * 1000 }, NULL);
     }
     return false;
 }
@@ -213,22 +213,24 @@ static bool thread_count_settles(int want)
  */
 static bool thread_count_grows(int base)
 {
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 2000; i++) {
         if (live_thread_count() > base)
             return true;
-        nanosleep(&(struct timespec){ .tv_nsec = 10 * 1000 * 1000 }, NULL);
+        nanosleep(&(struct timespec){ .tv_nsec = 1000 * 1000 }, NULL);
     }
     return false;
 }
 
 /*
  * The thread count after the joined threads of earlier tests leave /proc.
- * The count only goes down while they leave, so it is settled when it
- * stays the same for 100 ms.
+ * Because readdir("/proc/self/task") always includes ".", "..", and the main
+ * thread, a count of 3 cannot drop further and is already settled.
  */
 static int settled_thread_count(void)
 {
     int n = live_thread_count();
+    if (n <= 3)
+        return n;
     for (int same = 0, i = 0; same < 10 && i < 300; i++) {
         nanosleep(&(struct timespec){ .tv_nsec = 10 * 1000 * 1000 }, NULL);
         int now = live_thread_count();

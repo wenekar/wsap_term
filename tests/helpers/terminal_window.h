@@ -8,6 +8,8 @@
 #include <wui_tk/css.h>
 #include <wui_tk/geom.h>
 #include <wui_tk/host_yasl.h>
+#include <wui_tk/host_yasl_testing.h>
+#include <wui_tk/input.h>
 #include <wui_tk/look.h>
 #include <wui_tk/view.h>
 #include "app/app.h"
@@ -97,6 +99,16 @@ static inline wui_tk_rect2i test_tabbar_part_rect(wui_tk_yasl_window *w,
     wui_tk_debug_parts_free(&parts);
     assert(found);
     return rect;
+}
+
+static inline void test_drain_native_queue(wui_tk_yasl_window *w)
+{
+    wui_tk_input_event input;
+    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
+    while (wui_tk_input_queue_take(q, &input)) {
+        wui_tk_yasl_ui_test_route(w, &input);
+        wui_tk_input_event_release(&input);
+    }
 }
 
 #endif

@@ -9,7 +9,9 @@
 #include <unistd.h>
 
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "terminal/internal.h"
 #include <wui_tk/geom.h>
@@ -17,15 +19,6 @@
 #include <wui_tk/host_yasl_testing.h>
 #include <wui_tk/input.h>
 #include <yasl/yasl.h>
-
-static void write_file(const char *path, const char *content)
-{
-    FILE *f = fopen(path, "w");
-    assert(f);
-    int written = fputs(content, f);
-    int closed = fclose(f);
-    assert(written >= 0 && closed == 0);
-}
 
 static wui_tk_command_id lookup(wui_tk_yasl_window *w, uint32_t codepoint)
 {
@@ -67,9 +60,10 @@ static void expect_bytes(int fd, const char *want, const char *what)
  * after an edit and before the reload has the keymap of the open windows. */
 static void test_reload_reaches_open_windows(const char *dir)
 {
-    char path[128];
-    snprintf(path, sizeof(path), "%s/input.conf", dir);
-    write_file(path, "ctrl+k = new_tab\n");
+    char path[PATH_MAX + 32];
+    int pn = snprintf(path, sizeof(path), "%s/input.conf", dir);
+    assert(pn > 0 && (size_t)pn < sizeof(path));
+    test_write_text_file(path, "ctrl+k = new_tab\n");
     assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
     wui_tk_input_config_init(NULL);
 
@@ -83,7 +77,7 @@ static void test_reload_reaches_open_windows(const char *dir)
 
     /* The file changes, and no reload runs yet. A new window gets the same
      * keymap as the open windows. */
-    write_file(path, "ctrl+j = new_tab\n");
+    test_write_text_file(path, "ctrl+j = new_tab\n");
     wui_tk_yasl_window *three = test_terminal_window(t.app);
     assert(three);
     if (lookup(three, 'k') != WUI_TK_COMMAND_NEW_TAB ||
@@ -165,14 +159,28 @@ static int send_key(wui_tk_yasl_window *w, enum yasl_key code, unsigned mods,
     return drain(w, id);
 }
 
+static bool f7_bound(wui_tk_yasl_window *w)
+{
+    wui_tk_input_key_event ev = { .key = WUI_TK_INPUT_KEY_F7 };
+    return wui_tk_keymap_lookup(wui_tk_yasl_window_keymap(w), &ev) !=
+           WUI_TK_COMMAND_NONE;
+}
+
+static void f7(wui_tk_yasl_window *w, unsigned action)
+{
+    send_key(w, YASL_KEY_F7, 0, 0, NULL, action, 0);
+}
+
 /* A reload while a bound chord is down does not change the route of that
  * key. Its repeats keep running the command, and the shell gets no text and
- * no release. */
-static void test_held_chord_across_reload(const char *dir)
+ * no release. Conversely, an unbound key pressed before a reload that binds it
+ * still delivers its release to the shell. */
+static void test_held_keys_across_reload(const char *dir)
 {
-    char path[128];
-    snprintf(path, sizeof(path), "%s/held.conf", dir);
-    write_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+k = new_tab\n");
+    char path[PATH_MAX + 32];
+    int pn = snprintf(path, sizeof(path), "%s/held.conf", dir);
+    assert(pn > 0 && (size_t)pn < sizeof(path));
+    test_write_text_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+k = new_tab\n");
     assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
     wui_tk_input_config_init(NULL);
 
@@ -183,15 +191,12 @@ static void test_held_chord_across_reload(const char *dir)
     assert(w && app_tabs_new(w));
     struct session *session = terminal_session(app_tabs_active(w));
     int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+    test_session_bind_pipe(session, fds);
 
     /* The text chord alt+8 types '[' on a TR-Q layout. */
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_PRESS,
                     WUI_TK_COMMAND_SCROLL_DOWN) == 1);
-    write_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+j = new_tab\n");
+    test_write_text_file(path, "alt+8 = scroll_down\nf6 = scroll_up\nctrl+j = new_tab\n");
     reload_until(t.app, w, 'j', WUI_TK_COMMAND_NEW_TAB);
     assert(send_key(w, YASL_KEY_8, YASL_MOD_ALT, '8', "[", YASL_KEY_REPEAT,
                     WUI_TK_COMMAND_SCROLL_DOWN) == 1);
@@ -206,59 +211,19 @@ static void test_held_chord_across_reload(const char *dir)
     assert(wsap_vtcore_feed(session->term, "\033[>2u", 5, 0));
     assert(send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_PRESS,
                     WUI_TK_COMMAND_SCROLL_UP) == 1);
-    write_file(path, "ctrl+k = new_tab\n");
+    test_write_text_file(path, "ctrl+k = new_tab\n");
     reload_until(t.app, w, 'k', WUI_TK_COMMAND_NEW_TAB);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_REPEAT, 0);
     send_key(w, YASL_KEY_F6, 0, 0, NULL, YASL_KEY_RELEASE, 0);
     expect_bytes(fds[0], "", "the shell got no byte for F6");
 
-    wui_tk_yasl_window_close(w);
-    test_app_fini(&t);
-    close(fds[0]);
-    unsetenv("WUI_TK_INPUT_CONFIG");
-}
-
-static bool f7_bound(wui_tk_yasl_window *w)
-{
-    wui_tk_input_key_event ev = { .key = WUI_TK_INPUT_KEY_F7 };
-    return wui_tk_keymap_lookup(wui_tk_yasl_window_keymap(w), &ev) !=
-           WUI_TK_COMMAND_NONE;
-}
-
-static void f7(wui_tk_yasl_window *w, unsigned action)
-{
-    send_key(w, YASL_KEY_F7, 0, 0, NULL, action, 0);
-}
-
-/* F7 goes down unbound, so the shell gets the press. A reload binds F7
- * while it is held. The shell still gets the release, so it sees no stuck
- * key. The next press belongs to the binding. */
-static void test_reload_keeps_held_key(const char *dir)
-{
-    char path[128];
-    snprintf(path, sizeof(path), "%s/input.conf", dir);
-    write_file(path, "ctrl+k = new_tab\n");
-    assert(setenv("WUI_TK_INPUT_CONFIG", path, 1) == 0);
-    wui_tk_input_config_init(NULL);
-
-    struct test_app t;
-    test_app_init(&t, "/bin/cat", (wui_tk_vec2i){ .x = 640, .y = 400 });
-    wui_tk_yasl_window *w = test_terminal_window(t.app);
-    assert(w && app_tabs_new(w));
-    struct session *s = terminal_session(app_tabs_active(w));
-    int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&s->input_writer, s->loop, fds[1]));
-    /* The kitty mode that reports releases. */
-    assert(wsap_vtcore_feed(s->term, "\033[>2u", 5, 0));
+    /* F7 goes down unbound, so the shell gets the press. A reload binds F7
+     * while it is held. The shell still gets the release, so it sees no stuck
+     * key. The next press belongs to the binding. */
     assert(!f7_bound(w));
-
     f7(w, YASL_KEY_PRESS);
     expect_bytes(fds[0], "\033[18;1~", "the shell gets the F7 press");
-    write_file(path, "f7 = scroll_up\n");
-    assert(app_watch_signals(t.app));
+    test_write_text_file(path, "f7 = scroll_up\n");
     raise(SIGUSR1);
     uint64_t deadline = yasl_time_ns() + 2000000000ull;
     while (!f7_bound(w) && yasl_time_ns() < deadline)
@@ -281,14 +246,11 @@ static void test_reload_keeps_held_key(const char *dir)
 
 int main(void)
 {
-    char dir[] = "/tmp/wsap-input-reload-XXXXXX";
-    assert(mkdtemp(dir));
+    char dir[PATH_MAX];
+    test_make_temp_dir(dir, sizeof(dir), "wsap-input-reload");
     test_reload_reaches_open_windows(dir);
-    test_held_chord_across_reload(dir);
-    test_reload_keeps_held_key(dir);
-    char cleanup[160];
-    snprintf(cleanup, sizeof(cleanup), "rm -rf '%s'", dir);
-    assert(system(cleanup) == 0);
+    test_held_keys_across_reload(dir);
+    test_remove_tree(dir);
     puts("PASS: SIGUSR1 reloads input.conf in every open window");
     return 0;
 }

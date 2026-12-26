@@ -20,12 +20,7 @@ static struct wsap_vtcore_snapshot *frame;
 static const char *row(int y)
 {
     static char text[256];
-    const struct wsap_vtcore_view *v = wsap_vtcore_snapshot_view(frame);
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(frame, y);
-    int n = 0;
-    for (int x = 0; x < v->size.x; x++) text[n++] = cells[x].text ? (char)cells[x].text : ' ';
-    while (n && text[n - 1] == ' ') n--;
-    text[n] = 0;
+    tt_snapshot_row_text(frame, y, text, sizeof(text));
     return text;
 }
 

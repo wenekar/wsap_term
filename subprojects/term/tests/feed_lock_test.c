@@ -3,6 +3,19 @@
 #include "wsap_vtcore/wsap_vtcore.h"
 
 #include <assert.h>
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#if defined(__has_feature)
+#if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer) && \
+    !__has_feature(memory_sanitizer)
+#define TEST_USE_MALLOPT 1
+#endif
+#else
+#define TEST_USE_MALLOPT 1
+#endif
+#endif
+#ifdef TEST_USE_MALLOPT
+#include <malloc.h>
+#endif
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -22,6 +35,7 @@ struct feed_state {
     bool started;
     _Atomic int images_seen;
     _Atomic bool feed_done;
+    _Atomic bool lock_acquired;
 };
 
 static enum wsap_vtcore_graphics_result receive_sixel(
@@ -37,8 +51,12 @@ static enum wsap_vtcore_graphics_result receive_sixel(
         pthread_cond_signal(&st->cv);
         pthread_mutex_unlock(&st->mu);
     }
-    struct timespec delay = { .tv_sec = 0, .tv_nsec = 1000000 };
-    nanosleep(&delay, NULL);
+    /* Pause only until the main thread completes its lock probe so passing runs
+     * do not sleep through the remaining commands. */
+    if (!atomic_load_explicit(&st->lock_acquired, memory_order_acquire)) {
+        struct timespec delay = { .tv_sec = 0, .tv_nsec = 1000000 };
+        nanosleep(&delay, NULL);
+    }
     atomic_fetch_add_explicit(&st->images_seen, 1, memory_order_release);
     return WSAP_VTCORE_GRAPHICS_OK;
 }
@@ -53,13 +71,24 @@ static void *feed_worker(void *arg)
 
 int main(void)
 {
-    static const char sixel[] = "\033Pq\"1;1;2896;2896\033\\";
-    size_t one_len = sizeof(sixel) - 1;
-    size_t total_len = one_len * SIXEL_COUNT;
+#ifdef TEST_USE_MALLOPT
+    /* Keep the 260x260 sixel pixel buffer (~270 KiB) in the glibc heap so the
+     * 199 follow-up images do not thrash mmap/munmap under parallel test runs. */
+    mallopt(M_MMAP_THRESHOLD, 1024 * 1024);
+#endif
+    /* Image 0 declares a 2896x2896 raster (~32 MiB) and the remaining images
+     * declare 260x260 (67,600 pixels > 64 KiB FEED_COST_MAX), so all 200 short
+     * sequences fit in <4 KiB and every image triggers a lock yield. */
+    static const char first_sixel[] = "\033Pq\"1;1;2896;2896\033\\";
+    static const char next_sixel[] = "\033Pq\"1;1;260;260\033\\";
+    size_t first_len = sizeof(first_sixel) - 1;
+    size_t next_len = sizeof(next_sixel) - 1;
+    size_t total_len = first_len + next_len * (SIXEL_COUNT - 1);
     char *input = malloc(total_len);
     assert(input);
-    for (int i = 0; i < SIXEL_COUNT; i++)
-        memcpy(input + (size_t)i * one_len, sixel, one_len);
+    memcpy(input, first_sixel, first_len);
+    for (int i = 1; i < SIXEL_COUNT; i++)
+        memcpy(input + first_len + (size_t)(i - 1) * next_len, next_sixel, next_len);
 
     struct wsap_vtcore *term = wsap_vtcore_new(&(struct wsap_vtcore_options){
         .size = { .x = 100, .y = 28 },
@@ -76,6 +105,7 @@ int main(void)
     assert(pthread_cond_init(&st.cv, NULL) == 0);
     atomic_init(&st.images_seen, 0);
     atomic_init(&st.feed_done, false);
+    atomic_init(&st.lock_acquired, false);
 
     wsap_vtcore_set_graphics(term, receive_sixel, &st);
 
@@ -91,6 +121,7 @@ int main(void)
     int seen_on_lock = atomic_load_explicit(&st.images_seen, memory_order_acquire);
     bool done_on_lock = atomic_load_explicit(&st.feed_done, memory_order_acquire);
     wsap_vtcore_unlock(term);
+    atomic_store_explicit(&st.lock_acquired, true, memory_order_release);
 
     assert(pthread_join(worker, NULL) == 0);
     assert(atomic_load_explicit(&st.images_seen, memory_order_acquire) == SIXEL_COUNT);

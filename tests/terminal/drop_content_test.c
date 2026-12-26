@@ -10,7 +10,9 @@
 
 #include "app/tabs/tabs.h"
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "helpers/terminal_window.h"
+#include "helpers/test_util.h"
 #include <wui_tk/css.h>
 #include <wui_tk/geom.h>
 #include <wui_tk/host_yasl.h>
@@ -21,15 +23,6 @@
 #include "session/session.h"
 #include "terminal/terminal.h"
 #include "terminal/internal.h"
-
-static void drain(wui_tk_yasl_window *w)
-{
-    wui_tk_input_event input;
-    while (wui_tk_input_queue_take(wui_tk_yasl_window_input_queue(w), &input)) {
-        wui_tk_yasl_ui_test_route(w, &input);
-        wui_tk_input_event_release(&input);
-    }
-}
 
 static void drop(wui_tk_yasl_window *w, const char *mime, const char *data,
                  size_t len, wui_tk_vec2i pos)
@@ -44,7 +37,7 @@ static void drop(wui_tk_yasl_window *w, const char *mime, const char *data,
     };
     snprintf(event.drop.mime, sizeof(event.drop.mime), "%s", mime);
     wui_tk_yasl_window_native_input(w, &event);
-    drain(w);
+    test_drain_native_queue(w);
 }
 
 /* Returns the number of bytes that the terminal wrote, or 0 when none wait. */
@@ -74,13 +67,8 @@ static void expect_text(int fd, const char *value)
 
 int main(void)
 {
-    const char *base = getenv("TMPDIR");
-    if (!base || !base[0])
-        base = ".";
     char runtime[512];
-    int rn = snprintf(runtime, sizeof(runtime), "%s/wsap-drop-test-XXXXXX", base);
-    assert(rn > 0 && (size_t)rn < sizeof(runtime));
-    assert(mkdtemp(runtime));
+    test_make_temp_dir(runtime, sizeof(runtime), "wsap-drop-test");
     assert(setenv("XDG_RUNTIME_DIR", runtime, 1) == 0);
 
     struct test_app app;
@@ -91,10 +79,7 @@ int main(void)
     struct session *session = terminal_session(content);
     assert(session);
     int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop, fds[1]));
+    test_session_bind_pipe(session, fds);
     /* The drop goes to the widget at its own position. The pointer never
      * entered the window, so it sits outside the surface. */
     struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);

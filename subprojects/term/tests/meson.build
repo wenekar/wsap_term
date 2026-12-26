@@ -17,7 +17,10 @@ if cc.get_id() == 'clang'
 endif
 no_preload_env = {'LD_PRELOAD': '', 'DYLD_INSERT_LIBRARIES': ''}
 cc_env = {'CC': ' '.join(cc.cmd_array())}
-test_env = environment(no_preload_env + cc_env + {'NM': nm.full_path()})
+test_env = environment(no_preload_env + cc_env + {
+  'NM': nm.full_path(),
+  'WSAP_VTCORE_TEST_BATCH': '1',
+})
 
 # term-package-test builds and runs native consumers of the installed package.
 # A cross compiler cannot build or run them, so that test gets no CC.
@@ -28,8 +31,17 @@ test_args = {
   'diff-fuzz-test': ['500', '500'],
 }
 test_timeouts = {'model-test': 600}
+test_priorities = {
+  'model-test': 10,
+  'diff-fuzz-test': 10,
+  'write-fuzz-test': 5,
+  'term-test': 5,
+}
 
 # Name, sources, extra suites, and whether the test also runs on the amalgamation.
+# Amalgamation targets cover every public API surface while capping the
+# multi-thousand-seed model-test amalgamation run and omitting non-library or
+# resize-property stress duplicates.
 wsap_vtcore_tests = [
   ['unicode-test', files('unicode/unicode_test.c'), [], false],
   ['term-input-test', files('input_test.c'), [], true],
@@ -39,14 +51,14 @@ wsap_vtcore_tests = [
   ['feed-lock-test', files('feed_lock_test.c'), [], true],
   ['spec-test', files('spec_test.c'), [], true],
   ['model-test', files('model_test.c', 'model.c'), ['isa'], true],
-  ['model-row-test', files('model_row_test.c', 'model.c'), [], true],
+  ['model-row-test', files('model_row_test.c', 'model.c'), [], false],
   ['gstore-test', files('gstore_test.c'), [], false],
   ['hist-test', files('hist_test.c'), [], false],
   ['history-text-test', files('history_text_test.c'), [], true],
   ['row-walk-test', files('row_walk_test.c'), [], false],
   ['snapshot-scroll-arena-test', files('snapshot_scroll_arena_test.c'), [], false],
   ['view-test', files('view_test.c'), [], true],
-  ['resize-property-test', files('resize_property_test.c'), [], true],
+  ['resize-property-test', files('resize_property_test.c'), [], false],
   ['dcs-test', files('dcs_test.c'), [], true],
   ['sync-test', files('sync_test.c'), [], true],
   ['graphics-test', files('graphics_test.c'), [], true],
@@ -56,6 +68,7 @@ wsap_vtcore_tests = [
   ['snapshot-lifetime-test', files('snapshot_lifetime_test.c'), [], true],
   ['color-test', files('color_test.c'), [], false],
 ]
+amalgamation_test_args = {'model-test': ['200']}
 
 wsap_vtcore_test_exes = {}
 foreach entry : wsap_vtcore_tests
@@ -69,6 +82,7 @@ foreach entry : wsap_vtcore_tests
     args: test_args.get(entry[0], []),
     env: test_env,
     suite: ['unit'] + entry[2],
+    priority: test_priorities.get(entry[0], 0),
     timeout: test_timeouts.get(entry[0], 180),
   )
 endforeach
@@ -83,7 +97,9 @@ if host_machine.cpu_family() == 'x86_64' and cc.get_argument_syntax() == 'gcc' a
                     'public-helpers-test', 'write-fuzz-test']
       test(name + '-' + level, wsap_vtcore_test_exes[name], env: level_env,
         args: test_args.get(name, []),
-        suite: ['unit', 'isa'], timeout: test_timeouts.get(name, 180))
+        suite: ['unit', 'isa'],
+        priority: test_priorities.get(name, 0),
+        timeout: test_timeouts.get(name, 180))
     endforeach
   endforeach
 endif
@@ -111,6 +127,7 @@ foreach entry : wsap_vtcore_tests
         link_with: wsap_vtcore_amalgamation_lib,
         dependencies: [m_dep, thread_dep],
         build_by_default: false),
+      args: amalgamation_test_args.get(entry[0], []),
       env: test_env, suite: ['unit', 'amalgamation'],
       timeout: test_timeouts.get(entry[0], 180))
   endif
@@ -172,6 +189,7 @@ test('term-package-test', bash,
   args: [files('package_test.sh'), meson.project_source_root()],
   env: package_test_env,
   suite: 'packaging',
+  priority: 20,
   timeout: 300,
 )
 

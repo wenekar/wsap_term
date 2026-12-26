@@ -30,9 +30,10 @@ int main(void)
     step_until_closed(host);
     wui_tk_yasl_host_reap(host);
 
-    uint64_t end = yasl_time_ns() + 300000000ull;
+    /* Run past the 100 ms visual bell window to verify no timer fires on a closed window. */
+    uint64_t end = yasl_time_ns() + 150000000ull;
     while (yasl_time_ns() < end)
-        assert(yasl_loop_step(host->loop, 20) >= 0);
+        assert(yasl_loop_step(host->loop, 10) >= 0);
 
     test_app_fini(&app);
     return 0;

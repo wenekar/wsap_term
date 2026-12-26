@@ -10,35 +10,13 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 #include <wui_tk/types.h>
 
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id;
-    (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
-}
-
 static bool test_xtversion_name(void)
 {
-    int fds[2];
-    assert(pipe(fds) == 0);
-    for (int i = 0; i < 2; i++) {
-        assert(fcntl(fds[i], F_SETFD, FD_CLOEXEC) == 0);
-        assert(fcntl(fds[i], F_SETFL,
-                     fcntl(fds[i], F_GETFL) | O_NONBLOCK) == 0);
-    }
-
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
 
@@ -47,25 +25,14 @@ static bool test_xtversion_name(void)
         .command = "/bin/cat",
         .grid = { .x = 80, .y = 24 },
     }));
-    assert(session_write_queue_bind(&s.input_writer, loop, fds[1]));
+    int fds[2];
+    test_session_bind_pipe(&s, fds);
 
     static const char query[] = "\033[>q";
     assert(wsap_vtcore_feed(s.term, query, sizeof(query) - 1, 0));
 
     char reply[256];
-    size_t used = 0;
-    while (used + 1 < sizeof(reply)) {
-        ssize_t n = read(fds[0], reply + used, sizeof(reply) - 1 - used);
-        if (n > 0) {
-            used += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        assert(n < 0 && errno == EAGAIN);
-        break;
-    }
-    reply[used] = '\0';
+    size_t used = test_read_nonblock(fds[0], reply, sizeof(reply));
 
     session_fini(&s);
     assert(yasl_loop_destroy(loop) == 0);
@@ -128,7 +95,7 @@ static bool run_clear_title_case(const char *label, const char *command)
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
     assert(yasl_loop_watch_signals(loop, (const int[]){ SIGCHLD }, 1,
-                                   on_signal, NULL) == 0);
+                                   test_session_on_signal, NULL) == 0);
 
     static const struct session_host host = {
         .title = on_title,
@@ -141,7 +108,8 @@ static bool run_clear_title_case(const char *label, const char *command)
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &host, &w);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
 
     session_fini(&s);

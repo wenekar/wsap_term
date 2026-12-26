@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "helpers/accessibility_test.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
@@ -68,43 +69,19 @@ static void feed(struct wsap_vtcore *term, const char *text)
 
 static void feed_lines(struct wsap_vtcore *term, int first, int last)
 {
-    char block[8192];
-    size_t used = 0;
-    for (int i = first; i <= last; i++) {
-        char line[32];
-        int n = snprintf(line, sizeof(line), "cost %06d\n", i);
-        assert(n > 0 && (size_t)n < sizeof(line));
-        if (used + (size_t)n > sizeof(block)) {
-            assert(wsap_vtcore_feed(term, block, used, 0));
-            used = 0;
-        }
-        memcpy(block + used, line, (size_t)n);
-        used += (size_t)n;
-    }
-    if (used)
-        assert(wsap_vtcore_feed(term, block, used, 0));
+    test_a11y_feed_lines(term, "cost", first, last, 6);
 }
 
 static const struct wui_tk_accessibility_node *build_node(
     struct terminal *content, struct wui_tk_accessibility_tree *tree)
 {
-    wui_tk_accessibility_tree_destroy(tree);
-    assert(wui_tk_accessibility_tree_build(&content->view.widget, tree));
-    assert(tree->count > 0);
-    return &tree->nodes[0];
+    return test_a11y_build_node(content, tree);
 }
 
-/* Advances the host frame clock past the text build interval so each build
- * measures the current terminal state rather than an earlier throttled pass. */
 static const struct wui_tk_accessibility_node *build_node_fresh(
     struct cache_fixture *f)
 {
-    wui_tk_yasl_host *host = wui_tk_yasl_window_host(f->window);
-    f->frame_ms = f->frame_ms ? f->frame_ms + 1000 : yasl_time_ns() / 1000000 + 1000;
-    host->frame_ms = f->frame_ms;
-    const struct wui_tk_accessibility_node *node = build_node(f->content, &f->tree);
-    host->frame_ms = 0;
-    return node;
+    return test_a11y_build_node_fresh(f->window, f->content, &f->tree, &f->frame_ms);
 }
 
 static void reset_term(struct wsap_vtcore *term)

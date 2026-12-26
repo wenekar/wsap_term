@@ -47,6 +47,10 @@ static int seed_threads(void)
     long n = env ? atol(env) : sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 1)
         n = 1;
+    /* Cap default threads when running under parallel meson test to avoid
+     * N-squared thread oversubscription across concurrent test binaries. */
+    if (!env && getenv("WSAP_VTCORE_TEST_BATCH") && n > 4)
+        n = 4;
     return n > SEEDS_MAX_THREADS ? SEEDS_MAX_THREADS : (int)n;
 }
 

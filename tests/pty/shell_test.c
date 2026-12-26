@@ -10,14 +10,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "helpers/test_util.h"
 #include "pty/shell.h"
 
 int main(void)
 {
-    char parent[] = "/tmp/pty-shell-test-XXXXXX";
-    assert(mkdtemp(parent));
-    char child[PATH_MAX];
-    snprintf(child, sizeof(child), "%s/nested", parent);
+    char parent[PATH_MAX];
+    test_make_temp_dir(parent, sizeof(parent), "pty-shell-test");
+    char child[PATH_MAX + 16];
+    int cn = snprintf(child, sizeof(child), "%s/nested", parent);
+    assert(cn > 0 && (size_t)cn < sizeof(child));
     assert(mkdir(child, 0700) == 0);
     assert(chdir(child) == 0);
     char real_child[PATH_MAX];

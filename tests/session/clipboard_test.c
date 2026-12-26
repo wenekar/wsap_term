@@ -10,6 +10,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 #include <wui_tk/types.h>
@@ -46,39 +48,12 @@ static void on_exited(void *ud)
     yasl_loop_quit(w->loop);
 }
 
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id;
-    (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
-}
-
 /* Each case runs in its own session so a coalescing host-event mailbox cannot
  * overwrite an earlier clipboard payload before the loop dispatches it. */
 static struct clip_watch run_payload(const char *data, size_t len)
 {
-    const char *dir = getenv("TMPDIR");
-    if (!dir || !dir[0])
-        dir = ".";
     char path[512];
-    int pn = snprintf(path, sizeof(path), "%s/wsap-clip-XXXXXX", dir);
-    assert(pn > 0 && (size_t)pn < sizeof(path));
-    int fd = mkstemp(path);
-    assert(fd >= 0);
-    for (size_t off = 0; off < len;) {
-        ssize_t n = write(fd, data + off, len - off);
-        assert(n > 0);
-        off += (size_t)n;
-    }
-    close(fd);
+    test_write_temp_file(path, sizeof(path), "wsap-clip", data, len);
 
     char command[600];
     snprintf(command, sizeof(command), "/bin/sh -c 'cat \"%s\"'", path);
@@ -91,14 +66,15 @@ static struct clip_watch run_payload(const char *data, size_t len)
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
     assert(yasl_loop_watch_signals(loop, (const int[]){ SIGCHLD }, 1,
-                                   on_signal, NULL) == 0);
+                                   test_session_on_signal, NULL) == 0);
     struct clip_watch w = { .loop = loop };
     assert(session_init(&s, loop, &(struct session_spec){
         .command = command,
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &host, &w);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
     unlink(path);
 
@@ -107,27 +83,6 @@ static struct clip_watch run_payload(const char *data, size_t len)
     assert(yasl_loop_destroy(loop) == 0);
     assert(w.exited);
     return w;
-}
-
-static char *encode_b64(const unsigned char *in, size_t len, size_t *out_len)
-{
-    static const char lut[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    char *out = malloc(((len + 2) / 3) * 4 + 1);
-    assert(out);
-    char *p = out;
-    for (size_t i = 0; i < len; i += 3) {
-        unsigned v = ((unsigned)in[i] << 16) |
-                     (i + 1 < len ? (unsigned)in[i + 1] << 8 : 0u) |
-                     (i + 2 < len ? (unsigned)in[i + 2] : 0u);
-        *p++ = lut[(v >> 18) & 63u];
-        *p++ = lut[(v >> 12) & 63u];
-        *p++ = i + 1 < len ? lut[(v >> 6) & 63u] : '=';
-        *p++ = i + 2 < len ? lut[v & 63u] : '=';
-    }
-    *p = '\0';
-    *out_len = (size_t)(p - out);
-    return out;
 }
 
 int main(void)
@@ -208,7 +163,7 @@ int main(void)
     assert(raw);
     memset(raw, 'A', LARGE_CLIP_BYTES);
     size_t b64_len = 0;
-    char *b64 = encode_b64(raw, LARGE_CLIP_BYTES, &b64_len);
+    char *b64 = test_encode_b64(raw, LARGE_CLIP_BYTES, &b64_len);
     free(raw);
 
     size_t seq_len = 7 + b64_len + 1;

@@ -14,23 +14,9 @@ static void respond(void *ud, const char *data, size_t len)
     response[len] = 0;
     response_len = len;
 }
-static const char *row_text(struct wsap_vtcore *t, int r, char *buf)
-{
-    int n = 0;
-    for (int c = 0; c < tt_cols(t); c++)
-        buf[n++] = (char)tt_view_cell(t, c, r)->text;
-    while (n > 0 && buf[n - 1] == ' ') n--;
-    buf[n] = 0;
-    return buf;
-}
 static bool row_is(struct wsap_vtcore *t, int r, const char *want)
 {
-    char got[WSAP_VTCORE_MAX_COLS + 1];
-    if (strcmp(row_text(t, r, got), want)) {
-        fprintf(stderr, "row %d: got \"%s\" want \"%s\"\n", r, got, want);
-        return false;
-    }
-    return true;
+    return tt_row_is(t, r, want);
 }
 static struct wsap_vtcore *new_term(int cols, int rows)
 {

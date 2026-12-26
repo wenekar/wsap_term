@@ -147,12 +147,7 @@ static wui_tk_vec2i over_tab_bar(wui_tk_yasl_window *w)
 
 static void drain(wui_tk_yasl_window *w)
 {
-    wui_tk_input_event ev;
-    wui_tk_input_queue *q = wui_tk_yasl_window_input_queue(w);
-    while (wui_tk_input_queue_take(q, &ev)) {
-        wui_tk_yasl_ui_test_route(w, &ev);
-        wui_tk_input_event_release(&ev);
-    }
+    test_drain_native_queue(w);
 }
 
 /* Sends one native drop event at `pos`. A NULL `data` sends no payload. */

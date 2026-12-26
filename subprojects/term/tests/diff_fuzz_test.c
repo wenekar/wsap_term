@@ -14,18 +14,27 @@
  */
 #define _GNU_SOURCE
 #include "fuzz_gen.h"
+#include "simd.h"
 #include "wsap_vtcore/wsap_vtcore.h"
 
 #include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-extern int wsap_vtcore_isa_level;
+#if defined(__SANITIZE_ADDRESS__)
+#define DIFF_FUZZ_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define DIFF_FUZZ_ASAN 1
+#endif
+#endif
+
 static int isa_max = -1;
 
 struct byte_buf {
@@ -33,14 +42,19 @@ struct byte_buf {
     size_t n, cap;
 };
 
-static void bb_add(struct byte_buf *b, const void *d, size_t n)
+static void bb_reserve(struct byte_buf *b, size_t extra)
 {
-    if (b->n + n > b->cap) {
-        b->cap = (b->n + n) * 2 + 256;
+    if (b->n + extra > b->cap) {
+        b->cap = (b->n + extra) * 2 + 256;
         b->p = realloc(b->p, b->cap);
         if (!b->p)
             abort();
     }
+}
+
+static void bb_add(struct byte_buf *b, const void *d, size_t n)
+{
+    bb_reserve(b, n);
     if (n)
         memcpy(b->p + b->n, d, n);
     b->n += n;
@@ -668,8 +682,50 @@ static const struct variant variant_defs[] = {
 
 enum { NV = sizeof(variant_defs) / sizeof(variant_defs[0]) };
 
+static struct variant active_defs[NV];
 static int nv = NV;
 static int solo_isa = 2;
+static bool variants_ready;
+
+static int effective_isa(int requested)
+{
+#ifdef WSAP_VTCORE_ISA_RUNTIME
+    int eff = requested < isa_max ? requested : isa_max;
+    return eff < WSAP_VTCORE_ISA_FLOOR ? WSAP_VTCORE_ISA_FLOOR : eff;
+#else
+    (void)requested;
+    return WSAP_VTCORE_ISA_FLOOR;
+#endif
+}
+
+/* Deduplicate variants that resolve to the same runtime ISA level, chunking
+ * strategy, and peek mode (for example under -march=native or on AArch64). */
+static void init_active_variants(void)
+{
+    if (variants_ready)
+        return;
+    wsap_vtcore_isa_init();
+    isa_max = wsap_vtcore_isa_level;
+    variants_ready = true;
+    if (nv == 1)
+        return;
+    int kept = 0;
+    for (int i = 0; i < (int)NV; i++) {
+        int eisa = effective_isa(variant_defs[i].isa);
+        bool dup = false;
+        for (int j = 0; j < kept; j++) {
+            if (effective_isa(active_defs[j].isa) == eisa &&
+                active_defs[j].chunk == variant_defs[i].chunk &&
+                active_defs[j].peek == variant_defs[i].peek) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup)
+            active_defs[kept++] = variant_defs[i];
+    }
+    nv = kept;
+}
 
 static uint32_t vr(struct variant *v)
 {
@@ -736,7 +792,14 @@ static void cb_var(void *ud, const char *n, const char *val, size_t len)
 static uint64_t hash_bytes(const void *d, size_t n, uint64_t h)
 {
     const unsigned char *p = d;
-    for (size_t i = 0; i < n; i++)
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        h = (h ^ w) * UINT64_C(0x9e3779b97f4a7c15);
+        h ^= h >> 32;
+    }
+    for (; i < n; i++)
         h = (h ^ p[i]) * UINT64_C(0x100000001b3);
     return h;
 }
@@ -783,22 +846,48 @@ static uint64_t cell_hash(const struct wsap_vtcore_snapshot *s, int y, struct by
     const struct wsap_vtcore_view *vw = wsap_vtcore_snapshot_view(s);
     const struct wsap_vtcore_cell *c = wsap_vtcore_snapshot_row(s, y);
     const wsap_vtcore_color *ul = wsap_vtcore_snapshot_row_underline_colors(s, y);
+    int cols = vw->size.x;
     size_t start = out->n;
-    for (int x = 0; x < vw->size.x; x++) {
-        uint32_t cps[64];
-        int n = wsap_vtcore_snapshot_cluster(s, c[x].text, cps, 64);
-        bb_u32(out, (uint32_t)n);
-        bb_add(out, cps, (size_t)(n < 64 ? n : 64) * sizeof(cps[0]));
-        uint32_t w[] = {
-            c[x].fg, c[x].bg, ((uint32_t)c[x].attrs << 8) | c[x].width, ul ? ul[x] : 0,
-        };
-        bb_add(out, w, sizeof(w));
+    bb_reserve(out, (size_t)cols * 6 * sizeof(uint32_t) + sizeof(uint32_t));
+    for (int x = 0; x < cols; x++) {
+        uint32_t text = c[x].text;
+        uint32_t ulc = ul ? ul[x] : 0;
+        if (!(text & WSAP_VTCORE_TEXT_CLUSTER)) {
+            uint32_t w[6] = {
+                1u, text, c[x].fg, c[x].bg, ((uint32_t)c[x].attrs << 8) | c[x].width, ulc,
+            };
+            memcpy(out->p + out->n, w, sizeof(w));
+            out->n += sizeof(w);
+        } else {
+            uint32_t cps[64];
+            int n = wsap_vtcore_snapshot_cluster(s, text, cps, 64);
+            size_t copy = (size_t)(n < 64 ? n : 64);
+            bb_reserve(out, (copy + 5) * sizeof(uint32_t) +
+                            (size_t)(cols - x) * 6 * sizeof(uint32_t));
+            uint32_t un = (uint32_t)n;
+            memcpy(out->p + out->n, &un, sizeof(un));
+            out->n += sizeof(un);
+            if (copy) {
+                memcpy(out->p + out->n, cps, copy * sizeof(cps[0]));
+                out->n += copy * sizeof(cps[0]);
+            }
+            uint32_t w[4] = {
+                c[x].fg, c[x].bg, ((uint32_t)c[x].attrs << 8) | c[x].width, ulc,
+            };
+            memcpy(out->p + out->n, w, sizeof(w));
+            out->n += sizeof(w);
+        }
     }
-    bb_u32(out, (uint32_t)wsap_vtcore_snapshot_row_size(s, y));
+    uint32_t rsz = (uint32_t)wsap_vtcore_snapshot_row_size(s, y);
+    memcpy(out->p + out->n, &rsz, sizeof(rsz));
+    out->n += sizeof(rsz);
     return hash_bytes(out->p + start, out->n - start, UINT64_C(1469598103934665603));
 }
 
-static void dump_snap(const struct wsap_vtcore_snapshot *s, struct byte_buf *out)
+static void map_check(struct variant *v, uint64_t key, uint64_t val);
+
+static void dump_snap(const struct wsap_vtcore_snapshot *s, struct byte_buf *out,
+                      struct variant *map_v)
 {
     const struct wsap_vtcore_view *vw = wsap_vtcore_snapshot_view(s);
     int h[] = {
@@ -808,7 +897,12 @@ static void dump_snap(const struct wsap_vtcore_snapshot *s, struct byte_buf *out
     bb_add(out, h, sizeof(h));
     bb_add(out, vw->palette, WSAP_VTCORE_PALETTE_SIZE * sizeof(vw->palette[0]));
     for (int y = 0; y < vw->size.y; y++) {
-        cell_hash(s, y, out);
+        uint64_t ch = cell_hash(s, y, out);
+        if (map_v) {
+            uint64_t k = wsap_vtcore_snapshot_row_key(s, y);
+            if (k)
+                map_check(map_v, k * 31 + (uint64_t)vw->size.x, ch);
+        }
         struct wsap_vtcore_span sp = wsap_vtcore_snapshot_row_selection(s, y);
         int w[] = { wsap_vtcore_snapshot_row_wrapped(s, y), sp.begin, sp.end };
         bb_add(out, w, sizeof(w));
@@ -877,6 +971,71 @@ static void map_check(struct variant *v, uint64_t key, uint64_t val)
         failf(S_KEY, "%s: row key %" PRIx64 " maps to two different row contents", v->name, key);
 }
 
+static bool snaps_equal_fast(const struct wsap_vtcore_snapshot *a,
+                             const struct wsap_vtcore_snapshot *b)
+{
+    const struct wsap_vtcore_view *va = wsap_vtcore_snapshot_view(a);
+    const struct wsap_vtcore_view *vb = wsap_vtcore_snapshot_view(b);
+    if (va->size.x != vb->size.x || va->size.y != vb->size.y ||
+        va->cursor.pos.x != vb->cursor.pos.x || va->cursor.pos.y != vb->cursor.pos.y ||
+        va->cursor.style != vb->cursor.style || va->cursor.visible != vb->cursor.visible ||
+        va->cursor.blink != vb->cursor.blink || va->scroll_offset != vb->scroll_offset ||
+        va->reverse_video != vb->reverse_video)
+        return false;
+    if (memcmp(va->palette, vb->palette, WSAP_VTCORE_PALETTE_SIZE * sizeof(va->palette[0])))
+        return false;
+    int cols = va->size.x, rows = va->size.y;
+    for (int y = 0; y < rows; y++) {
+        if (wsap_vtcore_snapshot_row_size(a, y) != wsap_vtcore_snapshot_row_size(b, y) ||
+            wsap_vtcore_snapshot_row_wrapped(a, y) != wsap_vtcore_snapshot_row_wrapped(b, y))
+            return false;
+        struct wsap_vtcore_span sa = wsap_vtcore_snapshot_row_selection(a, y);
+        struct wsap_vtcore_span sb = wsap_vtcore_snapshot_row_selection(b, y);
+        if (sa.begin != sb.begin || sa.end != sb.end)
+            return false;
+        const wsap_vtcore_color *ua = wsap_vtcore_snapshot_row_underline_colors(a, y);
+        const wsap_vtcore_color *ub = wsap_vtcore_snapshot_row_underline_colors(b, y);
+        if (ua != ub) {
+            if (ua && ub) {
+                if (memcmp(ua, ub, (size_t)cols * sizeof(*ua)))
+                    return false;
+            } else {
+                const wsap_vtcore_color *u = ua ? ua : ub;
+                for (int x = 0; x < cols; x++) {
+                    if (u[x] != 0)
+                        return false;
+                }
+            }
+        }
+        const struct wsap_vtcore_cell *ra = wsap_vtcore_snapshot_row(a, y);
+        const struct wsap_vtcore_cell *rb = wsap_vtcore_snapshot_row(b, y);
+        if (!memcmp(ra, rb, (size_t)cols * sizeof(*ra))) {
+            uint32_t any = 0;
+            for (int x = 0; x < cols; x++)
+                any |= ra[x].text;
+            if (!(any & WSAP_VTCORE_TEXT_CLUSTER))
+                continue;
+        }
+        for (int x = 0; x < cols; x++) {
+            if (ra[x].fg != rb[x].fg || ra[x].bg != rb[x].bg ||
+                ra[x].attrs != rb[x].attrs || ra[x].width != rb[x].width)
+                return false;
+            if (!((ra[x].text | rb[x].text) & WSAP_VTCORE_TEXT_CLUSTER)) {
+                if (ra[x].text != rb[x].text)
+                    return false;
+            } else {
+                uint32_t ca[64], cb[64];
+                int na = wsap_vtcore_snapshot_cluster(a, ra[x].text, ca, 64);
+                int nb = wsap_vtcore_snapshot_cluster(b, rb[x].text, cb, 64);
+                size_t copy = (size_t)(na < 64 ? na : 64);
+                if (na != nb || (copy && memcmp(ca, cb, copy * sizeof(ca[0]))))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
 static void check_inc(struct variant *v, struct wsap_vtcore_snapshot *inc,
                       const struct wsap_vtcore_snapshot *fresh, bool live)
 {
@@ -887,10 +1046,10 @@ static void check_inc(struct variant *v, struct wsap_vtcore_snapshot *inc,
         failf(live ? S_INC_LIVE : S_INC, "%s: update failed", v->name);
         return;
     }
-    a.n = b.n = 0;
-    dump_snap(inc, &a);
-    dump_snap(fresh, &b);
-    if (a.n != b.n || memcmp(a.p, b.p, a.n)) {
+    if (!snaps_equal_fast(inc, fresh)) {
+        a.n = b.n = 0;
+        dump_snap(inc, &a, NULL);
+        dump_snap(fresh, &b, NULL);
         size_t i = 0;
         while (i < a.n && i < b.n && a.p[i] == b.p[i])
             i++;
@@ -1006,24 +1165,31 @@ static void dump_state(struct variant *v, int vi)
     if (!wsap_vtcore_snapshot_update(fv, t) || !wsap_vtcore_snapshot_update_live(fl2, t))
         failf(S_INC, "%s: fresh snapshot update failed", v->name);
     sec_off[vi][S_VIEW] = o->n;
-    dump_snap(fv, o);
+    dump_snap(fv, o, v);
     sec_off[vi][S_LIVE] = o->n;
-    dump_snap(fl2, o);
-
-    static struct byte_buf tmp;
     int rows = m.grid.y, cols = m.grid.x;
-    for (int y = 0; y < rows; y++) {
-        tmp.n = 0;
-        uint64_t h = cell_hash(fv, y, &tmp);
-        uint64_t k = wsap_vtcore_snapshot_row_key(fv, y);
-        if (k)
-            map_check(v, k * 31 + (uint64_t)cols, h);
-        tmp.n = 0;
-        h = cell_hash(fl2, y, &tmp);
-        k = wsap_vtcore_snapshot_row_key(fl2, y);
-        if (k)
-            map_check(v, k * 31 + (uint64_t)cols, h);
+    /* When view and live snapshots are identical (the common scroll_offset==0 case),
+     * reuse the serialized S_VIEW bytes instead of re-encoding and re-hashing every cell. */
+    if (snaps_equal_fast(fv, fl2)) {
+        bool same_keys = true;
+        for (int y = 0; y < rows; y++) {
+            if (wsap_vtcore_snapshot_row_key(fv, y) != wsap_vtcore_snapshot_row_key(fl2, y)) {
+                same_keys = false;
+                break;
+            }
+        }
+        if (same_keys) {
+            size_t view_len = sec_off[vi][S_LIVE] - sec_off[vi][S_VIEW];
+            bb_reserve(o, view_len);
+            memcpy(o->p + o->n, o->p + sec_off[vi][S_VIEW], view_len);
+            o->n += view_len;
+        } else {
+            dump_snap(fl2, o, v);
+        }
+    } else {
+        dump_snap(fl2, o, v);
     }
+
     check_inc(v, v->inc, fv, false);
     check_inc(v, v->live, fl2, true);
 
@@ -1185,6 +1351,7 @@ static void feed_variant(struct variant *v, const char *d, size_t n, unsigned fl
             if (c < k)
                 k = c;
         }
+#ifdef DIFF_FUZZ_ASAN
         /* Copy each chunk to an exact-size allocation so ASan detects over-reads. */
         char *copy = malloc(k ? k : 1);
         if (!copy)
@@ -1193,6 +1360,10 @@ static void feed_variant(struct variant *v, const char *d, size_t n, unsigned fl
         if (!wsap_vtcore_feed(v->t, copy, k, flags))
             failf(S_FEED, "%s: wsap_vtcore_feed returned false", v->name);
         free(copy);
+#else
+        if (!wsap_vtcore_feed(v->t, d + i, k, flags))
+            failf(S_FEED, "%s: wsap_vtcore_feed returned false", v->name);
+#endif
         i += k;
         if (v->peek && vr(v) % (v->chunk == CH_SMALL ? 40 : 3) == 0)
             peek_state(v, vr(v) & 0xffffu);
@@ -1201,14 +1372,17 @@ static void feed_variant(struct variant *v, const char *d, size_t n, unsigned fl
 
 static int run_script(const struct script *s)
 {
+    init_active_variants();
     struct variant v[NV];
     fail_kind = 0;
-    memcpy(v, variant_defs, sizeof(v));
     if (nv == 1) {
+        v[0] = variant_defs[0];
         v[0].isa = solo_isa;
         v[0].chunk = CH_WHOLE;
         v[0].peek = false;
         v[0].name = "solo";
+    } else {
+        memcpy(v, active_defs, (size_t)nv * sizeof(v[0]));
     }
     for (int i = 0; i < nv; i++) {
         v[i].index = i;
@@ -1233,8 +1407,6 @@ static int run_script(const struct script *s)
             fprintf(stderr, "wsap_vtcore_new failed for %dx%d sb=%d\n", s->cols, s->rows, s->sb);
             exit(9);
         }
-        if (isa_max < 0)
-            isa_max = wsap_vtcore_isa_level;
         if (!s->sb)
             wsap_vtcore_set_scrollback_limit(v[i].t, 0);
         v[i].inc = wsap_vtcore_snapshot_new();
@@ -1492,18 +1664,97 @@ static void minimize_script(struct script *s, double budget)
     classify_script(s, true);
 }
 
-static int run_range_in_process(uint64_t start, uint64_t count, int rate)
+static int fuzz_workers(void)
 {
-    longline_rate = rate;
-    for (uint64_t seed = start; seed < start + count; seed++) {
+    const char *env = getenv("WSAP_VTCORE_TEST_THREADS");
+    long n = env ? atol(env) : sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1)
+        n = 1;
+    if (!env) {
+        long cap = getenv("WSAP_VTCORE_TEST_BATCH") ? 4 : 8;
+        if (n > cap)
+            n = cap;
+    }
+    return n > 64 ? 64 : (int)n;
+}
+
+struct fuzz_pool {
+    _Atomic uint64_t next;
+    _Atomic int failed;
+};
+
+static int run_pool_worker(struct fuzz_pool *pool, uint64_t end)
+{
+    for (;;) {
+        if (atomic_load_explicit(&pool->failed, memory_order_relaxed))
+            return 0;
+        uint64_t seed = atomic_fetch_add_explicit(&pool->next, 1, memory_order_relaxed);
+        if (seed >= end)
+            return 0;
         struct script s;
         build_script(&s, seed);
         int r = run_script(&s);
         free_script(&s);
-        if (r)
+        if (r) {
+            atomic_store_explicit(&pool->failed, 1, memory_order_relaxed);
             return 1;
+        }
     }
-    return 0;
+}
+
+static int run_range_in_process(uint64_t start, uint64_t count, int rate)
+{
+    longline_rate = rate;
+    if (count == 0)
+        return 0;
+    init_active_variants();
+    int workers = fuzz_workers();
+    if (workers <= 1 || count < 4) {
+        for (uint64_t seed = start; seed < start + count; seed++) {
+            struct script s;
+            build_script(&s, seed);
+            int r = run_script(&s);
+            free_script(&s);
+            if (r)
+                return 1;
+        }
+        return 0;
+    }
+    if ((uint64_t)workers > count)
+        workers = (int)count;
+    struct fuzz_pool *pool = mmap(NULL, sizeof(*pool), PROT_READ | PROT_WRITE,
+                                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (pool == MAP_FAILED)
+        abort();
+    atomic_init(&pool->next, start);
+    atomic_init(&pool->failed, 0);
+    uint64_t end = start + count;
+    pid_t pids[64];
+    int spawned = 0;
+    fflush(stdout);
+    fflush(stderr);
+    /* Fork worker processes because wsap_vtcore_isa_level is process-global. */
+    for (int i = 0; i < workers - 1; i++) {
+        pid_t pid = fork();
+        if (pid < 0)
+            break;
+        if (pid == 0) {
+            int rc = run_pool_worker(pool, end);
+            fflush(NULL);
+            _exit(rc);
+        }
+        pids[spawned++] = pid;
+    }
+    int failed = run_pool_worker(pool, end);
+    for (int i = 0; i < spawned; i++) {
+        int st = 0;
+        if (waitpid(pids[i], &st, 0) < 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+            failed = 1;
+    }
+    if (atomic_load_explicit(&pool->failed, memory_order_relaxed))
+        failed = 1;
+    munmap(pool, sizeof(*pool));
+    return failed;
 }
 
 int main(int argc, char **argv)

@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -179,6 +180,73 @@ static inline void tt_snapshot_row_text(const struct wsap_vtcore_snapshot *s, in
     while (n > 0 && buf[n - 1] == ' ')
         n--;
     buf[n] = '\0';
+}
+
+static inline const char *tt_row_text(struct wsap_vtcore *t, int row, char *buf, size_t cap)
+{
+    tt_snapshot_row_text(tt_snapshot_for(t), row, buf, cap);
+    return buf;
+}
+
+static inline bool tt_row_eq(struct wsap_vtcore *t, int row, const char *want)
+{
+    char stack[256];
+    size_t cap = (size_t)tt_cols(t) + 1;
+    char *got = cap <= sizeof(stack) ? stack : (char *)malloc(cap);
+    if (!got)
+        return false;
+    bool equal = !strcmp(tt_row_text(t, row, got, cap), want);
+    if (got != stack)
+        free(got);
+    return equal;
+}
+
+static inline bool tt_row_is(struct wsap_vtcore *t, int row, const char *want)
+{
+    char stack[256];
+    size_t cap = (size_t)tt_cols(t) + 1;
+    char *got = cap <= sizeof(stack) ? stack : (char *)malloc(cap);
+    if (!got)
+        return false;
+    bool equal = !strcmp(tt_row_text(t, row, got, cap), want);
+    if (!equal)
+        fprintf(stderr, "row %d: got \"%s\" want \"%s\"\n", row, got, want);
+    if (got != stack)
+        free(got);
+    return equal;
+}
+
+/* Compare all cells of row y between two snapshots of the same width. Return
+ * false and store the first differing column in diff_x when any cell differs. */
+static inline bool tt_same_snap_row_cells(const struct wsap_vtcore_snapshot *sa,
+                                          const struct wsap_vtcore_snapshot *sb,
+                                          int y, int *diff_x)
+{
+    int cols = wsap_vtcore_snapshot_view(sa)->size.x;
+    const struct wsap_vtcore_cell *ra = wsap_vtcore_snapshot_row(sa, y);
+    const struct wsap_vtcore_cell *rb = wsap_vtcore_snapshot_row(sb, y);
+    if (!ra || !rb) {
+        if (diff_x)
+            *diff_x = 0;
+        return false;
+    }
+    if (!memcmp(ra, rb, (size_t)cols * sizeof(*ra))) {
+        uint32_t any = 0;
+        for (int x = 0; x < cols; x++)
+            any |= ra[x].text;
+        if (!(any & WSAP_VTCORE_TEXT_CLUSTER))
+            return true;
+    }
+    for (int x = 0; x < cols; x++) {
+        const struct wsap_vtcore_cell *a = &ra[x], *b = &rb[x];
+        if (a->fg != b->fg || a->bg != b->bg || a->attrs != b->attrs || a->width != b->width ||
+            !tt_same_cell_text(sa, a->text, sb, b->text)) {
+            if (diff_x)
+                *diff_x = x;
+            return false;
+        }
+    }
+    return true;
 }
 
 #endif

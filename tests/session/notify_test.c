@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "helpers/session_test.h"
+#include "helpers/test_util.h"
 #include "session/session.h"
 #include "yasl/yasl.h"
 #include <wui_tk/types.h>
@@ -26,21 +28,6 @@ int main(void)
 static void on_exited(void *ud)
 {
     yasl_loop_quit(ud);
-}
-
-static void on_signal(void *ud, int signo)
-{
-    (void)ud;
-    if (signo == SIGCHLD)
-        session_reap_exited();
-}
-
-static uint64_t on_timeout(void *ud, uint64_t id, uint64_t interval_ns)
-{
-    (void)id;
-    (void)interval_ns;
-    yasl_loop_quit(ud);
-    return 0;
 }
 
 static bool has_forbidden_chars(const char *s, size_t len)
@@ -89,23 +76,6 @@ static void scan_calls(const char *dir, int *calls, int *pending,
     closedir(d);
 }
 
-static void cleanup_dir(const char *dir)
-{
-    DIR *d = opendir(dir);
-    if (!d)
-        return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
-            continue;
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-        unlink(path);
-    }
-    closedir(d);
-    rmdir(dir);
-}
-
 static void write_padded(FILE *fp, const char *prefix, size_t target, char fill)
 {
     size_t plen = strlen(prefix);
@@ -117,13 +87,8 @@ static void write_padded(FILE *fp, const char *prefix, size_t target, char fill)
 
 int main(void)
 {
-    const char *base = getenv("TMPDIR");
-    if (!base || !base[0])
-        base = ".";
     char dir[512];
-    int dn = snprintf(dir, sizeof(dir), "%s/wsap-notify-test-XXXXXX", base);
-    assert(dn > 0 && (size_t)dn < sizeof(dir));
-    assert(mkdtemp(dir));
+    test_make_temp_dir(dir, sizeof(dir), "wsap-notify-test");
 
     char stub[640];
     char payload[640];
@@ -151,8 +116,7 @@ int main(void)
         fprintf(pf, "\033]777;notify;BurstTitle%d;BurstBody%d\007", i, i);
     assert(fclose(pf) == 0);
 
-    const char *old_path = getenv("PATH");
-    char *saved_path = old_path ? strdup(old_path) : NULL;
+    char *saved_path = test_env_dup("PATH");
     size_t path_len = strlen(dir) + 1 + (saved_path ? strlen(saved_path) : 0) + 1;
     char *new_path = malloc(path_len);
     assert(new_path);
@@ -168,32 +132,33 @@ int main(void)
     struct yasl_loop *loop = yasl_loop_create();
     assert(loop);
     assert(yasl_loop_watch_signals(loop, (const int[]){ SIGCHLD }, 1,
-                                   on_signal, NULL) == 0);
+                                   test_session_on_signal, NULL) == 0);
     assert(session_init(&s, loop, &(struct session_spec){
         .command = command,
         .grid = { .x = 80, .y = 24 },
     }));
     session_set_host(&s, &host, loop);
-    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000), on_timeout, loop));
+    assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000),
+                               test_session_on_timeout, loop));
     assert(yasl_loop_run(loop) == 0);
     session_fini(&s);
     yasl_loop_unwatch_signals(loop);
     assert(yasl_loop_destroy(loop) == 0);
 
     /* Detached notify-send stub processes finish asynchronously after the
-     * session exits; wait until invocations settle. */
+     * session exits; wait until invocations settle for 100 ms. */
     int calls = 0, pending = 0, prev_calls = -1, stable_ticks = 0;
     char first_name[256] = {0};
-    for (int i = 0; i < 200; i++) {
+    for (int i = 0; i < 400; i++) {
         scan_calls(dir, &calls, &pending, first_name, sizeof(first_name));
         if (calls > 0 && pending == 0 && calls == prev_calls) {
-            if (++stable_ticks >= 25)
+            if (++stable_ticks >= 20)
                 break;
         } else {
             stable_ticks = 0;
         }
         prev_calls = calls;
-        usleep(10000);
+        usleep(5000);
     }
 
     int failures = 0;
@@ -263,13 +228,8 @@ int main(void)
         free(buf);
     }
 
-    if (saved_path) {
-        assert(setenv("PATH", saved_path, 1) == 0);
-        free(saved_path);
-    } else {
-        unsetenv("PATH");
-    }
-    cleanup_dir(dir);
+    test_env_restore("PATH", saved_path);
+    test_remove_tree(dir);
     return failures ? 1 : 0;
 }
 #endif

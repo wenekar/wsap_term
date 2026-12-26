@@ -4,6 +4,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "helpers/accessibility_test.h"
 #include "helpers/app_fixture.h"
 #include "helpers/terminal_window.h"
 #include "app/tabs/tabs.h"
@@ -24,21 +25,8 @@ static double elapsed_ms(struct timespec *start)
 
 static void feed_lines(struct wsap_vtcore *term, int lines)
 {
-    char block[8192];
-    size_t used = 0;
-    for (int i = 0; i < lines; i++) {
-        char line[32];
-        int n = snprintf(line, sizeof(line), "line %05d\n", i);
-        assert(n > 0 && (size_t)n < sizeof(line));
-        if (used + (size_t)n > sizeof(block)) {
-            assert(wsap_vtcore_feed(term, block, used, 0));
-            used = 0;
-        }
-        memcpy(block + used, line, (size_t)n);
-        used += (size_t)n;
-    }
-    if (used)
-        assert(wsap_vtcore_feed(term, block, used, 0));
+    if (lines > 0)
+        test_a11y_feed_lines(term, "line", 0, lines - 1, 5);
 }
 
 int main(void)

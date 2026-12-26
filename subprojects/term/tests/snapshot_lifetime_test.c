@@ -101,15 +101,10 @@ static int expect_rows_match(const struct wsap_vtcore_snapshot *s,
         int phys = (store.top + y) % rows;
         const struct wsap_vtcore_cell *ring = store.cells + (size_t)phys * cols;
         const struct wsap_vtcore_cell *row = wsap_vtcore_snapshot_row(s, y);
-        const struct wsap_vtcore_cell *want = wsap_vtcore_snapshot_row(fresh, y);
         assert(!memcmp(ring, row, (size_t)cols * sizeof(*row)));
         assert(store.keys[phys] == wsap_vtcore_snapshot_row_key(s, y));
         assert(store.keys[phys] == wsap_vtcore_snapshot_row_key(fresh, y));
-        for (int x = 0; x < cols; x++) {
-            assert(row[x].fg == want[x].fg && row[x].bg == want[x].bg);
-            assert(row[x].attrs == want[x].attrs && row[x].width == want[x].width);
-            assert(tt_same_cell_text(s, row[x].text, fresh, want[x].text));
-        }
+        assert(tt_same_snap_row_cells(s, fresh, y, NULL));
     }
     return store.top;
 }

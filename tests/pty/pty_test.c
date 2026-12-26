@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "helpers/test_util.h"
 #include "pty/internal.h"
 
 #include <assert.h>
@@ -53,28 +54,6 @@ static size_t drain_child(struct pty *p, unsigned char *out, size_t cap)
     return used;
 }
 
-static const char *temp_dir_root(void)
-{
-    const char *dir = getenv("TMPDIR");
-    return dir && dir[0] ? dir : ".";
-}
-
-static char *dup_env(const char *name)
-{
-    const char *val = getenv(name);
-    return val ? strdup(val) : NULL;
-}
-
-static void restore_env(const char *name, char *saved)
-{
-    if (saved) {
-        setenv(name, saved, 1);
-        free(saved);
-    } else {
-        unsetenv(name);
-    }
-}
-
 static bool ends_with(const char *s, const char *suffix)
 {
     size_t slen = strlen(s);
@@ -117,13 +96,8 @@ static void test_child_output_is_byte_exact(void)
     }
 
     char path[PATH_MAX];
-    int pn = snprintf(path, sizeof(path), "%s/wsap-pty-fidelity-XXXXXX",
-                      temp_dir_root());
-    assert(pn > 0 && (size_t)pn < sizeof(path));
-    int fd = mkstemp(path);
-    assert(fd >= 0);
-    assert(write(fd, want, PAYLOAD) == (ssize_t)PAYLOAD);
-    close(fd);
+    test_write_temp_file(path, sizeof(path), "wsap-pty-fidelity",
+                         (const char *)want, PAYLOAD);
 
     char cmd[PATH_MAX + 64];
     int cn = snprintf(cmd, sizeof(cmd), "/bin/sh -c 'stty -opost; cat \"%s\"'",
@@ -170,8 +144,8 @@ static void test_spawn_locale_env(void)
 
 static int test_spawn_term_env(void)
 {
-    char *saved_ti = dup_env("TERMINFO");
-    char *saved_dirs = dup_env("TERMINFO_DIRS");
+    char *saved_ti = test_env_dup("TERMINFO");
+    char *saved_dirs = test_env_dup("TERMINFO_DIRS");
     unsetenv("TERMINFO");
     unsetenv("TERMINFO_DIRS");
 
@@ -182,8 +156,8 @@ static int test_spawn_term_env(void)
     pty_destroy(&p);
     buf[n] = '\0';
 
-    restore_env("TERMINFO", saved_ti);
-    restore_env("TERMINFO_DIRS", saved_dirs);
+    test_env_restore("TERMINFO", saved_ti);
+    test_env_restore("TERMINFO_DIRS", saved_dirs);
 
     char terminfo[PATH_MAX] = "";
     char term[128] = "";
@@ -220,9 +194,7 @@ static int test_stale_home_terminfo(void)
 {
 #ifdef WSAP_DEV_TERMINFO_DIR
     char home[PATH_MAX];
-    int hn = snprintf(home, sizeof(home), "%s/wsap-home-XXXXXX", temp_dir_root());
-    assert(hn > 0 && (size_t)hn < sizeof(home));
-    assert(mkdtemp(home) != NULL);
+    test_make_temp_dir(home, sizeof(home), "wsap-home");
 
     char ti_src[PATH_MAX + 32];
     char ti_dir[PATH_MAX + 32];
@@ -268,9 +240,9 @@ static int test_stale_home_terminfo(void)
     }
     assert(access(stale_entry, R_OK) == 0);
 
-    char *saved_home = dup_env("HOME");
-    char *saved_ti = dup_env("TERMINFO");
-    char *saved_dirs = dup_env("TERMINFO_DIRS");
+    char *saved_home = test_env_dup("HOME");
+    char *saved_ti = test_env_dup("TERMINFO");
+    char *saved_dirs = test_env_dup("TERMINFO_DIRS");
     setenv("HOME", home, 1);
     unsetenv("TERMINFO");
     unsetenv("TERMINFO_DIRS");
@@ -282,9 +254,9 @@ static int test_stale_home_terminfo(void)
     pty_destroy(&p);
     buf[n] = '\0';
 
-    restore_env("HOME", saved_home);
-    restore_env("TERMINFO", saved_ti);
-    restore_env("TERMINFO_DIRS", saved_dirs);
+    test_env_restore("HOME", saved_home);
+    test_env_restore("TERMINFO", saved_ti);
+    test_env_restore("TERMINFO_DIRS", saved_dirs);
 
     unlink(stale_entry);
     rmdir(stale_sub);
@@ -331,9 +303,9 @@ static int test_shell_function_autoload(void)
     if (access(WSAP_DATADIR "/wsap_term/shell/bashrc", R_OK) != 0)
         return 0;
 #endif
-    char *saved_shell = dup_env("SHELL");
-    char *saved_zdot = dup_env("ZDOTDIR");
-    char *saved_wsap_zdot = dup_env("WSAP_ZDOTDIR");
+    char *saved_shell = test_env_dup("SHELL");
+    char *saved_zdot = test_env_dup("ZDOTDIR");
+    char *saved_wsap_zdot = test_env_dup("WSAP_ZDOTDIR");
     int failures = 0;
     struct pty_spec spec = { .grid = { .x = 80, .y = 24 } };
 
@@ -455,9 +427,9 @@ static int test_shell_function_autoload(void)
     }
     pty_plan_free(&plan);
 
-    restore_env("SHELL", saved_shell);
-    restore_env("ZDOTDIR", saved_zdot);
-    restore_env("WSAP_ZDOTDIR", saved_wsap_zdot);
+    test_env_restore("SHELL", saved_shell);
+    test_env_restore("ZDOTDIR", saved_zdot);
+    test_env_restore("WSAP_ZDOTDIR", saved_wsap_zdot);
     return failures;
 }
 
@@ -514,10 +486,7 @@ static void test_master_fd_is_cloexec(void)
 static void test_priv_cmd_spelling_no_fast_pipe(void)
 {
     char dir[PATH_MAX];
-    int dn = snprintf(dir, sizeof(dir), "%s/wsap-privcmd-XXXXXX",
-                      temp_dir_root());
-    assert(dn > 0 && (size_t)dn < sizeof(dir));
-    assert(mkdtemp(dir) != NULL);
+    test_make_temp_dir(dir, sizeof(dir), "wsap-privcmd");
     char script[PATH_MAX + 32];
     int sn = snprintf(script, sizeof(script), "%s/sudo", dir);
     assert(sn > 0 && (size_t)sn < sizeof(script));
@@ -577,7 +546,7 @@ static void test_destroy_lets_child_handle_hangup(void)
 {
     char dir[PATH_MAX];
     int dn = snprintf(dir, sizeof(dir), "%s/wsap-hangup-XXXXXX",
-                      temp_dir_root());
+                      test_temp_dir_root());
     assert(dn > 0 && (size_t)dn < sizeof(dir));
     char *script = write_script(dir,
         "#!/bin/sh\n"
@@ -598,10 +567,10 @@ static void test_destroy_lets_child_handle_hangup(void)
     assert(now_ms() - t0 < 100);
 
     bool saved = false;
-    for (int i = 0; i < 300 && !saved; i++) {
+    for (int i = 0; i < 1500 && !saved; i++) {
         saved = access(marker, F_OK) == 0;
         if (!saved)
-            usleep(10000);
+            usleep(2000);
     }
     unlink(marker);
     unlink(script);

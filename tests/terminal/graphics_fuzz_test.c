@@ -29,6 +29,21 @@ enum {
 static uint64_t rng_state;
 static char seq_buf[1 << 20];
 static size_t seq_len;
+static unsigned char *px_scratch;
+static size_t px_scratch_cap;
+static unsigned char *z_scratch;
+static size_t z_scratch_cap;
+
+static unsigned char *ensure_scratch(unsigned char **buf, size_t *cap, size_t need)
+{
+    if (need > *cap) {
+        unsigned char *next = realloc(*buf, need);
+        assert(next != NULL);
+        *buf = next;
+        *cap = need;
+    }
+    return *buf;
+}
 
 static uint32_t rnd(void)
 {
@@ -149,19 +164,27 @@ static void gen_kitty(void)
         size_t raw = (size_t)w * (size_t)h * (size_t)(fmt / 8);
         if (rn(20) == 0)
             raw += (size_t)rn(3);
-        unsigned char *px = malloc(raw + 1);
-        assert(px);
         int pat = rn(4);
-        for (size_t i = 0; i < raw; i++) {
-            px[i] = pat == 0 ? 0 : pat == 1 ? 255
-                                            : (unsigned char)(i * 37u + (size_t)pat);
-        }
         append_fmt(k, sizeof(k), &n, ",f=%d,s=%d,v=%d%s;", fmt, w, h,
                    use_z ? ",o=z" : "");
         if (use_z) {
+            /* DEFLATE's maximum compression ratio is 1032:1, so raw payloads
+             * above 3.2 MB cannot fit in the 4096-byte base64 cap. Preserve the
+             * exact PRNG draws without allocating or compressing doomed frames. */
+            if (raw > 3200000u) {
+                if (rn(20) == 0)
+                    (void)rnd();
+                return;
+            }
+            unsigned char *px = ensure_scratch(&px_scratch, &px_scratch_cap, raw + 1);
+            if (pat == 0 || pat == 1) {
+                memset(px, pat == 0 ? 0 : 255, raw);
+            } else {
+                for (size_t i = 0; i < raw; i++)
+                    px[i] = (unsigned char)(i * 37u + (size_t)pat);
+            }
             uLongf zn = compressBound((uLong)raw);
-            unsigned char *zbuf = malloc((size_t)zn);
-            assert(zbuf);
+            unsigned char *zbuf = ensure_scratch(&z_scratch, &z_scratch_cap, (size_t)zn);
             if (compress2(zbuf, &zn, px, (uLong)raw, 6) == Z_OK) {
                 if (rn(20) == 0 && zn > 4)
                     zbuf[rn((int)zn)] ^= 1u;
@@ -171,13 +194,18 @@ static void gen_kitty(void)
                     put_str("\033\\");
                 }
             }
-            free(zbuf);
         } else if (raw / 3u * 4u + 4u <= 4096u) {
+            unsigned char *px = ensure_scratch(&px_scratch, &px_scratch_cap, raw + 1);
+            if (pat == 0 || pat == 1) {
+                memset(px, pat == 0 ? 0 : 255, raw);
+            } else {
+                for (size_t i = 0; i < raw; i++)
+                    px[i] = (unsigned char)(i * 37u + (size_t)pat);
+            }
             put_bytes(k, (size_t)n);
             put_b64(px, raw);
             put_str("\033\\");
         }
-        free(px);
     } else {
         put_bytes(k, (size_t)n);
         put_str("\033\\");
@@ -331,6 +359,8 @@ int main(void)
         }
     }
 
+    free(px_scratch);
+    free(z_scratch);
     free(fb.pixels);
     wui_tk_yasl_window_close(win);
     test_app_fini(&app);

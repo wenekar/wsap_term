@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "helpers/app_fixture.h"
+#include "helpers/session_test.h"
 #include "app/tabs/tabs.h"
 #include "helpers/terminal_window.h"
 #include "session/session.h"
@@ -61,26 +62,12 @@ static void expect_no_bytes(void)
 
 static size_t read_pipe(char *buf, size_t cap)
 {
-    size_t off = 0;
-    while (off < cap) {
-        ssize_t n = read(scroll_pipe[0], buf + off, cap - off);
-        if (n > 0) {
-            off += (size_t)n;
-            continue;
-        }
-        if (n < 0 && errno == EINTR)
-            continue;
-        assert(n == -1 && errno == EAGAIN);
-        break;
-    }
-    return off;
+    return test_read_nonblock(scroll_pipe[0], buf, cap);
 }
 
 static void drain_pipe(void)
 {
-    char scratch[4096];
-    while (read_pipe(scratch, sizeof(scratch)) == sizeof(scratch))
-        ;
+    test_drain_nonblock(scroll_pipe[0]);
 }
 
 static void print_escaped(const char *buf, size_t len)
@@ -163,15 +150,6 @@ static void scroll_at(int x, int y, uint32_t button, int lines, float delta)
     scroll_at_notches(x, y, button, lines, delta, false);
 }
 
-static void drain_native_queue(wui_tk_yasl_window *w)
-{
-    wui_tk_input_event input;
-    while (wui_tk_input_queue_take(wui_tk_yasl_window_input_queue(w), &input)) {
-        wui_tk_yasl_ui_test_route(w, &input);
-        wui_tk_input_event_release(&input);
-    }
-}
-
 static void scroll(int lines, float delta)
 {
     wui_tk_rect2i view = terminal_view_rect(app_tabs_active(test_window));
@@ -225,30 +203,33 @@ static void wait_for_offset(struct session *session, int offset)
     }
 }
 
-/* Runs the loop for `ms` milliseconds. */
-static void run_loop(struct session *session, unsigned ms)
+static void wait_for_autoscroll_stop(struct session *session,
+                                     const struct terminal *content)
 {
-    uint64_t end = yasl_time_ns() + ms * UINT64_C(1000000);
-    while (yasl_time_ns() < end)
-        assert(yasl_loop_step(session->loop, 10) >= 0);
+    uint64_t end = yasl_time_ns() + UINT64_C(5000000000);
+    while (content->view.autoscroll_timer) {
+        assert(yasl_time_ns() < end);
+        assert(yasl_loop_step(session->loop, 100) >= 0);
+    }
 }
 
 /* A selection drag that holds the pointer outside the view keeps scrolling
  * and selecting without more pointer events. */
 static void drag_outside_scrolls_test(struct session *session)
 {
+    struct terminal *content = app_tabs_active(test_window);
     char line[16];
     for (int i = 0; i < 100; i++) {
         snprintf(line, sizeof(line), "line%03d\r\n", i);
         feed(session->term, line);
     }
     int total = wsap_vtcore_scrollback(session->term).total;
-    int height = terminal_view_rect(app_tabs_active(test_window)).height;
+    int height = terminal_view_rect(content).height;
     assert(total > 50 && view_offset(session) == 0);
 
     drag(WUI_TK_POINTER_PRESS, 1, height / 2);
     drag(WUI_TK_POINTER_MOTION, 1, height / 3);
-    run_loop(session, 100);
+    assert(content->view.autoscroll_timer == 0);
     assert(view_offset(session) == 0);
 
     /* Far enough outside the view to step a full page per tick. */
@@ -260,7 +241,7 @@ static void drag_outside_scrolls_test(struct session *session)
 
     /* The steps end at the oldest line, and a drag to the other side starts
      * them again. */
-    run_loop(session, 100);
+    wait_for_autoscroll_stop(session, content);
     drag(WUI_TK_POINTER_MOTION, 1, height + 1000);
     wait_for_offset(session, 0);
 
@@ -269,7 +250,7 @@ static void drag_outside_scrolls_test(struct session *session)
     wait_for_offset(session, 1);
     drag(WUI_TK_POINTER_MOTION, 1, height / 2);
     int offset = view_offset(session);
-    run_loop(session, 100);
+    wait_for_autoscroll_stop(session, content);
     assert(view_offset(session) == offset);
 
     /* A release outside the view stops the steps and keeps the selection. */
@@ -277,7 +258,7 @@ static void drag_outside_scrolls_test(struct session *session)
     wait_for_offset(session, offset + 1);
     drag(WUI_TK_POINTER_RELEASE, 1, -1);
     offset = view_offset(session);
-    run_loop(session, 100);
+    wait_for_autoscroll_stop(session, content);
     assert(view_offset(session) == offset);
     assert(wsap_vtcore_has_selection(session->term));
 
@@ -285,7 +266,7 @@ static void drag_outside_scrolls_test(struct session *session)
     drag(WUI_TK_POINTER_PRESS, 1, height / 2);
     drag(WUI_TK_POINTER_MOTION, 1, -1);
     wui_tk_surface_cancel_capture(wui_tk_yasl_ui_surface(test_window));
-    run_loop(session, 100);
+    wait_for_autoscroll_stop(session, content);
     assert(view_offset(session) == offset);
     wsap_vtcore_select_clear(session->term);
     wsap_vtcore_scroll_to(session->term, 0);
@@ -428,7 +409,7 @@ static void shift_right_click_opens_menu_test(struct session *session)
         .mods = YASL_MOD_SHIFT,
         .key = { .key = YASL_KEY_LEFT_SHIFT, .text_input = YASL_KEY_TEXT_NONE },
     });
-    drain_native_queue(test_window);
+    test_drain_native_queue(test_window);
 
     pointer_send(WUI_TK_POINTER_PRESS, x, y, WUI_TK_POINTER_BUTTON_SECONDARY,
                  WUI_TK_INPUT_MOD_SHIFT);
@@ -446,7 +427,7 @@ static void shift_right_click_opens_menu_test(struct session *session)
         .mods = 0,
         .key = { .key = YASL_KEY_LEFT_SHIFT, .text_input = YASL_KEY_TEXT_NONE },
     });
-    drain_native_queue(test_window);
+    test_drain_native_queue(test_window);
     feed(session->term, "\033[?1000l\033[?1006l");
     drain_pipe();
 }
@@ -522,12 +503,7 @@ int main(void)
     drag_outside_scrolls_test(session);
     select_all_takes_the_scrollback_test(session);
 
-    assert(pipe(scroll_pipe) == 0);
-    for (int i = 0; i < 2; i++)
-        assert(fcntl(scroll_pipe[i], F_SETFL,
-                     fcntl(scroll_pipe[i], F_GETFL) | O_NONBLOCK) == 0);
-    assert(session_write_queue_bind(&session->input_writer, session->loop,
-                                    scroll_pipe[1]));
+    test_session_bind_pipe(session, scroll_pipe);
 
     default_alternate_scroll_test(session);
     wheel_notches_test(session);

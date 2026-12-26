@@ -250,40 +250,54 @@ static const char *compare(struct model *m, struct wsap_vtcore *t, struct wsap_v
 
 enum chunking { CHUNK_RANDOM, CHUNK_WHOLE, CHUNK_BYTES };
 
-static pthread_once_t snap_key_once = PTHREAD_ONCE_INIT;
-static pthread_key_t snap_key;
+struct thread_ctx {
+    struct wsap_vtcore_snapshot *snap;
+    struct replies got;
+};
 
-static void destroy_snap(void *p)
+static pthread_once_t ctx_key_once = PTHREAD_ONCE_INIT;
+static pthread_key_t ctx_key;
+
+static void destroy_ctx(void *p)
 {
-    wsap_vtcore_snapshot_free(p);
+    struct thread_ctx *ctx = p;
+    if (!ctx)
+        return;
+    wsap_vtcore_snapshot_free(ctx->snap);
+    free(ctx->got.s);
+    free(ctx);
 }
 
-static void init_snap_key(void)
+static void init_ctx_key(void)
 {
-    if (pthread_key_create(&snap_key, destroy_snap) != 0)
+    if (pthread_key_create(&ctx_key, destroy_ctx) != 0)
         abort();
 }
 
-static struct wsap_vtcore_snapshot *thread_snap(void)
+static struct thread_ctx *thread_ctx(void)
 {
-    pthread_once(&snap_key_once, init_snap_key);
-    struct wsap_vtcore_snapshot *snap = pthread_getspecific(snap_key);
-    if (!snap) {
-        snap = wsap_vtcore_snapshot_new();
-        if (!snap || pthread_setspecific(snap_key, snap) != 0)
+    pthread_once(&ctx_key_once, init_ctx_key);
+    struct thread_ctx *ctx = pthread_getspecific(ctx_key);
+    if (!ctx) {
+        ctx = calloc(1, sizeof(*ctx));
+        if (!ctx)
+            abort();
+        ctx->snap = wsap_vtcore_snapshot_new();
+        if (!ctx->snap || pthread_setspecific(ctx_key, ctx) != 0)
             abort();
     }
-    return snap;
+    return ctx;
 }
 
 static int run(const struct script *s, enum chunking chunks, uint64_t chunk_seed,
                char *why, size_t cap, bool verbose)
 {
-    struct wsap_vtcore_snapshot *snap = thread_snap();
-    struct replies got = {0};
+    struct thread_ctx *ctx = thread_ctx();
+    struct wsap_vtcore_snapshot *snap = ctx->snap;
+    ctx->got.len = 0;
     struct wsap_vtcore_options opt = {
         .size = s->size, .scrollback = s->history,
-        .callbacks = { .ud = &got, .reply = on_reply },
+        .callbacks = { .ud = &ctx->got, .reply = on_reply },
     };
     struct wsap_vtcore *t = wsap_vtcore_new(&opt);
     struct model *m = model_new(s->size, s->history, NULL);
@@ -311,15 +325,14 @@ static int run(const struct script *s, enum chunking chunks, uint64_t chunk_seed
                 break;
             }
         }
-        if (compare(m, t, snap, &got, why, cap, verbose ? stderr : NULL)) {
+        if (compare(m, t, snap, &ctx->got, why, cap, verbose ? stderr : NULL)) {
             bad = i;
             if (verbose) dump_all(m, t, snap, stderr);
         }
         model_take_replies(m);
-        got.len = 0;
+        ctx->got.len = 0;
     }
     rng = saved_rng;
-    free(got.s);
     model_free(m);
     wsap_vtcore_free(t);
     return bad;
