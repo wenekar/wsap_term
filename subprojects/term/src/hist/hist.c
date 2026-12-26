@@ -2425,9 +2425,11 @@ static void text_row_readd(struct hist *h, const struct text_row *row)
     const struct hist_runs *rr = &row->runs;
     struct pen_attr pen = row->start;
     uint32_t count;
-    for (const uint8_t *q = rr->data, *end = rr->data + rr->len; q < end;) {
-        q = read_run(q, &pen, &count);
-        hist_runs_add(&h->runs, &pen, count);
+    if (rr->len) {
+        for (const uint8_t *q = rr->data, *end = rr->data + rr->len; q < end;) {
+            q = read_run(q, &pen, &count);
+            hist_runs_add(&h->runs, &pen, count);
+        }
     }
     if (rr->count)
         hist_runs_add(&h->runs, &rr->pen, rr->count);
@@ -2477,7 +2479,8 @@ void wsap_vtcore_hist_push_text(struct hist *h, const struct text_row *row, bool
             uint8_t *dst = h->pages[pg] + off;
             bytes_copy_small(dst, (const char *)row->text, row->text_len);
             uint8_t *ap = dst + row->text_len;
-            bytes_copy_small(ap, (const char *)rr->data, (int)rr->len);
+            if (rr->len)
+                bytes_copy_small(ap, (const char *)rr->data, (int)rr->len);
             uint8_t *end = ap + rr->len;
             if (rr->count && !pen_attr_is_default(&rr->pen))
                 end = emit_run(end, &rr->base, &rr->pen, rr->count);
@@ -2516,9 +2519,11 @@ void wsap_vtcore_hist_push_text(struct hist *h, const struct text_row *row, bool
         !(q = open_room(h, q, row->text_len, runs_need, row->cells)))
         return;
     p = q;
-    memcpy(part_text(h, p) + p->text_len, row->text, row->text_len);
+    if (row->text_len)
+        memcpy(part_text(h, p) + p->text_len, row->text, row->text_len);
     if (copy) {
-        memcpy(h->runs.data + h->runs.len, rr->data, rr->len);
+        if (rr->len)
+            memcpy(h->runs.data + h->runs.len, rr->data, rr->len);
         h->runs.len += rr->len;
         h->runs.base = rr->base;
         h->runs.pen = rr->pen;
@@ -2923,7 +2928,7 @@ void wsap_vtcore_hist_push_utf8_lines(struct hist *restrict h, const uint8_t *re
     if (hist_is_open(h)) {
         const struct hist_utf8_line *l0 = &lines[0];
         struct text_row tr = {
-            .text = (uint8_t *)(uintptr_t)(data + l0->off),
+            .text = l0->text_len ? (uint8_t *)(uintptr_t)(data + l0->off) : NULL,
             .text_len = l0->text_len,
             .cells = l0->cells,
             .wide = l0->wide,
@@ -4324,6 +4329,8 @@ static uint64_t decode_line(const struct hist *h, uint64_t first, uint64_t end, 
 
 int wsap_vtcore_hist_text_decode(const struct text_row *row, struct cell *out, int cap, struct gstore *g)
 {
+    if (cap <= 0 || row->text_len == 0)
+        return 0;
     struct runs_iter it;
     runs_iter_runs(&it, &row->runs, &row->start);
     if (row->flags & HLINE_NARROW) {

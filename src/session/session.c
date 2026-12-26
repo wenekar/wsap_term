@@ -48,6 +48,14 @@ static void publish_worker_sync_frame(struct session *s, uint64_t frame)
         atomic_store_explicit(&s->worker_sync_frame, frame, memory_order_release);
 }
 
+static void sync_timer_cancel(struct session *s)
+{
+    if (!s->sync_timer)
+        return;
+    yasl_loop_del_timer(s->loop, s->sync_timer);
+    s->sync_timer = 0;
+}
+
 /* Tracks active synchronized output frames on the loop thread and ends a frame
  * that remains open past SYNC_FRAME_MAX_NS. Repeated mode 2026 sets keep the
  * same frame number and do not extend the deadline. Returns true when the view
@@ -71,8 +79,12 @@ static bool sync_frame_poll(struct session *s)
     if (frame && !same)
         s->sync_since_ns = now;
     s->sync_frame = frame;
-    if (frame && !s->sync_timer)
-        s->sync_timer = yasl_loop_add_timer(s->loop, SYNC_FRAME_MAX_NS, on_sync_timer, s);
+    if (frame) {
+        if (!s->sync_timer)
+            s->sync_timer = yasl_loop_add_timer(s->loop, SYNC_FRAME_MAX_NS, on_sync_timer, s);
+    } else {
+        sync_timer_cancel(s);
+    }
     return !same;
 }
 
@@ -87,6 +99,10 @@ static uint64_t on_sync_timer(void *ud, uint64_t id, uint64_t delay_ns)
     struct session *s = ud;
     (void)id;
     (void)delay_ns;
+    if (!s->sync_frame) {
+        s->sync_timer = 0;
+        return 0;
+    }
     notify_output(s);
     if (s->sync_frame) {
         uint64_t age = yasl_time_ns() - s->sync_since_ns;
@@ -471,6 +487,8 @@ static void on_ring_ended(void *ud)
         publish_worker_sync_frame(s, 0);
     }
     wsap_vtcore_unlock(s->term);
+    s->sync_frame = 0;
+    sync_timer_cancel(s);
     if (had_sync)
         notify_output(s);
     report_exit(s);
@@ -579,8 +597,7 @@ void session_fini(struct session *s)
     unlink_live(s);
     if (s->pty_resize_timer)
         yasl_loop_del_timer(s->loop, s->pty_resize_timer);
-    if (s->sync_timer)
-        yasl_loop_del_timer(s->loop, s->sync_timer);
+    sync_timer_cancel(s);
     /* Stop the worker before the terminal and the write queue are released. */
     pty_ring_stop(&s->ring);
     session_write_queue_destroy(&s->input_writer);

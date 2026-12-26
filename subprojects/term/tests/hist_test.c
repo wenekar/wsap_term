@@ -789,9 +789,120 @@ static void test_dynamic_ring_grow(void)
     wsap_vtcore_hist_free(&h);
 }
 
+static void test_push_text_null_runs(void)
+{
+    struct hist h;
+    assert(wsap_vtcore_hist_init(&h, 16, 64 * 1024 * 2));
+
+    struct pen_attr def = pen_attr_default();
+    struct pen_attr colored = def;
+    colored.fg = wsap_vtcore_color_rgb(200, 80, 40);
+    colored.flags = CELL_BOLD;
+
+    /* Appending a text_row with runs.data == NULL and runs.len == 0 onto a
+     * matching open line exercises the direct run-copy path. */
+    wsap_vtcore_hist_push_ascii(&h, "abc", 3, NULL, true);
+    uint8_t tail_ascii[] = "def";
+    struct text_row tr_same = {
+        .text = tail_ascii,
+        .text_len = 3,
+        .cells = 3,
+        .start = def,
+        .flags = HLINE_NARROW,
+        .runs = {
+            .data = NULL,
+            .len = 0,
+            .count = 3,
+            .base = def,
+            .pen = def,
+        },
+    };
+    wsap_vtcore_hist_push_text(&h, &tr_same, false);
+    assert(lines(&h) == 1 && !hist_is_open(&h));
+
+    struct cell out[16];
+    assert(wsap_vtcore_hist_decode_segment(&h, 0, 0, 16, out, NULL) == 6);
+    const char *want0 = "abcdef";
+    for (int i = 0; i < 6; i++) {
+        assert(out[i].c == (uint32_t)want0[i]);
+        assert(out[i].fg == WSAP_VTCORE_COLOR_FG && out[i].flags == 0);
+    }
+
+    /* Appending a text_row with runs.data == NULL onto a non-default open line
+     * exercises text_row_readd() when rr->len == 0. */
+    wsap_vtcore_hist_push_ascii(&h, "xy", 2, &colored, true);
+    wsap_vtcore_hist_push_text(&h, &tr_same, false);
+    assert(lines(&h) == 2 && !hist_is_open(&h));
+    assert(wsap_vtcore_hist_decode_segment(&h, 1, 0, 16, out, NULL) == 5);
+    const char *want1 = "xydef";
+    for (int i = 0; i < 5; i++) {
+        assert(out[i].c == (uint32_t)want1[i]);
+        assert(out[i].fg == (i < 2 ? colored.fg : WSAP_VTCORE_COLOR_FG));
+        assert(out[i].flags == (i < 2 ? CELL_BOLD : 0));
+    }
+
+    /* Appending a zero-length text_row with NULL text and runs pointers must
+     * close the open line without calling memcpy with NULL. */
+    wsap_vtcore_hist_push_ascii(&h, "hi", 2, NULL, true);
+    struct text_row tr_empty = {
+        .text = NULL,
+        .text_len = 0,
+        .cells = 0,
+        .start = def,
+        .flags = HLINE_NARROW,
+        .runs = {
+            .data = NULL,
+            .len = 0,
+            .count = 0,
+            .base = def,
+            .pen = def,
+        },
+    };
+    wsap_vtcore_hist_push_text(&h, &tr_empty, false);
+    assert(lines(&h) == 3 && !hist_is_open(&h));
+    assert(wsap_vtcore_hist_decode_segment(&h, 2, 0, 16, out, NULL) == 2);
+    assert(out[0].c == 'h' && out[1].c == 'i');
+
+    /* wsap_vtcore_hist_push_utf8_lines() creates a stack text_row with
+     * runs.data == NULL when closing an open history line. */
+    const uint8_t utf8_data[] = "caf\xc3\xa9" "next";
+    const struct hist_utf8_line batch[2] = {
+        { .off = 0, .text_len = 5, .cells = 4, .wide = 0, .flags = 0 },
+        { .off = 5, .text_len = 4, .cells = 4, .wide = 0, .flags = HLINE_NARROW },
+    };
+    wsap_vtcore_hist_push_ascii(&h, "pre-", 4, NULL, true);
+    wsap_vtcore_hist_push_utf8_lines(&h, utf8_data, batch, 2, 80);
+    assert(lines(&h) == 5 && !hist_is_open(&h));
+    assert(wsap_vtcore_hist_decode_segment(&h, 3, 0, 16, out, NULL) == 8);
+    assert(out[0].c == 'p' && out[3].c == '-' && out[4].c == 'c' && out[7].c == 0x00e9);
+    assert(wsap_vtcore_hist_decode_segment(&h, 4, 0, 16, out, NULL) == 4);
+    assert(out[0].c == 'n' && out[3].c == 't');
+
+    /* Exercise wsap_vtcore_hist_push_utf8_lines() closing a colored open line
+     * and a zero-length line with data == NULL. */
+    wsap_vtcore_hist_push_ascii(&h, "C:", 2, &colored, true);
+    wsap_vtcore_hist_push_utf8_lines(&h, utf8_data, batch, 1, 80);
+    assert(lines(&h) == 6 && !hist_is_open(&h));
+    assert(wsap_vtcore_hist_decode_segment(&h, 5, 0, 16, out, NULL) == 6);
+    assert(out[0].c == 'C' && out[0].fg == colored.fg && out[2].c == 'c' &&
+           out[2].fg == WSAP_VTCORE_COLOR_FG && out[5].c == 0x00e9);
+
+    wsap_vtcore_hist_push_ascii(&h, "end", 3, NULL, true);
+    const struct hist_utf8_line empty_line = {
+        .off = 0, .text_len = 0, .cells = 0, .wide = 0, .flags = HLINE_NARROW,
+    };
+    wsap_vtcore_hist_push_utf8_lines(&h, NULL, &empty_line, 1, 80);
+    assert(lines(&h) == 7 && !hist_is_open(&h));
+    assert(wsap_vtcore_hist_decode_segment(&h, 6, 0, 16, out, NULL) == 3);
+    assert(out[0].c == 'e' && out[2].c == 'd');
+
+    wsap_vtcore_hist_free(&h);
+}
+
 int main(void)
 {
     test_dynamic_ring_grow();
+    test_push_text_null_runs();
     test_short_lines_after_eviction();
     test_large_wide_count();
     test_view_after_prefix_eviction();

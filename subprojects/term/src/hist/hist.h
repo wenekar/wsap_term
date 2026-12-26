@@ -151,7 +151,8 @@ static inline void text_row_start(struct text_row *row, const struct pen_attr *s
 static inline void text_row_unshare(struct text_row *row)
 {
     if (row->storage && row->text != row->storage) {
-        memcpy(row->storage, row->text, row->text_len);
+        if (row->text_len)
+            memcpy(row->storage, row->text, row->text_len);
         row->text = row->storage;
     }
 }
