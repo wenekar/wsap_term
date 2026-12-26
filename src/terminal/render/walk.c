@@ -1,5 +1,14 @@
 #include "terminal/render/walk.h"
 
+#include <stddef.h>
+
+#if defined(__aarch64__) && (!defined(__BYTE_ORDER__) || __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#include <arm_neon.h>
+#define WALK_NEON 1
+#else
+#define WALK_NEON 0
+#endif
+
 #include <wui_tk/grid.h>
 #include <wui_tk/unicode.h>
 #include "terminal/render/term_frame.h"
@@ -33,6 +42,13 @@ _Static_assert((int)WSAP_VTCORE_UNDERLINE_NONE == (int)WUI_TK_UNDERLINE_NONE &&
 _Static_assert(WSAP_VTCORE_COLOR_FG == (WSAP_VTCORE_COLOR_SLOT | WSAP_VTCORE_PALETTE_FG) &&
                WSAP_VTCORE_COLOR_BG == (WSAP_VTCORE_COLOR_SLOT | WSAP_VTCORE_PALETTE_BG),
                "default foreground and background color slots must match palette indices");
+_Static_assert(offsetof(struct wsap_vtcore_cell, text) == 0 &&
+               offsetof(struct wsap_vtcore_cell, fg) == 4 &&
+               offsetof(struct wsap_vtcore_cell, bg) == 8 &&
+               offsetof(struct wsap_vtcore_cell, attrs) == 12 &&
+               offsetof(struct wsap_vtcore_cell, width) == 14 &&
+               offsetof(struct wsap_vtcore_cell, reserved) == 15,
+               "wsap_vtcore_cell layout must match 4x32-bit NEON lanes");
 
 static const uint32_t zero_palette[WSAP_VTCORE_PALETTE_SIZE];
 
@@ -254,9 +270,20 @@ void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
     const uint32_t default_bg = f->default_bg;
     const uint16_t hidden_mask = (uint16_t)(WSAP_VTCORE_ATTR_CONCEAL |
                                             (f->blink_on ? 0u : WSAP_VTCORE_ATTR_BLINK));
-    const uint16_t special_mask = (uint16_t)(ATTR_DECOR_BITS | WSAP_VTCORE_ATTR_FAINT |
-                                             WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT |
-                                             hidden_mask);
+    const uint16_t wide_special_mask = (uint16_t)(ATTR_DECOR_BITS | WSAP_VTCORE_ATTR_FAINT |
+                                                  hidden_mask);
+    const uint16_t special_mask = (uint16_t)(wide_special_mask |
+                                             WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT);
+#if WALK_NEON
+    const uint32x4_t v_meta_mask = vdupq_n_u32(0x00FF0000u | (uint32_t)special_mask);
+    const uint32x4_t v_meta_want = vdupq_n_u32(0x00010000u);
+    const uint32x4_t v_width_mask = vdupq_n_u32(0x00FF0000u);
+    const uint32x4_t v_one = vdupq_n_u32(1u);
+    const uint32x4_t v_max_text = vdupq_n_u32(WUI_TK_GRAPHEME_HANDLE_BASE - 1u);
+    const uint32x4_t v_space = vdupq_n_u32(' ');
+    const uint32x4_t v_variant = vdupq_n_u32(ATTR_VARIANT_BITS);
+    const uint32x4_t v_blank_hi = vdupq_n_u32((uint32_t)WUI_TK_CELL_BLANK << 16);
+#endif
 
     /* Maintain two loop invariants: (last_fg, last_bg) always equals the
      * resolved colors of (last_raw_fg, last_raw_bg), and whenever
@@ -292,8 +319,60 @@ void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
         if (c->width == 1 && !(c->attrs & special_mask) &&
             c->fg == last_raw_fg && c->bg == last_raw_bg &&
             (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u) {
-            uint32_t last_text;
-            do {
+            uint32_t last_text = c->text;
+#if WALK_NEON
+            if (col + 4 <= c1) {
+                const uint32x4_t v_raw_fg = vdupq_n_u32(last_raw_fg);
+                const uint32x4_t v_raw_bg = vdupq_n_u32(last_raw_bg);
+                do {
+                    uint32x4x4_t v = vld4q_u32((const uint32_t *)c);
+                    uint32x4_t ok_fg = vceqq_u32(v.val[1], v_raw_fg);
+                    uint32x4_t ok_bg = vceqq_u32(v.val[2], v_raw_bg);
+                    uint32x4_t ok_meta = vceqq_u32(vandq_u32(v.val[3], v_meta_mask), v_meta_want);
+                    uint32x4_t ok_text = vcltq_u32(vsubq_u32(v.val[0], v_one), v_max_text);
+                    uint32x4_t ok = vandq_u32(vandq_u32(ok_fg, ok_bg),
+                                              vandq_u32(ok_meta, ok_text));
+                    if (vminvq_u32(ok) == 0u)
+                        break;
+                    uint32x4_t sf = vorrq_u32(
+                        vandq_u32(v.val[3], v_variant),
+                        vandq_u32(vcleq_u32(v.val[0], v_space), v_blank_hi));
+                    uint32_t t0 = vgetq_lane_u32(v.val[0], 0);
+                    uint32_t t1 = vgetq_lane_u32(v.val[0], 1);
+                    uint32_t t2 = vgetq_lane_u32(v.val[0], 2);
+                    uint32_t t3 = vgetq_lane_u32(v.val[0], 3);
+                    uint32_t sf0 = vgetq_lane_u32(sf, 0);
+                    uint32_t sf1 = vgetq_lane_u32(sf, 1);
+                    uint32_t sf2 = vgetq_lane_u32(sf, 2);
+                    uint32_t sf3 = vgetq_lane_u32(sf, 3);
+                    out[0] = (wui_tk_grid_cell){
+                        .fg = last_fg, .bg = last_bg, .text = t0, .ul = 0,
+                        .style = (uint16_t)sf0, .flags = (uint16_t)(sf0 >> 16),
+                    };
+                    out[1] = (wui_tk_grid_cell){
+                        .fg = last_fg, .bg = last_bg, .text = t1, .ul = 0,
+                        .style = (uint16_t)sf1, .flags = (uint16_t)(sf1 >> 16),
+                    };
+                    out[2] = (wui_tk_grid_cell){
+                        .fg = last_fg, .bg = last_bg, .text = t2, .ul = 0,
+                        .style = (uint16_t)sf2, .flags = (uint16_t)(sf2 >> 16),
+                    };
+                    out[3] = (wui_tk_grid_cell){
+                        .fg = last_fg, .bg = last_bg, .text = t3, .ul = 0,
+                        .style = (uint16_t)sf3, .flags = (uint16_t)(sf3 >> 16),
+                    };
+                    last_text = t3;
+                    out += 4;
+                    col += 4;
+                    if (col >= c1)
+                        goto done_cells;
+                    c = &cells[col];
+                } while (col + 4 <= c1);
+            }
+#endif
+            while (c->width == 1 && !(c->attrs & special_mask) &&
+                   c->fg == last_raw_fg && c->bg == last_raw_bg &&
+                   (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u) {
                 uint32_t text = c->text;
                 last_text = text;
                 out->fg = last_fg;
@@ -307,13 +386,48 @@ void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
                 if (col >= c1)
                     goto done_cells;
                 c = &cells[col];
-            } while (c->width == 1 && !(c->attrs & special_mask) &&
-                     c->fg == last_raw_fg && c->bg == last_raw_bg &&
-                     (c->text - 1u) < WUI_TK_GRAPHEME_HANDLE_BASE - 1u);
+            }
             prev_shapeable = last_text > ' ';
         }
 
         if (c->width != 0 && c->text == 0) {
+            if (c->width == 1) {
+                const wui_tk_grid_cell blank_cell = {
+                    .fg = default_fg,
+                    .bg = default_bg,
+                    .text = ' ',
+                    .ul = 0,
+                    .style = 0,
+                    .flags = WUI_TK_CELL_BLANK,
+                };
+#if WALK_NEON
+                while (col + 4 <= c1) {
+                    uint32x4x4_t v = vld4q_u32((const uint32_t *)c);
+                    uint32x4_t ok_text = vceqzq_u32(v.val[0]);
+                    uint32x4_t ok_width = vceqq_u32(vandq_u32(v.val[3], v_width_mask), v_meta_want);
+                    if (vminvq_u32(vandq_u32(ok_text, ok_width)) == 0u)
+                        break;
+                    out[0] = blank_cell;
+                    out[1] = blank_cell;
+                    out[2] = blank_cell;
+                    out[3] = blank_cell;
+                    out += 4;
+                    col += 4;
+                    if (col >= c1)
+                        goto done_cells;
+                    c = &cells[col];
+                }
+#endif
+                while (c->width == 1 && c->text == 0) {
+                    *out++ = blank_cell;
+                    col++;
+                    if (col >= c1)
+                        goto done_cells;
+                    c = &cells[col];
+                }
+                prev_shapeable = false;
+                continue;
+            }
             out->fg = default_fg;
             out->bg = default_bg;
             out->text = ' ';
@@ -354,6 +468,48 @@ void term_read_row(const void *source, wui_tk_font_session *fonts, int32_t row,
             prev_shapeable = is_shape;
             out++;
             col++;
+            continue;
+        }
+
+        /* Fast inline branch for common wide (CJK/emoji) head + tail pairs. */
+        if (c->width == 2 && col + 1 < c1 && cells[col + 1].width == 0 &&
+            !(c->attrs & wide_special_mask) &&
+            !(c->text & WSAP_VTCORE_TEXT_CLUSTER)) {
+            do {
+                uint32_t text = c->text;
+                uint16_t style = (uint16_t)((c->attrs & ATTR_VARIANT_BITS) |
+                                            ((c->attrs & (WSAP_VTCORE_ATTR_EMOJI | WSAP_VTCORE_ATTR_TEXT)) << 1) |
+                                            WUI_TK_CELL_STYLE_WIDE);
+                uint16_t blank = text <= ' ' ? WUI_TK_CELL_BLANK : 0;
+                uint32_t head_fg = last_fg;
+                uint32_t head_bg = last_bg;
+                const struct wsap_vtcore_cell *tail = &cells[col + 1];
+                if (tail->fg != last_raw_fg) {
+                    last_raw_fg = tail->fg;
+                    last_fg = resolve_color(palette, tail->fg);
+                }
+                if (tail->bg != last_raw_bg) {
+                    last_raw_bg = tail->bg;
+                    last_bg = resolve_color(palette, tail->bg);
+                }
+                out[0] = (wui_tk_grid_cell){
+                    .fg = head_fg, .bg = head_bg, .text = text, .ul = 0,
+                    .style = style, .flags = (uint16_t)(WUI_TK_CELL_WIDE | blank),
+                };
+                out[1] = (wui_tk_grid_cell){
+                    .fg = last_fg, .bg = last_bg, .text = text, .ul = 0,
+                    .style = style, .flags = (uint16_t)(WUI_TK_CELL_WIDE_TAIL | blank),
+                };
+                out += 2;
+                col += 2;
+                if (col >= c1)
+                    goto done_cells;
+                c = &cells[col];
+            } while (col + 1 < c1 && c->width == 2 && cells[col + 1].width == 0 &&
+                     !(c->attrs & wide_special_mask) &&
+                     c->text != 0 && !(c->text & WSAP_VTCORE_TEXT_CLUSTER) &&
+                     c->fg == last_raw_fg && c->bg == last_raw_bg);
+            prev_shapeable = false;
             continue;
         }
 

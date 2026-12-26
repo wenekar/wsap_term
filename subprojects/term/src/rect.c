@@ -85,7 +85,8 @@ void wsap_vtcore_sc_decfra(struct wsap_vtcore *t, const struct csi *csi)
         struct cell *cells = row_cells(t, p);
         struct srow *row = &t->scr.slot[p];
         sc_graphics_overwrite(t, row, a.left, y, a.right - a.left + 1);
-        clear_wide_edges(cells, a.left, a.right + 1, row->len);
+        if (WSAP_VTCORE_EXPECT(row->flags & RF_WIDE, 0))
+            clear_wide_edges(cells, a.left, a.right + 1, row->len);
         wsap_vtcore_row_fill_gap(row, a.left);
         for (int x = a.left; x <= a.right; x++)
             cells[x] = fill;
@@ -148,7 +149,8 @@ static void deccra_row(struct wsap_vtcore *t, int sy, int sx, int dy, int dx, in
     struct srow *drow = &t->scr.slot[pd];
     sc_graphics_overwrite(t, drow, dx, dy, width);
     int old_len = drow->len;
-    clear_wide_edges(dst, dx, dx + width, old_len);
+    if (WSAP_VTCORE_EXPECT(drow->flags & RF_WIDE, 0))
+        clear_wide_edges(dst, dx, dx + width, old_len);
     area_put_cells(drow, dx, dx + width - 1, tmp, ext);
     if (ext > 0)
         drow->flags |= content;
@@ -157,7 +159,8 @@ static void deccra_row(struct wsap_vtcore *t, int sy, int sx, int dy, int dx, in
         row_set_wrapped(drow, false);
     /* A wide character cut by an edge of the copied cells loses its other
      * half. */
-    repair_wide_row(dst, dx - 1, dx + width + 1, t->cols, drow->len);
+    if (WSAP_VTCORE_EXPECT(drow->flags & RF_WIDE, 0))
+        repair_wide_row(dst, dx - 1, dx + width + 1, t->cols, drow->len);
     drow->version++;
 }
 

@@ -23,7 +23,7 @@ static void *grow(struct grow_buf *b, size_t bytes)
     return b->data;
 }
 
-static bool screen_setup(struct screen *s, int cols, int rows, uint64_t *next_uid)
+static bool screen_setup(struct screen *s, int cols, int rows, uint64_t *next_uid, bool fill_slab)
 {
     int stride = (cols + 15) & ~15;
     size_t text = TEXT_ROW_BYTES(stride), runs = TEXT_ROW_RUNS(stride);
@@ -53,13 +53,15 @@ static bool screen_setup(struct screen *s, int cols, int rows, uint64_t *next_ui
         s->text_slab = text_slab;
         s->text_cap = bytes;
     }
-    fill_cells(s->cells_slab, (int)cells, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
+    if (fill_slab)
+        fill_cells(s->cells_slab, (int)cells, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
     s->rows = rows;
     s->cols = cols;
     s->top = 0;
     s->stride = stride;
     s->top_id = 0;
     s->top_seg = 0;
+    uint8_t init_flags = fill_slab ? RF_TAIL_PADDED : 0;
     for (int i = 0; i < rows; i++) {
         struct srow *r = &s->slot[i];
         *r = (struct srow){
@@ -74,7 +76,7 @@ static bool screen_setup(struct screen *s, int cols, int rows, uint64_t *next_ui
             .uid = ++(*next_uid),
             .version = 1,
             .kind = ROW_CELLS,
-            .flags = RF_TAIL_PADDED,
+            .flags = init_flags,
         };
     }
     return true;
@@ -108,7 +110,7 @@ static void screen_push_row_inner(struct wsap_vtcore *t, struct srow *row)
         return;
     }
     if (WSAP_VTCORE_EXPECT(wrapped && row->len < cols, 0) && !line_size) {
-        srow_settle(row, cols);
+        srow_settle(row, cols, t->gstore);
         if (!(row->flags & RF_TAIL_PADDED))
             fill_cells(row->cells + row->len, cols - row->len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         row->flags |= RF_TAIL_PADDED;
@@ -160,9 +162,9 @@ int wsap_vtcore_history_rows(const struct wsap_vtcore *t)
     if (!t)
         return 0;
     struct wsap_vtcore *locked = (struct wsap_vtcore *)t;
-    wsap_vtcore_write_begin(locked);
+    wsap_vtcore_lock_acquire(locked);
     int rows = wsap_vtcore_screen_history_rows(locked);
-    wsap_vtcore_write_end(locked);
+    wsap_vtcore_lock_release(locked);
     return rows;
 }
 
@@ -202,7 +204,7 @@ const struct cell *wsap_vtcore_screen_view_row(const struct wsap_vtcore *t, int 
         fill_cells(out + srow->len, t->cols - srow->len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         return out;
     }
-    text_row_cells(srow, out, t->cols);
+    text_row_cells(srow, out, t->cols, t->gstore);
     return out;
 }
 
@@ -275,24 +277,77 @@ static int history_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t
     return y;
 }
 
+_Static_assert((unsigned)RF_WRAPPED == (unsigned)ROW_FLAG_WRAPPED,
+               "RF_WRAPPED must match ROW_FLAG_WRAPPED");
+
+static inline uint8_t emit_live_row_keys(const struct srow *restrict row, int count,
+                                         uint64_t *restrict keys, uint8_t *restrict sizes,
+                                         uint64_t serial_mix)
+{
+    const uint8_t mask = (uint8_t)(RF_LINE_SIZE | RF_WRAPPED);
+    uint8_t any = 0;
+    int i = 0;
+    for (; i + 4 <= count; i += 4) {
+        const struct srow *r0 = &row[i], *r1 = &row[i + 1];
+        const struct srow *r2 = &row[i + 2], *r3 = &row[i + 3];
+        keys[i]     = mix64(row_uid(r0) ^ ((uint64_t)r0->version << 32) ^ serial_mix);
+        keys[i + 1] = mix64(row_uid(r1) ^ ((uint64_t)r1->version << 32) ^ serial_mix);
+        keys[i + 2] = mix64(row_uid(r2) ^ ((uint64_t)r2->version << 32) ^ serial_mix);
+        keys[i + 3] = mix64(row_uid(r3) ^ ((uint64_t)r3->version << 32) ^ serial_mix);
+        uint8_t s0 = (uint8_t)(r0->flags & mask);
+        uint8_t s1 = (uint8_t)(r1->flags & mask);
+        uint8_t s2 = (uint8_t)(r2->flags & mask);
+        uint8_t s3 = (uint8_t)(r3->flags & mask);
+        sizes[i] = s0;
+        sizes[i + 1] = s1;
+        sizes[i + 2] = s2;
+        sizes[i + 3] = s3;
+        any |= (uint8_t)(s0 | s1 | s2 | s3);
+    }
+    for (; i < count; i++) {
+        const struct srow *r = &row[i];
+        keys[i] = mix64(row_uid(r) ^ ((uint64_t)r->version << 32) ^ serial_mix);
+        uint8_t s = (uint8_t)(r->flags & mask);
+        sizes[i] = s;
+        any |= s;
+    }
+    return any;
+}
+
 /* Keep this out of line. Inlined into the snapshot update, it moved the row
  * conversion loop there, and full repaints measured 15% slower. */
 WSAP_VTCORE_NOINLINE
-void wsap_vtcore_screen_view_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes)
+bool wsap_vtcore_screen_view_row_keys_ex(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes)
 {
     uint64_t serial_mix = mix64(t->serial);
-    int history = t->view.anchor.active ? history_row_keys(t, keys, sizes, serial_mix) : 0;
-    /* The live rows always start at the top of the screen ring. Their
-     * versions include changes to the line size. */
-    const struct srow *row = t->scr.slot + t->scr.top;
-    const struct srow *end = t->scr.slot + t->scr.rows;
-    for (int y = history; y < t->rows; y++) {
-        keys[y] = mix64(row_uid(row) ^ ((uint64_t)row->version << 32) ^ serial_mix);
-        sizes[y] = (uint8_t)((row->flags & RF_LINE_SIZE) |
-                             ((row->flags & RF_WRAPPED) ? ROW_FLAG_WRAPPED : 0));
-        if (++row == end)
-            row = t->scr.slot;
+    uint8_t any = 0;
+    int history = 0;
+    if (WSAP_VTCORE_EXPECT(t->view.anchor.active, 0)) {
+        history = history_row_keys(t, keys, sizes, serial_mix);
+        for (int y = 0; y < history; y++)
+            any |= sizes[y];
     }
+    /* The live rows always start at the top of the screen ring. Split the ring
+     * into at most two contiguous ranges so the inner loop has no wrap check. */
+    int live = t->rows - history;
+    if (live > 0) {
+        int top = t->scr.top;
+        int n1 = t->scr.rows - top;
+        if (n1 > live)
+            n1 = live;
+        any |= emit_live_row_keys(t->scr.slot + top, n1, keys + history, sizes + history,
+                                  serial_mix);
+        if (live > n1)
+            any |= emit_live_row_keys(t->scr.slot, live - n1, keys + history + n1,
+                                      sizes + history + n1, serial_mix);
+    }
+    return any != 0;
+}
+
+WSAP_VTCORE_NOINLINE
+void wsap_vtcore_screen_view_row_keys(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes)
+{
+    (void)wsap_vtcore_screen_view_row_keys_ex(t, keys, sizes);
 }
 
 void wsap_vtcore_screen_reset_line_sizes(struct wsap_vtcore *t)
@@ -352,13 +407,13 @@ struct wsap_vtcore_scrollback wsap_vtcore_scrollback(const struct wsap_vtcore *t
     if (!t)
         return (struct wsap_vtcore_scrollback){ 0 };
     struct wsap_vtcore *locked = (struct wsap_vtcore *)t;
-    wsap_vtcore_write_begin(locked);
+    wsap_vtcore_lock_acquire(locked);
     struct wsap_vtcore_scrollback sb = { 0 };
     if (!t->alternate) {
         sb.total = wsap_vtcore_screen_history_rows(locked);
         sb.offset = wsap_vtcore_view_offset(t);
     }
-    wsap_vtcore_write_end(locked);
+    wsap_vtcore_lock_release(locked);
     return sb;
 }
 
@@ -397,11 +452,56 @@ void wsap_vtcore_screen_delete_chars(struct wsap_vtcore *t, int n)
     if (n <= 0)
         return;
     int p = phys_row(t, t->cursor_y);
+    struct srow *raw = &t->scr.slot[p];
+    if (WSAP_VTCORE_LIKELY(!t->lr_margin_mode && erase_is_blank(t) &&
+                           !(raw->flags & RF_LINE_SIZE) &&
+                           !(raw->uid & GRAPHICS_ROW_BIT))) {
+        if (raw->kind == ROW_ASCII) {
+            int len = raw->len;
+            if (x < len) {
+                if (raw->text.text != raw->ascii) {
+                    memcpy(raw->ascii, raw->text.text, (size_t)len);
+                    raw->text.text = raw->ascii;
+                }
+                if (x + n < len) {
+                    memmove(raw->ascii + x, raw->ascii + x + n, (size_t)(len - (x + n)));
+                    raw->len = (uint16_t)(len - n);
+                } else {
+                    raw->len = (uint16_t)x;
+                }
+            }
+            row_set_wrapped(raw, false);
+            raw->version++;
+            return;
+        }
+        if (raw->kind == ROW_TEXT) {
+            struct text_row *tr = &raw->text;
+            if ((tr->flags & HLINE_NARROW) && tr->runs.len == 0 && tr->fill_to == 0) {
+                int len = tr->cells;
+                if (x < len) {
+                    text_row_unshare(tr);
+                    if (x + n < len) {
+                        memmove(tr->text + x, tr->text + x + n, (size_t)(len - (x + n)));
+                        uint16_t nl = (uint16_t)(len - n);
+                        tr->text_len = tr->cells = raw->len = nl;
+                        tr->runs.count = nl;
+                    } else {
+                        tr->text_len = tr->cells = raw->len = (uint16_t)x;
+                        tr->runs.count = (uint32_t)x;
+                    }
+                }
+                row_set_wrapped(raw, false);
+                raw->version++;
+                return;
+            }
+        }
+    }
     struct cell *row = row_cells(t, p);
-    struct srow *srow = wsap_vtcore_row(t, t->cursor_y);
+    struct srow *srow = &t->scr.slot[p];
     sc_graphics_overwrite(t, srow, x, t->cursor_y, right - x);
     int len = srow->len;
-    clear_wide_edges(row, x, x + n, len);
+    if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0))
+        clear_wide_edges(row, x, x + n, len);
     if (len > cols) {
         clear_cells_default(row + cols, len - cols);
         len = cols;
@@ -429,10 +529,12 @@ void wsap_vtcore_screen_delete_chars(struct wsap_vtcore *t, int n)
             srow->len = (uint16_t)right;
     }
     row_set_wrapped(srow, false);
-    int repair_end = len;
-    if (t->lr_margin_mode && repair_end < right + 1)
-        repair_end = right + 1;
-    repair_wide_row(row, x - 1, repair_end, cols, srow->len);
+    if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0)) {
+        int repair_end = len;
+        if (t->lr_margin_mode && repair_end < right + 1)
+            repair_end = right + 1;
+        repair_wide_row(row, x - 1, repair_end, cols, srow->len);
+    }
     srow->version++;
 }
 
@@ -480,10 +582,12 @@ void wsap_vtcore_screen_insert_chars(struct wsap_vtcore *t, int n)
     }
     srow->flags &= (uint8_t)~RF_TAIL_PADDED;
     row_set_wrapped(srow, false);
-    int repair_end = x + n + 1 > len + 1 ? x + n + 1 : len + 1;
-    if (t->lr_margin_mode && repair_end < right + 1)
-        repair_end = right + 1;
-    repair_wide_row(row, x - 1, repair_end, cols, srow->len);
+    if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0)) {
+        int repair_end = x + n + 1 > len + 1 ? x + n + 1 : len + 1;
+        if (t->lr_margin_mode && repair_end < right + 1)
+            repair_end = right + 1;
+        repair_wide_row(row, x - 1, repair_end, cols, srow->len);
+    }
     srow->version++;
 }
 
@@ -642,24 +746,44 @@ void wsap_vtcore_screen_erase(struct wsap_vtcore *t, int mode)
         bool tail_clean = erase_is_blank(t);
         int rows = t->rows;
         int cols = t->cols;
+        int top = t->scr.top;
         const struct srow *slots = t->scr.slot;
-        int p = phys_row(t, rows - 1);
-        for (int y = rows - 1; y >= 0; y--) {
+        uint8_t dirty_flags = 0;
+        /* Scan the ring backwards as two contiguous slices so the hot blank-row
+         * loop avoids wrap arithmetic and per-row flag branches. */
+        for (int p = top - 1; p >= 0; p--) {
             const struct srow *r = &slots[p];
-            p = (p == 0) ? rows - 1 : p - 1;
             if (WSAP_VTCORE_EXPECT(r->len == 0, 1)) {
-                /* ED 2 makes each row single width and clears its marks. */
-                if (WSAP_VTCORE_EXPECT((r->flags & (RF_WRAPPED | RF_LINE_SIZE | RF_MARKS)) != 0, 0))
-                    tail_clean = false;
+                dirty_flags |= r->flags;
                 continue;
             }
             if (srow_has_text(r, cols)) {
-                last_active = y;
+                last_active = p + rows - top;
+                goto ed2_found;
+            }
+            tail_clean = false;
+        }
+        for (int p = rows - 1; p >= top; p--) {
+            const struct srow *r = &slots[p];
+            if (WSAP_VTCORE_EXPECT(r->len == 0, 1)) {
+                dirty_flags |= r->flags;
+                continue;
+            }
+            if (srow_has_text(r, cols)) {
+                last_active = p - top;
                 break;
             }
             tail_clean = false;
         }
+    ed2_found:
+        if (WSAP_VTCORE_EXPECT((dirty_flags & (RF_WRAPPED | RF_LINE_SIZE | RF_MARKS)) != 0, 0))
+            tail_clean = false;
         if (last_active >= 0 && !t->alternate) {
+            if (WSAP_VTCORE_LIKELY(last_active == 0 && tail_clean)) {
+                wsap_vtcore_screen_scroll_up(t);
+                t->view.anchor = (struct view_anchor){0};
+                return;
+            }
             /* ED does not move the cursor, but the scroll can put a
              * double-size row under it. The erase below makes all rows single
              * width, so restore the column instead of clamping it. */
@@ -1034,7 +1158,8 @@ void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, 
         struct cell *cells = row_cells(t, p);
         struct srow *row = &t->scr.slot[p];
         sc_graphics_overwrite(t, row, left, y, right - left + 1);
-        clear_wide_edges(cells, left, right + 1, row->len);
+        if (WSAP_VTCORE_EXPECT(row->flags & RF_WIDE, 0))
+            clear_wide_edges(cells, left, right + 1, row->len);
         row_set_wrapped(row, false);
     }
 
@@ -1051,7 +1176,8 @@ void wsap_vtcore_screen_scroll_rect(struct wsap_vtcore *t, int top, int bottom, 
 
     for (int y = top; y <= bottom; y++) {
         struct srow *row = &t->scr.slot[phys_row(t, y)];
-        repair_wide_row(row->cells, left - 1, right + 2, t->cols, row->len);
+        if (WSAP_VTCORE_EXPECT(row->flags & RF_WIDE, 0))
+            repair_wide_row(row->cells, left - 1, right + 2, t->cols, row->len);
         row->version++;
     }
 }
@@ -1091,7 +1217,7 @@ void wsap_vtcore_screen_set_alternate(struct wsap_vtcore *t, bool enabled, bool 
     if (enabled) {
         bool resize = t->alt_scr.cols != t->cols || t->alt_scr.rows != t->rows;
         if (!t->alt_allocated || (resize && clear)) {
-            if (!screen_setup(&t->alt_scr, t->cols, t->rows, &t->next_row_uid))
+            if (!screen_setup(&t->alt_scr, t->cols, t->rows, &t->next_row_uid, true))
                 return;
             t->alt_allocated = true;
         } else if (clear) {
@@ -1219,7 +1345,7 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     wsap_vtcore_palette_init(&t->palette, &opt->theme);
 
     t->next_row_uid = 1;
-    if (!screen_setup(&t->scr, cols, rows, &t->next_row_uid)) {
+    if (!screen_setup(&t->scr, cols, rows, &t->next_row_uid, true)) {
         wsap_vtcore_mutex_destroy(&t->write_lock);
         free(t);
         return NULL;
@@ -1256,6 +1382,7 @@ struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
     memcpy(t->tcap_name, t->name, sizeof(t->name));
     wsap_vtcore_tabs_default(t);
     t->full_gen = 1;
+    t->change_gen = 1;
     memset(t->text_width.lo, 0xFF, sizeof(t->text_width.lo));
 
     return t;
@@ -1274,6 +1401,7 @@ void wsap_vtcore_free(struct wsap_vtcore *t)
     free(t->resize.line.data);
     free(t->ascii_ends.data);
     free(t->ascii_tail.data);
+    free(t->utf8_scratch.data);
     wsap_vtcore_hist_free(&t->hist);
     wsap_vtcore_hist_view_free(&t->view);
     free(t->view_row_scratch);
@@ -1382,8 +1510,6 @@ static bool reflow_target_end_row(struct reflow_target *r, bool wrapped)
     struct cell *dst_cells = reflow_out_row_cells(r, idx);
     int len = r->x > r->cols ? r->cols : r->x;
     memcpy(dst_cells, r->cells, (size_t)len * sizeof(struct cell));
-    if (len < r->cols)
-        fill_cells(dst_cells + len, r->cols - len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
     dst->len = len;
     dst->wrapped = wrapped;
     dst->size = r->size;
@@ -1548,7 +1674,29 @@ static uint8_t resized_row_flags(const struct cell *cells, int len)
 {
     uint16_t flags = 0;
     uint32_t text = 0;
-    for (int x = 0; x < len; x++) {
+    int x = 0;
+#if defined(__aarch64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (len >= 4) {
+        uint32x4_t acc0 = vdupq_n_u32(0), acc1 = vdupq_n_u32(0);
+        for (; x + 8 <= len; x += 8) {
+            uint32x4x4_t a = vld1q_u32_x4((const uint32_t *)(const void *)(cells + x));
+            uint32x4x4_t b = vld1q_u32_x4((const uint32_t *)(const void *)(cells + x + 4));
+            acc0 = vorrq_u32(acc0, vorrq_u32(vorrq_u32(a.val[0], a.val[1]),
+                                             vorrq_u32(a.val[2], a.val[3])));
+            acc1 = vorrq_u32(acc1, vorrq_u32(vorrq_u32(b.val[0], b.val[1]),
+                                             vorrq_u32(b.val[2], b.val[3])));
+        }
+        acc0 = vorrq_u32(acc0, acc1);
+        for (; x + 4 <= len; x += 4) {
+            uint32x4x4_t a = vld1q_u32_x4((const uint32_t *)(const void *)(cells + x));
+            acc0 = vorrq_u32(acc0, vorrq_u32(vorrq_u32(a.val[0], a.val[1]),
+                                             vorrq_u32(a.val[2], a.val[3])));
+        }
+        text = vgetq_lane_u32(acc0, 0);
+        flags = (uint16_t)vgetq_lane_u32(acc0, 3);
+    }
+#endif
+    for (; x < len; x++) {
         flags |= cells[x].flags;
         text |= cells[x].c;
     }
@@ -1701,7 +1849,7 @@ static bool resize_target(struct wsap_vtcore *t, struct screen *out, int cols, i
 {
     *out = t->spare;
     t->spare = (struct screen){ 0 };
-    if (!screen_setup(out, cols, rows, &t->next_row_uid)) {
+    if (!screen_setup(out, cols, rows, &t->next_row_uid, false)) {
         t->spare = *out;
         return false;
     }
@@ -1710,10 +1858,12 @@ static bool resize_target(struct wsap_vtcore *t, struct screen *out, int cols, i
     return true;
 }
 
-static void copy_srow_resized(struct srow *dst, struct srow *src, int old_cols, int cols)
+static void copy_srow_resized(struct srow *dst, struct srow *src, int old_cols, int cols,
+                              struct gstore *g)
 {
     int new_len = src->len < cols ? src->len : cols;
-    if (src->kind == ROW_TEXT && src->len <= cols) {
+    if (src->kind == ROW_TEXT && src->len <= cols &&
+        (size_t)src->text.text_len + (size_t)(cols - src->text.cells) + 16 <= TEXT_ROW_BYTES(cols)) {
         struct text_row *d = &dst->text;
         const struct text_row *s = &src->text;
         memcpy(d->text, s->text, s->text_len);
@@ -1731,18 +1881,22 @@ static void copy_srow_resized(struct srow *dst, struct srow *src, int old_cols, 
         d->runs.pen = s->runs.pen;
         d->runs.count = s->runs.count;
         dst->kind = ROW_TEXT;
-        dst->flags = (src->flags & (RF_WRAPPED | RF_WIDE | RF_MARKS)) | RF_TAIL_PADDED;
+        /* cells_slab is uninitialized when fill_slab is false. */
+        dst->flags = (uint8_t)(src->flags & (RF_WRAPPED | RF_WIDE | RF_CLUSTER | RF_MARKS));
     } else {
-        srow_settle(src, old_cols);
+        srow_settle(src, old_cols, g);
         if (new_len > 0)
             memcpy(dst->cells, src->cells, (size_t)new_len * sizeof(struct cell));
         if (cols < old_cols && new_len == cols) {
-            repair_wide_row(dst->cells, cols - 1, cols, cols, new_len);
+            if (src->flags & RF_WIDE)
+                repair_wide_row(dst->cells, cols - 1, cols, cols, new_len);
         } else if (old_cols == 1 && cols > 1 && new_len && (dst->cells[0].flags & CELL_WIDE)) {
             /* A one-column grid keeps the lead cell without its continuation. */
             write_cell_span(dst->cells, 0, dst->cells[0], 2);
             new_len = 2;
         }
+        if (new_len < cols)
+            fill_cells(dst->cells + new_len, cols - new_len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         dst->kind = ROW_CELLS;
         dst->flags = (uint8_t)((src->flags & (RF_WRAPPED | RF_WIDE | RF_CLUSTER | RF_LINE_SIZE | RF_MARKS)) |
                               RF_TAIL_PADDED);
@@ -1760,7 +1914,7 @@ static bool resize_inactive_screen(struct wsap_vtcore *t)
     if (!resize_target(t, &resized, t->cols, t->rows, old))
         return false;
     for (int y = 0; y < old->rows && y < t->rows; y++)
-        copy_srow_resized(&resized.slot[y], screen_get_row(old, y), old->cols, t->cols);
+        copy_srow_resized(&resized.slot[y], screen_get_row(old, y), old->cols, t->cols, t->gstore);
     t->spare = *old;
     *old = resized;
     return true;
@@ -1814,7 +1968,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
             struct srow *old_r = &active_scr->slot[p_curr];
             srow_materialize_text(old_r);
             p_curr = (p_curr + 1 == old_rows) ? 0 : p_curr + 1;
-            copy_srow_resized(&new_scr.slot[y], old_r, old_cols, cols);
+            copy_srow_resized(&new_scr.slot[y], old_r, old_cols, cols, t->gstore);
         }
         int first_new = y;
 
@@ -1895,7 +2049,7 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         bool wrapped = (src->flags & RF_WRAPPED) != 0;
 
         if (src->kind != ROW_CELLS)
-            srow_settle(src, old_cols);
+            srow_settle(src, old_cols, t->gstore);
         const struct cell *cells = src->cells;
         if (WSAP_VTCORE_EXPECT(src->flags & RF_MARKS, 0))
             mark_merge(&r.mark_next, wsap_vtcore_marks_row(t, src));
@@ -2021,6 +2175,8 @@ static bool wsap_vtcore_resize_internal(struct wsap_vtcore *t, int cols, int row
         /* A double-size row keeps its visible length. Other wrapped rows
          * pad to the full width, as a scroll does. */
         int push_len = (r.out[i].wrapped && len < cols && !r.out[i].size) ? cols : len;
+        if (push_len > len)
+            fill_cells(out + len, push_len - len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         struct mark_at at = wsap_vtcore_marks_hist_at(&t->hist);
         wsap_vtcore_hist_push_row(&t->hist, out, push_len, r.out[i].wrapped, t->gstore);
         if (r.out[i].uid & GRAPHICS_ROW_BIT)

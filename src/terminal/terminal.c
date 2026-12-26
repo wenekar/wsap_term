@@ -266,6 +266,8 @@ void terminal_destroy(struct terminal *t)
         yasl_loop_del_timer(t->loop, t->view.accessibility_timer);
     wsap_vtcore_snapshot_free(t->view.accessibility_snapshot);
     free(t->view.accessibility_lines);
+    free(t->view.blink_row_keys);
+    free(t->view.blink_row_flags);
     wsap_vtcore_snapshot_free(t->snapshot);
     free(t->applied_font_family);
     free(t);
@@ -307,8 +309,10 @@ void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
     t->view.accessibility_rows = 0;
     t->view.accessibility_open_line = false;
     t->view.accessibility_valid = false;
+    t->view.accessibility_measure_valid = false;
     /* The frame clock belongs to the old window. */
     t->view.accessibility_text_valid = false;
+    t->view.accessibility_built_render_version = 0;
     if (!window)
         return;
     t->loop = wui_tk_yasl_window_host(window)->loop;
@@ -453,6 +457,18 @@ static bool capture_frame(struct terminal *t, struct wsap_vtcore *term, uint64_t
         const struct wsap_vtcore_view *view = wsap_vtcore_snapshot_view(t->snapshot);
         t->frame_graphics = terminal_graphics_capture(t, terminal_view_rect(t), view->size.y,
                                                        view->scroll_offset == 0, now_ms);
+        t->view.cached_mouse_off = wsap_vtcore_modes(term).mouse == WSAP_VTCORE_MOUSE_OFF;
+        char *shape = wsap_vtcore_pointer_shape(term);
+        wui_tk_cursor cursor = WUI_TK_CURSOR_TEXT_INPUT;
+        if (shape) {
+            if (!strcmp(shape, "pointer"))
+                cursor = WUI_TK_CURSOR_HAND;
+            else if (!strcmp(shape, "default"))
+                cursor = WUI_TK_CURSOR_ARROW;
+            wsap_vtcore_text_free(shape);
+        }
+        t->view.cached_pointer_cursor = cursor;
+        t->view.cached_cursor_valid = true;
     }
     wsap_vtcore_unlock(term);
     return ok;

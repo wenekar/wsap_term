@@ -73,7 +73,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
                          t->scroll_bottom == t->rows - 1, 1)) {
         if (WSAP_VTCORE_EXPECT(t->cursor_y != t->rows - 1, 1)) {
             t->edge = EDGE_NONE;
-            wsap_vtcore_row(t, t->cursor_y)->version++;
+            raw_row(t, t->cursor_y)->version++;
             t->cursor_y++;
             line_clamp_cursor(t);
             return;
@@ -82,7 +82,7 @@ static inline void sc_linefeed(struct wsap_vtcore *t, size_t n)
          * the margins, so the general path handles it. */
         if (WSAP_VTCORE_EXPECT(!t->lr_partial, 1)) {
             t->edge = EDGE_NONE;
-            wsap_vtcore_row(t, t->cursor_y)->version++;
+            raw_row(t, t->cursor_y)->version++;
             wsap_vtcore_screen_scroll_up(t);
             return;
         }
@@ -96,7 +96,7 @@ static inline void sc_cr(struct wsap_vtcore *t)
     int x = lr_cr_column(t);
     if (t->cursor_x != x) {
         t->cursor_x = x;
-        wsap_vtcore_row(t, t->cursor_y)->version++;
+        raw_row(t, t->cursor_y)->version++;
     }
 }
 
@@ -115,9 +115,9 @@ static inline void sc_move(struct wsap_vtcore *t, int x, int y)
         return;
     t->cursor_x = x;
     t->cursor_y = y;
-    wsap_vtcore_row(t, old_y)->version++;
+    raw_row(t, old_y)->version++;
     if (y != old_y)
-        wsap_vtcore_row(t, y)->version++;
+        raw_row(t, y)->version++;
 }
 
 static inline int cursor_top(const struct wsap_vtcore *t) { return t->origin_mode ? t->scroll_top : 0; }
@@ -188,7 +188,9 @@ void wsap_vtcore_sc_reset(struct wsap_vtcore *t);
 
 void wsap_vtcore_sc_set_cursor_style(struct wsap_vtcore *t, int ps);
 
-size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, size_t len);
+size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, size_t len,
+                                       bool try_wrapped);
+size_t wsap_vtcore_sc_bulk_utf8_lines(struct wsap_vtcore *t, const char *buf, size_t len);
 
 int wsap_vtcore_try_fast_csi(struct wsap_vtcore *t, const char *buf, size_t rem);
 
@@ -203,7 +205,7 @@ static inline struct span sc_span_begin(struct wsap_vtcore *t, int want)
     }
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
     if (WSAP_VTCORE_EXPECT(row->kind != ROW_CELLS, 0))
-        srow_settle(row, t->cols);
+        srow_settle(row, t->cols, t->gstore);
     int cx = t->cursor_x;
     wsap_vtcore_row_fill_gap(row, cx);
     int len = row->len;
@@ -281,26 +283,25 @@ static inline int sc_text_ascii(struct wsap_vtcore *t, const char *s, int n, str
     return take;
 }
 
-/* Append an ASCII run to a row that is already a text row. The caller has
- * checked that the cursor sits at the end of the row's cells. */
+/* Append an ASCII run to a row that is already a text row. Callers pass an
+ * inverse-resolved pen. */
 static inline bool sc_text_append_fast(struct wsap_vtcore *t, const char *s, int n,
                                        struct text_pen pen)
 {
-    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode || t->lr_partial ||
-                         t->inverse, 0))
+    if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode || t->lr_partial, 0))
         return false;
     struct srow *row = wsap_vtcore_row(t, t->cursor_y);
     if (WSAP_VTCORE_EXPECT(row->kind != ROW_TEXT, 0))
         return false;
     struct text_row *tr = &row->text;
-    if (WSAP_VTCORE_EXPECT(t->cursor_x != tr->cells, 0))
+    if (WSAP_VTCORE_EXPECT(t->cursor_x != tr->cells || !tr->cells, 0))
         return false;
     int avail = t->cols - t->cursor_x;
     if (WSAP_VTCORE_EXPECT(n > avail, 0))
         return false;
     text_row_unshare(tr);
     sc_graphics_overwrite(t, row, t->cursor_x, t->cursor_y, n);
-    memcpy(tr->text + tr->text_len, s, (size_t)n);
+    bytes_copy_small(tr->text + tr->text_len, s, n);
     tr->text_len = (uint16_t)(tr->text_len + n);
     tr->cells = (uint16_t)(tr->cells + n);
     hist_runs_add_pen(&tr->runs, pen, (uint32_t)n);
@@ -341,16 +342,67 @@ static inline void sc_print_ascii(struct wsap_vtcore *t, const char *s, int n)
     }
 }
 
+/* Callers pass an inverse-resolved pen. */
 static inline bool sc_ascii_fast(struct wsap_vtcore *t, const char *s, int n,
                                  struct text_pen pen)
 {
     int cx = t->cursor_x;
     if (WSAP_VTCORE_EXPECT(t->edge == EDGE_WRAP || t->insert_mode ||
-                         t->lr_partial || t->inverse ||
-                         n <= 0 || n > t->cols - cx, 0))
+                         t->lr_partial || n <= 0 || n > t->cols - cx, 0))
         return false;
-    struct srow *row = wsap_vtcore_row(t, t->cursor_y);
-    if (row->kind == ROW_TEXT || (row->len == 0 && cx == 0)) {
+    struct srow *row = raw_row(t, t->cursor_y);
+    bool def_pen = pen.fg == WSAP_VTCORE_COLOR_FG && pen.bg == WSAP_VTCORE_COLOR_BG && pen.sl == 0;
+    if (cx == 0 && n >= row->len && def_pen &&
+        !(row->flags & (RF_LINE_SIZE | RF_WRAPPED)) &&
+        !(row->uid & GRAPHICS_ROW_BIT)) {
+        bytes_copy_small(row->ascii, s, n);
+        row->text.text = row->ascii;
+        row->kind = ROW_ASCII;
+        row->len = (uint16_t)n;
+        row->flags &= (uint8_t)RF_MARKS;
+        row->version++;
+        t->last_char = (unsigned char)s[n - 1];
+        sc_text_advance(t, 0, n, t->cols);
+        return true;
+    }
+    if (row->kind == ROW_ASCII) {
+        if (def_pen && cx <= row->len && !(row->uid & GRAPHICS_ROW_BIT)) {
+            if (row->text.text != row->ascii) {
+                memcpy(row->ascii, row->text.text, row->len);
+                row->text.text = row->ascii;
+            }
+            bytes_copy_small(row->ascii + cx, s, n);
+            if (cx + n > row->len)
+                row->len = (uint16_t)(cx + n);
+            row->version++;
+            t->last_char = (unsigned char)s[n - 1];
+            sc_text_advance(t, cx, n, t->cols - cx);
+            return true;
+        }
+        srow_materialize_text(row);
+    }
+    if (row->kind == ROW_TEXT ||
+        (row->len == 0 && cx == 0 && t->cursor_y == t->rows - 1)) {
+        if (row->kind == ROW_TEXT) {
+            struct text_row *tr = &row->text;
+            if ((tr->flags & HLINE_NARROW) && tr->runs.len == 0 && tr->fill_to == 0 &&
+                tr->cells > 0 && cx <= tr->cells &&
+                pen.fg == tr->runs.pen.fg && pen.bg == tr->runs.pen.bg &&
+                pen.sl == pen_sl(&tr->runs.pen)) {
+                text_row_unshare(tr);
+                sc_graphics_overwrite(t, row, cx, t->cursor_y, n);
+                bytes_copy_small(tr->text + cx, s, n);
+                if (cx + n > tr->cells) {
+                    uint16_t nl = (uint16_t)(cx + n);
+                    tr->text_len = tr->cells = row->len = nl;
+                    tr->runs.count = nl;
+                }
+                row->version++;
+                t->last_char = (unsigned char)s[n - 1];
+                sc_text_advance(t, cx, n, t->cols - cx);
+                return true;
+            }
+        }
         if (sc_text_ascii(t, s, n, pen) == n)
             return true;
         if (row->kind == ROW_TEXT)
@@ -380,18 +432,37 @@ static inline bool sc_ascii_fast(struct wsap_vtcore *t, const char *s, int n,
     return true;
 }
 
+/* Callers pass an inverse-resolved pen. */
 static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen pen)
 {
     int cx = t->cursor_x;
     int cols = t->cols;
-    if (WSAP_VTCORE_EXPECT((t->edge == EDGE_WRAP) | t->insert_mode | t->lr_partial | t->inverse, 0))
+    if (WSAP_VTCORE_EXPECT((t->edge == EDGE_WRAP) | t->insert_mode | t->lr_partial, 0))
         return false;
     if (WSAP_VTCORE_EXPECT(cx >= cols, 0))
         return false;
-    struct srow *row = wsap_vtcore_row(t, t->cursor_y);
+    struct srow *row = raw_row(t, t->cursor_y);
+    if (row->kind == ROW_ASCII) {
+        if (cx <= row->len && pen.fg == WSAP_VTCORE_COLOR_FG &&
+            pen.bg == WSAP_VTCORE_COLOR_BG && pen.sl == 0 &&
+            !(row->uid & GRAPHICS_ROW_BIT)) {
+            if (row->text.text != row->ascii) {
+                memcpy(row->ascii, row->text.text, row->len);
+                row->text.text = row->ascii;
+            }
+            row->ascii[cx] = (uint8_t)ch;
+            if (cx + 1 > row->len)
+                row->len = (uint16_t)(cx + 1);
+            row->version++;
+            t->last_char = (uint8_t)ch;
+            sc_text_advance(t, cx, 1, cols - cx);
+            return true;
+        }
+        srow_materialize_text(row);
+    }
     if (row->kind == ROW_TEXT) {
         struct text_row *tr = &row->text;
-        if (WSAP_VTCORE_EXPECT(cx != tr->cells || !tr->cells || cx + 1 == cols, 0))
+        if (WSAP_VTCORE_EXPECT(cx != tr->cells || !tr->cells, 0))
             return sc_text_ascii(t, &ch, 1, pen) == 1;
         text_row_unshare(tr);
         sc_graphics_overwrite(t, row, cx, t->cursor_y, 1);
@@ -404,10 +475,10 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
             row->len = tr->cells;
         row->version++;
         t->last_char = (uint8_t)ch;
-        t->cursor_x = cx + 1;
+        sc_text_advance(t, cx, 1, cols - cx);
         return true;
     }
-    if (row->len == 0 && cx == 0) {
+    if (row->len == 0 && cx == 0 && t->cursor_y == t->rows - 1) {
         if (sc_text_ascii(t, &ch, 1, pen) == 1)
             return true;
     }
@@ -429,6 +500,7 @@ static inline bool sc_put1_fast(struct wsap_vtcore *t, char ch, struct text_pen 
     row->version++;
     if (WSAP_VTCORE_EXPECT(cx < cols, 1)) {
         t->cursor_x = cx;
+        t->edge = EDGE_NONE;
     } else {
         t->cursor_x = cols - 1;
         sc_reach_margin(t);

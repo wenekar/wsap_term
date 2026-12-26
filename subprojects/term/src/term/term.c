@@ -23,21 +23,21 @@ unsigned wsap_vtcore_version(void)
 
 void wsap_vtcore_lock(struct wsap_vtcore *t)
 {
-    wsap_vtcore_write_begin(t);
+    wsap_vtcore_lock_acquire(t);
 }
 
 void wsap_vtcore_unlock(struct wsap_vtcore *t)
 {
-    wsap_vtcore_write_end(t);
+    wsap_vtcore_lock_release(t);
 }
 
 struct wsap_vtcore_vector2i wsap_vtcore_size(const struct wsap_vtcore *t)
 {
     if (!t)
         return (struct wsap_vtcore_vector2i){ 0 };
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     struct wsap_vtcore_vector2i size = { .x = t->cols, .y = t->rows };
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return size;
 }
 
@@ -45,7 +45,7 @@ struct wsap_vtcore_modes wsap_vtcore_modes(const struct wsap_vtcore *t)
 {
     if (!t)
         return (struct wsap_vtcore_modes){ 0 };
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     struct wsap_vtcore_modes m = {
         .keyboard = t->keyboard[t->alternate].flags,
         .modify_other_keys = t->modify_other_keys,
@@ -64,7 +64,7 @@ struct wsap_vtcore_modes wsap_vtcore_modes(const struct wsap_vtcore *t)
         .alternate_scroll = t->alternate_scroll,
         .newline = t->lnm,
     };
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return m;
 }
 
@@ -72,14 +72,14 @@ struct wsap_vtcore_cursor wsap_vtcore_cursor(const struct wsap_vtcore *t)
 {
     if (!t)
         return (struct wsap_vtcore_cursor){ .visible = true };
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     struct wsap_vtcore_cursor c = {
         .pos = { .x = t->cursor_x, .y = t->cursor_y },
         .style = t->cursor_style,
         .visible = t->cursor_visible,
         .blink = t->cursor_blink || t->cursor_blink_mode,
     };
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return c;
 }
 
@@ -90,10 +90,8 @@ void wsap_vtcore_set_cursor_default(struct wsap_vtcore *t, enum wsap_vtcore_curs
     wsap_vtcore_write_begin(t);
     if (style > WSAP_VTCORE_CURSOR_BAR)
         style = WSAP_VTCORE_CURSOR_BLOCK;
-    if (t->cursor_style != style || t->cursor_blink == steady) {
-        struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
-        if (cur) cur->version++;
-    }
+    if (t->cursor_style != style || t->cursor_blink == steady)
+        raw_row(t, t->cursor_y)->version++;
     t->default_cursor_style = t->cursor_style = style;
     t->default_cursor_blink = t->cursor_blink = !steady;
     wsap_vtcore_write_end(t);
@@ -272,18 +270,18 @@ void wsap_vtcore_focus(struct wsap_vtcore *t, bool focused)
 char *wsap_vtcore_cwd(const struct wsap_vtcore *t)
 {
     if (!t) return NULL;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     char *text = t->cwd ? wsap_vtcore_strdup(t->cwd) : NULL;
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return text;
 }
 
 char *wsap_vtcore_pointer_shape(const struct wsap_vtcore *t)
 {
     if (!t) return NULL;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     char *text = t->pointer_shape ? wsap_vtcore_strdup(t->pointer_shape) : NULL;
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return text;
 }
 

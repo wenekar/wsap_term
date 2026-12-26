@@ -393,6 +393,8 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
     wui_tk_vec2i local = wui_tk_widget_to_local(widget, p->pos);
     if (p->kind == WUI_TK_POINTER_LEAVE) {
         view->hover_link = false;
+        view->hover_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
+        view->hover_snapshot_version = 0;
         view->pointer_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
         return false;
     }
@@ -409,24 +411,67 @@ static bool view_event(struct wui_tk_widget *widget, const wui_tk_ui_event *even
         }
     }
 
-    char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell_at(t, local)));
-    bool openable = url && wui_tk_str_url_scheme_allowed(url);
-    view->hover_link = openable;
     if (view->opening_link && p->button == 0 && p->kind == WUI_TK_POINTER_RELEASE) {
         view->opening_link = false;
         wui_tk_widget_release_pointer(widget);
-        wsap_vtcore_text_free(url);
         return true;
     }
-    if (openable && p->button == 0 && p->kind == WUI_TK_POINTER_PRESS &&
-        (p->mods & (WUI_TK_INPUT_MOD_CTRL | WUI_TK_INPUT_MOD_SUPER))) {
-        wui_tk_platform_open_url(url);
-        view->opening_link = true;
-        wui_tk_widget_capture_pointer(widget);
+
+    bool ctrl_click = p->button == 0 && p->kind == WUI_TK_POINTER_PRESS &&
+                      (p->mods & (WUI_TK_INPUT_MOD_CTRL | WUI_TK_INPUT_MOD_SUPER));
+    if (ctrl_click) {
+        wui_tk_vec2i cell = cell_at(t, local);
+        char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell));
+        bool openable = url && wui_tk_str_url_scheme_allowed(url);
+        view->hover_link = openable;
+        view->hover_cell = cell;
+        view->hover_snapshot_version = t->snapshot
+            ? wsap_vtcore_snapshot_view(t->snapshot)->version : 0;
+        if (openable) {
+            wui_tk_platform_open_url(url);
+            view->opening_link = true;
+            wui_tk_widget_capture_pointer(widget);
+            wsap_vtcore_text_free(url);
+            return true;
+        }
         wsap_vtcore_text_free(url);
-        return true;
+    } else if (p->kind != WUI_TK_POINTER_MOTION ||
+               (!t->selection.pressed && !view->mouse_captured)) {
+        wui_tk_vec2i cell = cell_at(t, local);
+        const struct wsap_vtcore_view *sv = t->snapshot
+            ? wsap_vtcore_snapshot_view(t->snapshot) : NULL;
+        uint64_t snap_ver = sv ? sv->version : 0;
+        if (!snap_ver || snap_ver != view->hover_snapshot_version ||
+            !wui_tk_vec2i_eq(cell, view->hover_cell)) {
+            bool maybe_link = true;
+            if (snap_ver) {
+                if (cell.y < 0 || cell.y >= sv->size.y ||
+                    cell.x < 0 || cell.x >= sv->size.x) {
+                    maybe_link = false;
+                } else {
+                    const struct wsap_vtcore_cell *row =
+                        wsap_vtcore_snapshot_row(t->snapshot, cell.y);
+                    if (!row) {
+                        maybe_link = false;
+                    } else {
+                        const struct wsap_vtcore_cell *c = &row[cell.x];
+                        if (!(c->attrs & WSAP_VTCORE_ATTR_LINK) &&
+                            !(c->text > ' ' && c->text < 127))
+                            maybe_link = false;
+                    }
+                }
+            }
+            if (!maybe_link) {
+                view->hover_link = false;
+            } else {
+                char *url = wsap_vtcore_link_at(term, term_vec_from_geom(cell));
+                view->hover_link = url && wui_tk_str_url_scheme_allowed(url);
+                wsap_vtcore_text_free(url);
+            }
+            view->hover_cell = cell;
+            view->hover_snapshot_version = snap_ver;
+        }
     }
-    wsap_vtcore_text_free(url);
 
     if (p->kind == WUI_TK_POINTER_SCROLL && (p->scroll_lines || p->scroll_delta != 0.0f)) {
         bool horizontal = wui_tk_pointer_is_horizontal_wheel(p);
@@ -494,10 +539,17 @@ static wui_tk_cursor view_cursor(const struct wui_tk_widget *widget,
         return WUI_TK_CURSOR_ARROW;
     if (t->selection.pressed)
         return WUI_TK_CURSOR_TEXT_INPUT;
-    if (!pointer_is_local(t))
+    wui_tk_yasl_window *w = t->window;
+    bool local = w && ((wui_tk_yasl_window_modifiers(w) & WUI_TK_INPUT_MOD_SHIFT) ||
+                       (view->cached_cursor_valid
+                            ? view->cached_mouse_off
+                            : terminal_pointer_selects_text(t->session.term)));
+    if (!local)
         return WUI_TK_CURSOR_ARROW;
     if (view->hover_link)
         return WUI_TK_CURSOR_HAND;
+    if (view->cached_cursor_valid)
+        return view->cached_pointer_cursor;
     char *shape = wsap_vtcore_pointer_shape(t->session.term);
     wui_tk_cursor cursor = WUI_TK_CURSOR_TEXT_INPUT;
     if (shape && !strcmp(shape, "pointer"))
@@ -585,49 +637,15 @@ static void view_paint(const struct wui_tk_widget *widget,
             x0, box.y, line, box.height), fg);
 }
 
-struct accessibility_text_builder {
-    char *text;
-    size_t len;
-    size_t capacity;
-};
-
-static bool accessibility_text_append(struct accessibility_text_builder *b,
-                                      const char *text, size_t len)
+static inline size_t accessibility_utf8_len(uint32_t cp)
 {
-    if (len > SIZE_MAX - b->len - 1)
-        return false;
-    size_t need = b->len + len + 1;
-    if (need > b->capacity) {
-        size_t capacity = b->capacity ? b->capacity : 256;
-        while (capacity < need) {
-            if (capacity > SIZE_MAX / 2) {
-                capacity = need;
-                break;
-            }
-            capacity *= 2;
-        }
-        char *next = realloc(b->text, capacity);
-        if (!next)
-            return false;
-        b->text = next;
-        b->capacity = capacity;
-    }
-    memcpy(b->text + b->len, text, len);
-    b->len += len;
-    b->text[b->len] = '\0';
-    return true;
-}
-
-static int accessibility_cell_codepoints(const struct wsap_vtcore_snapshot *snapshot,
-                                         const struct wsap_vtcore_cell *cell,
-                                         uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN])
-{
-    if (!cell->text) {
-        cps[0] = ' ';
+    if (cp < 0x80u)
         return 1;
-    }
-    return wsap_vtcore_snapshot_cluster(snapshot, cell->text, cps,
-                                 WSAP_VTCORE_GRAPHEME_MAX_LEN);
+    if (cp < 0x800u)
+        return 2;
+    if (cp < 0x10000u || cp > 0x10ffffu)
+        return 3;
+    return 4;
 }
 
 static bool accessibility_cell_blank(const struct wsap_vtcore_snapshot *snapshot,
@@ -638,9 +656,9 @@ static bool accessibility_cell_blank(const struct wsap_vtcore_snapshot *snapshot
         return true;
     if (!(cell->text & WSAP_VTCORE_TEXT_CLUSTER))
         return false;
-    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-    int n = accessibility_cell_codepoints(snapshot, cell, cps);
-    if (n <= 0)
+    int n = 0;
+    const uint32_t *cps = wsap_vtcore_snapshot_cluster_direct(snapshot, cell->text, &n);
+    if (!cps || n <= 0)
         return true;
     for (int i = 0; i < n; i++)
         if (cps[i] != ' ')
@@ -648,24 +666,77 @@ static bool accessibility_cell_blank(const struct wsap_vtcore_snapshot *snapshot
     return true;
 }
 
-static bool accessibility_append_cell(struct accessibility_text_builder *b,
-                                      const struct wsap_vtcore_snapshot *snapshot,
-                                      const struct wsap_vtcore_cell *cell)
+static inline void accessibility_stream_bytes(const char *src, size_t len,
+                                              size_t *skip, char *out,
+                                              size_t *copied, size_t capacity)
+{
+    if (*skip >= len) {
+        *skip -= len;
+        return;
+    }
+    if (*skip > 0) {
+        src += *skip;
+        len -= *skip;
+        *skip = 0;
+    }
+    size_t avail = capacity - *copied;
+    size_t take = len < avail ? len : avail;
+    memcpy(out + *copied, src, take);
+    *copied += take;
+}
+
+static inline void accessibility_stream_cell(const struct wsap_vtcore_snapshot *snapshot,
+                                             const struct wsap_vtcore_cell *cell,
+                                             size_t *skip, char *out,
+                                             size_t *copied, size_t capacity)
 {
     if (!cell || !cell->width || (cell->attrs & WSAP_VTCORE_ATTR_WRAP_PAD))
-        return true;
-    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-    int n = accessibility_cell_codepoints(snapshot, cell, cps);
-    if (n <= 0)
-        return accessibility_text_append(b, " ", 1);
-    for (int i = 0; i < n; i++) {
-        char encoded[4];
-        int bytes = wsap_vtcore_utf8_encode(cps[i], encoded);
-        if (bytes <= 0 ||
-            !accessibility_text_append(b, encoded, (size_t)bytes))
-            return false;
+        return;
+    uint32_t text = cell->text;
+    if (!text) {
+        if (*skip > 0)
+            (*skip)--;
+        else
+            out[(*copied)++] = ' ';
+        return;
     }
-    return true;
+    if (!(text & WSAP_VTCORE_TEXT_CLUSTER)) {
+        if (text < 0x80u) {
+            if (*skip > 0)
+                (*skip)--;
+            else
+                out[(*copied)++] = (char)text;
+            return;
+        }
+        char encoded[4];
+        int bytes = wsap_vtcore_utf8_encode(text, encoded);
+        if (bytes > 0)
+            accessibility_stream_bytes(encoded, (size_t)bytes, skip, out, copied, capacity);
+        return;
+    }
+    int n = 0;
+    const uint32_t *cps = wsap_vtcore_snapshot_cluster_direct(snapshot, text, &n);
+    if (!cps || n <= 0) {
+        if (*skip > 0)
+            (*skip)--;
+        else
+            out[(*copied)++] = ' ';
+        return;
+    }
+    for (int i = 0; i < n && *copied < capacity; i++) {
+        uint32_t cp = cps[i];
+        if (cp < 0x80u) {
+            if (*skip > 0)
+                (*skip)--;
+            else
+                out[(*copied)++] = (char)cp;
+        } else {
+            char encoded[4];
+            int bytes = wsap_vtcore_utf8_encode(cp, encoded);
+            if (bytes > 0)
+                accessibility_stream_bytes(encoded, (size_t)bytes, skip, out, copied, capacity);
+        }
+    }
 }
 
 /* The accessibility document of the terminal is the text of every history
@@ -900,22 +971,24 @@ static bool accessibility_rows_sync(struct terminal_view *view,
     return ok;
 }
 
-static size_t accessibility_cell_bytes(const struct wsap_vtcore_snapshot *snapshot,
-                                       const struct wsap_vtcore_cell *cell)
+static inline size_t accessibility_cell_bytes(
+    const struct wsap_vtcore_snapshot *snapshot,
+    const struct wsap_vtcore_cell *cell)
 {
     if (!cell || !cell->width || (cell->attrs & WSAP_VTCORE_ATTR_WRAP_PAD))
         return 0;
-    uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-    int count = accessibility_cell_codepoints(snapshot, cell, cps);
-    if (count <= 0)
+    uint32_t text = cell->text;
+    if (!text)
+        return 1;
+    if (!(text & WSAP_VTCORE_TEXT_CLUSTER))
+        return accessibility_utf8_len(text);
+    int count = 0;
+    const uint32_t *cps = wsap_vtcore_snapshot_cluster_direct(snapshot, text, &count);
+    if (!cps || count <= 0)
         return 1;
     size_t bytes = 0;
-    for (int i = 0; i < count; i++) {
-        char encoded[4];
-        int written = wsap_vtcore_utf8_encode(cps[i], encoded);
-        if (written > 0)
-            bytes += (size_t)written;
-    }
+    for (int i = 0; i < count; i++)
+        bytes += accessibility_utf8_len(cps[i]);
     return bytes;
 }
 
@@ -943,17 +1016,6 @@ static int accessibility_row_end_col(const struct wsap_vtcore_snapshot *snapshot
     return end_col;
 }
 
-/* The byte length of the text of row y, without its newline. */
-static size_t accessibility_row_bytes(const struct wsap_vtcore_snapshot *snapshot,
-                                      int y, int end_col)
-{
-    const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(snapshot, y);
-    size_t bytes = 0;
-    for (int x = 0; cells && x < end_col; x++)
-        bytes += accessibility_cell_bytes(snapshot, &cells[x]);
-    return bytes;
-}
-
 /* The accessibility document has one shape. A logical line is one or more
  * rows joined at a soft wrap. A joined row keeps all of its cells, and a
  * wrap pad cell adds no bytes. The line drops its trailing blank cells, also
@@ -970,27 +1032,24 @@ static int accessibility_line_end_row(const struct wsap_vtcore_snapshot *snapsho
 }
 
 /* The last row of the line [y, line_end] with text or a selection, or y - 1
- * when no row has one. */
+ * when no row has one. Writes that row's end column to out_end_col if set. */
 static int accessibility_line_text_row(const struct wsap_vtcore_snapshot *snapshot,
-                                       int y, int line_end, int cols)
+                                       int y, int line_end, int cols,
+                                       int *out_end_col)
 {
     int row = line_end;
-    while (row >= y && accessibility_row_end_col(snapshot, row, cols) == 0)
+    while (row >= y) {
+        int end_col = accessibility_row_end_col(snapshot, row, cols);
+        if (end_col > 0) {
+            if (out_end_col)
+                *out_end_col = end_col;
+            return row;
+        }
         row--;
+    }
+    if (out_end_col)
+        *out_end_col = 0;
     return row;
-}
-
-/* The first column after the text of a screen row. text_row is the last row of
- * its line with text. A row before it keeps all of its cells. A row after it
- * adds no bytes. */
-static int accessibility_view_row_end_col(const struct wsap_vtcore_snapshot *snapshot,
-                                          int y, int text_row, int cols)
-{
-    if (y < text_row)
-        return cols;
-    if (y > text_row)
-        return 0;
-    return accessibility_row_end_col(snapshot, y, cols);
 }
 
 /* The last row that holds text, or the cursor row. */
@@ -1018,9 +1077,25 @@ static uint64_t accessibility_mix(uint64_t hash, uint64_t value)
     return (hash ^ value) * UINT64_C(1099511628211);
 }
 
-/* Takes a snapshot of the live screen for one provider call. The provider
- * does not use terminal->snapshot: the render path owns that snapshot, and
- * it follows the view offset. */
+/* Updates the persistent live-screen snapshot in place. The provider does not
+ * use terminal->snapshot: the render path owns that snapshot, and it follows
+ * the view offset. Call with the term lock held. */
+static struct wsap_vtcore_snapshot *accessibility_snapshot_refresh(
+    struct terminal_view *view, struct wsap_vtcore *term)
+{
+    if (!view->accessibility_snapshot) {
+        view->accessibility_snapshot = wsap_vtcore_snapshot_new();
+        if (!view->accessibility_snapshot)
+            return NULL;
+        view->accessibility_measure_valid = false;
+    }
+    if (!wsap_vtcore_snapshot_update_live(view->accessibility_snapshot, term))
+        return NULL;
+    return view->accessibility_snapshot;
+}
+
+/* Takes a temporary live-screen snapshot when accessibility_snapshot is pinned
+ * by an active provider lock on the same thread. */
 static struct wsap_vtcore_snapshot *accessibility_snapshot_take(struct wsap_vtcore *term)
 {
     struct wsap_vtcore_snapshot *snapshot = wsap_vtcore_snapshot_new();
@@ -1129,6 +1204,24 @@ static bool accessibility_document_measure(struct terminal_view *view,
                                            struct accessibility_document *doc)
 {
     const struct wsap_vtcore_view *term_view = wsap_vtcore_snapshot_view(snapshot);
+    uint64_t snap_ver = term_view->version;
+    uint64_t hist_gen = wsap_vtcore_history_generation(term);
+    int hist_rows = accessibility_history_rows(term);
+    bool has_sel = wsap_vtcore_has_selection(term);
+    int scroll_off = wsap_vtcore_scrollback(term).offset;
+    if (view->accessibility_measure_valid &&
+        view->accessibility_valid &&
+        snapshot == view->accessibility_snapshot &&
+        snap_ver != 0 &&
+        snap_ver == view->accessibility_measure_snap_version &&
+        hist_gen == view->accessibility_measure_history_gen &&
+        hist_rows == view->accessibility_measure_history_rows &&
+        has_sel == view->accessibility_measure_has_selection &&
+        scroll_off == view->accessibility_measure_scroll_offset &&
+        !(has_sel && scroll_off > 0)) {
+        *doc = view->accessibility_measure_doc;
+        return true;
+    }
     if (!accessibility_rows_sync(view, term))
         return false;
     *doc = (struct accessibility_document){
@@ -1141,50 +1234,76 @@ static bool accessibility_document_measure(struct terminal_view *view,
     if (view->accessibility_open_line &&
         accessibility_line_text_row(
             snapshot, 0, accessibility_line_end_row(snapshot, 0, last_row),
-            cols) < 0)
+            cols, NULL) < 0)
         doc->history_length -= view->accessibility_open_blanks;
-    accessibility_history_selection(view, term, doc);
+    if (has_sel && scroll_off > 0)
+        accessibility_history_selection(view, term, doc);
     int cursor_y = term_view->cursor.pos.y;
     int cursor_x = term_view->cursor.pos.x;
     size_t offset = doc->history_length;
     for (int y = 0; y <= last_row; ) {
         int line_end = accessibility_line_end_row(snapshot, y, last_row);
-        int text_row = accessibility_line_text_row(snapshot, y, line_end, cols);
+        int text_end_col = 0;
+        int text_row = accessibility_line_text_row(snapshot, y, line_end, cols,
+                                                   &text_end_col);
         for (int row = y; row <= line_end; row++) {
-            int end_col = accessibility_view_row_end_col(snapshot, row,
-                                                         text_row, cols);
+            int end_col = row < text_row ? cols : row == text_row ? text_end_col : 0;
             const struct wsap_vtcore_cell *cells =
                 wsap_vtcore_snapshot_row(snapshot, row);
+            int caret_col = -1;
             if (term_view->cursor.visible && row == cursor_y) {
-                int caret_col = cursor_x < 0 ? 0 : cursor_x > end_col
+                caret_col = cursor_x < 0 ? 0 : cursor_x > end_col
                     ? end_col : cursor_x;
-                doc->caret_offset = offset;
-                for (int x = 0; cells && x < caret_col; x++)
-                    doc->caret_offset +=
-                        accessibility_cell_bytes(snapshot, &cells[x]);
             }
-            struct wsap_vtcore_span selection =
-                wsap_vtcore_snapshot_row_selection(snapshot, row);
-            if (selection.end > selection.begin) {
-                int begin = selection.begin < 0 ? 0 : selection.begin;
-                if (begin > end_col)
-                    begin = end_col;
-                int limit = selection.end < begin ? begin : selection.end;
-                if (limit > end_col)
-                    limit = end_col;
-                if (!doc->has_selection) {
+            int sel_begin = -1, sel_end = -1;
+            if (has_sel) {
+                struct wsap_vtcore_span selection =
+                    wsap_vtcore_snapshot_row_selection(snapshot, row);
+                if (selection.end > selection.begin) {
+                    sel_begin = selection.begin < 0 ? 0 : selection.begin;
+                    if (sel_begin > end_col)
+                        sel_begin = end_col;
+                    sel_end = selection.end < sel_begin ? sel_begin : selection.end;
+                    if (sel_end > end_col)
+                        sel_end = end_col;
+                }
+            }
+            if (!cells) {
+                if (caret_col >= 0)
+                    doc->caret_offset = offset;
+                if (sel_begin >= 0) {
+                    if (!doc->has_selection) {
+                        doc->selection_start = offset;
+                        doc->has_selection = true;
+                    }
+                    doc->selection_end = offset;
+                }
+                continue;
+            }
+            if (caret_col < 0 && sel_begin < 0) {
+                for (int x = 0; x < end_col; x++)
+                    offset += accessibility_cell_bytes(snapshot, &cells[x]);
+            } else {
+                for (int x = 0; x < end_col; x++) {
+                    if (x == caret_col)
+                        doc->caret_offset = offset;
+                    if (x == sel_begin && !doc->has_selection) {
+                        doc->selection_start = offset;
+                        doc->has_selection = true;
+                    }
+                    if (x == sel_end)
+                        doc->selection_end = offset;
+                    offset += accessibility_cell_bytes(snapshot, &cells[x]);
+                }
+                if (caret_col == end_col)
+                    doc->caret_offset = offset;
+                if (sel_begin == end_col && !doc->has_selection) {
                     doc->selection_start = offset;
-                    for (int x = 0; cells && x < begin; x++)
-                        doc->selection_start +=
-                            accessibility_cell_bytes(snapshot, &cells[x]);
                     doc->has_selection = true;
                 }
-                doc->selection_end = offset;
-                for (int x = 0; cells && x < limit; x++)
-                    doc->selection_end +=
-                        accessibility_cell_bytes(snapshot, &cells[x]);
+                if (sel_end == end_col)
+                    doc->selection_end = offset;
             }
-            offset += accessibility_row_bytes(snapshot, row, end_col);
         }
         if (line_end < last_row)
             offset += 1;
@@ -1207,6 +1326,15 @@ static bool accessibility_document_measure(struct terminal_view *view,
                                     wsap_vtcore_snapshot_row_wrapped(snapshot, y));
     }
     doc->version = version;
+    if (snapshot == view->accessibility_snapshot && snap_ver != 0) {
+        view->accessibility_measure_doc = *doc;
+        view->accessibility_measure_snap_version = snap_ver;
+        view->accessibility_measure_history_gen = hist_gen;
+        view->accessibility_measure_history_rows = hist_rows;
+        view->accessibility_measure_scroll_offset = scroll_off;
+        view->accessibility_measure_has_selection = has_sel;
+        view->accessibility_measure_valid = true;
+    }
     return true;
 }
 
@@ -1225,16 +1353,16 @@ static size_t accessibility_history_line(const struct terminal_view *view,
     return low;
 }
 
-/* Takes the snapshot and the measure of the provider cache. Call it with the
- * term lock held. */
+/* Updates the persistent snapshot and measures the provider cache. Call with
+ * the term lock held. */
 static void accessibility_cache_fill(struct terminal_view *view,
                                      struct wsap_vtcore *term)
 {
-    wsap_vtcore_snapshot_free(view->accessibility_snapshot);
-    view->accessibility_snapshot = accessibility_snapshot_take(term);
+    struct wsap_vtcore_snapshot *snapshot =
+        accessibility_snapshot_refresh(view, term);
     view->accessibility_document = (struct accessibility_document){0};
-    view->accessibility_document_valid = view->accessibility_snapshot &&
-        accessibility_document_measure(view, term, view->accessibility_snapshot,
+    view->accessibility_document_valid = snapshot &&
+        accessibility_document_measure(view, term, snapshot,
                                        &view->accessibility_document);
     view->accessibility_document_generation =
         wsap_vtcore_history_generation(term);
@@ -1285,8 +1413,6 @@ static void accessibility_provider_unlock(void *instance)
     if (view->accessibility_lock_depth > 0) {
         view->accessibility_lock_depth--;
         if (view->accessibility_lock_depth == 0) {
-            wsap_vtcore_snapshot_free(view->accessibility_snapshot);
-            view->accessibility_snapshot = NULL;
             view->accessibility_document = (struct accessibility_document){0};
             view->accessibility_document_valid = false;
         }
@@ -1311,13 +1437,11 @@ static size_t accessibility_provider_length(void *instance)
             length = cached->length;
     } else {
         struct wsap_vtcore_snapshot *snapshot =
-            accessibility_snapshot_take(term);
-        if (snapshot) {
-            struct accessibility_document doc = {0};
-            if (accessibility_document_measure(view, term, snapshot, &doc))
-                length = doc.length;
-            wsap_vtcore_snapshot_free(snapshot);
-        }
+            accessibility_snapshot_refresh(view, term);
+        struct accessibility_document doc = {0};
+        if (snapshot &&
+            accessibility_document_measure(view, term, snapshot, &doc))
+            length = doc.length;
     }
     wsap_vtcore_unlock(term);
     return length;
@@ -1335,7 +1459,6 @@ static size_t accessibility_provider_read(void *instance, size_t offset,
     const struct wsap_vtcore_view *term_view = NULL;
     struct accessibility_document doc = {0};
     size_t copied = 0;
-    bool owned = false;
     wsap_vtcore_lock(term);
     const struct accessibility_document *cached =
         accessibility_cache(view, term);
@@ -1347,8 +1470,7 @@ static size_t accessibility_provider_read(void *instance, size_t offset,
         if (offset >= doc.length)
             goto done;
     } else {
-        owned = true;
-        snapshot = accessibility_snapshot_take(term);
+        snapshot = accessibility_snapshot_refresh(view, term);
         if (!snapshot)
             goto done;
         if (!accessibility_document_measure(view, term, snapshot, &doc) ||
@@ -1398,61 +1520,35 @@ static size_t accessibility_provider_read(void *instance, size_t offset,
             copied += take;
             continue;
         }
-        size_t base = doc.history_length;
+        /* Stream live-screen rows in a single O(R * C) forward pass with zero
+         * heap allocations. */
+        size_t skip = at - doc.history_length;
         int last_row = accessibility_last_row(snapshot);
         int cols = term_view->size.x;
-        bool found = false;
-        for (int y = 0; y <= last_row && !found; ) {
+        for (int y = 0; y <= last_row && copied < capacity; ) {
             int line_end = accessibility_line_end_row(snapshot, y, last_row);
+            int text_end_col = 0;
             int text_row = accessibility_line_text_row(snapshot, y, line_end,
-                                                       cols);
-            size_t inside = at - base;
-            for (int row = y; row <= line_end && !found; row++) {
-                int end_col = accessibility_view_row_end_col(snapshot, row,
-                                                             text_row, cols);
-                bool newline = row == line_end && line_end < last_row;
-                size_t bytes = accessibility_row_bytes(snapshot, row, end_col) +
-                               (newline ? 1 : 0);
-                if (inside >= bytes) {
-                    inside -= bytes;
-                    continue;
-                }
-                struct accessibility_text_builder builder = {0};
+                                                       cols, &text_end_col);
+            for (int row = y; row <= line_end && copied < capacity; row++) {
+                int end_col = row < text_row ? cols : row == text_row ? text_end_col : 0;
                 const struct wsap_vtcore_cell *cells =
                     wsap_vtcore_snapshot_row(snapshot, row);
-                bool ok = true;
-                for (int x = 0; cells && x < end_col && ok; x++)
-                    ok = accessibility_append_cell(&builder, snapshot,
-                                                   &cells[x]);
-                if (ok && newline)
-                    ok = accessibility_text_append(&builder, "\n", 1);
-                if (ok) {
-                    size_t take = bytes - inside;
-                    if (take > capacity - copied)
-                        take = capacity - copied;
-                    memcpy(out + copied, builder.text + inside, take);
-                    copied += take;
-                    found = take > 0;
+                for (int x = 0; cells && x < end_col && copied < capacity; x++)
+                    accessibility_stream_cell(snapshot, &cells[x], &skip, out,
+                                              &copied, capacity);
+                if (row == line_end && line_end < last_row && copied < capacity) {
+                    if (skip > 0)
+                        skip--;
+                    else
+                        out[copied++] = '\n';
                 }
-                free(builder.text);
-            }
-            if (!found) {
-                for (int row = y; row <= line_end; row++) {
-                    int end_col = accessibility_view_row_end_col(
-                        snapshot, row, text_row, cols);
-                    base += accessibility_row_bytes(snapshot, row, end_col);
-                }
-                if (line_end < last_row)
-                    base += 1;
             }
             y = line_end + 1;
         }
-        if (!found)
-            break;
+        break;
     }
 done:
-    if (owned)
-        wsap_vtcore_snapshot_free(snapshot);
     wsap_vtcore_unlock(term);
     return copied;
 }
@@ -1507,7 +1603,12 @@ static bool terminal_view_accessibility_text(struct terminal_view *view,
     uint64_t due_ms = view->accessibility_built_ms + ACCESSIBILITY_TEXT_INTERVAL_MS;
     if (view->accessibility_text_valid &&
         view->accessibility_text_term == term && now_ms < due_ms) {
-        if (!view->accessibility_timer && window)
+        const struct wsap_vtcore_view *rv = terminal->snapshot
+            ? wsap_vtcore_snapshot_view(terminal->snapshot) : NULL;
+        bool unchanged = rv && rv->version != 0 &&
+                         rv->version == view->accessibility_built_render_version &&
+                         rv->scroll_offset == 0;
+        if (!unchanged && !view->accessibility_timer && window)
             view->accessibility_timer = yasl_loop_add_timer(
                 wui_tk_yasl_window_host(window)->loop,
                 (due_ms - now_ms) * UINT64_C(1000000),
@@ -1518,15 +1619,22 @@ static bool terminal_view_accessibility_text(struct terminal_view *view,
     /* The snapshot and the history index come from one term state, so the
      * caret and the version match the document. */
     wsap_vtcore_lock(term);
-    struct wsap_vtcore_snapshot *snapshot = accessibility_snapshot_take(term);
+    bool temp = view->accessibility_lock_depth > 0;
+    struct wsap_vtcore_snapshot *snapshot = temp
+        ? accessibility_snapshot_take(term)
+        : accessibility_snapshot_refresh(view, term);
     struct accessibility_document doc = {0};
     bool measured = snapshot &&
         accessibility_document_measure(view, term, snapshot, &doc);
     wsap_vtcore_unlock(term);
-    wsap_vtcore_snapshot_free(snapshot);
+    if (temp)
+        wsap_vtcore_snapshot_free(snapshot);
     if (!measured)
         return false;
+    const struct wsap_vtcore_view *rv = terminal->snapshot
+        ? wsap_vtcore_snapshot_view(terminal->snapshot) : NULL;
     view->accessibility_built_ms = now_ms;
+    view->accessibility_built_render_version = (rv && rv->scroll_offset == 0) ? rv->version : 0;
     view->accessibility_text_term = term;
     view->accessibility_text_valid = true;
     view->accessibility_text_version = doc.version;
@@ -1648,6 +1756,7 @@ bool terminal_view_init(struct terminal *t)
     view_parts_init();
     t->view = (struct terminal_view){0};
     t->view.pointer_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
+    t->view.hover_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
     wui_tk_widget_init(&t->view.widget, &VIEW_OPS, NULL);
     wui_tk_widget_set_accessible_name(&t->view.widget, "Terminal");
     wui_tk_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,

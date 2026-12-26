@@ -38,6 +38,8 @@ struct app {
     char **argv;
     uint32_t *cursor_px;
     size_t cursor_px_cap;
+    uint64_t cursor_px_key;
+    wui_tk_vec2i cursor_px_size;
     int argc;
     bool render_started;
 };

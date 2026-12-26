@@ -43,8 +43,13 @@ struct accessibility_document {
 
 struct terminal_view {
     wui_tk_widget widget;
-    /* The snapshot view version of the scan that set blink_cells. */
+    /* The snapshot view version of the scan that set blink_cells, plus per-row
+     * blink cache rotated by v->scrolled for incremental scans. */
     uint64_t blink_version;
+    uint64_t *blink_row_keys;
+    uint8_t *blink_row_flags;
+    int blink_row_count;
+    int blink_row_cap;
     uint64_t visual_bell_until_ms;
     /* The timer that scrolls the text while a selection drag holds the
      * pointer above or below the view, and the lines of its next step. */
@@ -54,6 +59,13 @@ struct terminal_view {
     float scroll_remainder[2];
     /* Last cell reported to the program, or (-1, -1) after reset. */
     wui_tk_vec2i pointer_cell;
+    /* Last hovered cell and snapshot version for link-hover caching. */
+    wui_tk_vec2i hover_cell;
+    uint64_t hover_snapshot_version;
+    /* Cursor policy cached in capture_frame() while the core lock is held. */
+    wui_tk_cursor cached_pointer_cursor;
+    bool cached_mouse_off;
+    bool cached_cursor_valid;
     bool mouse_captured;
     bool hover_link;
     bool drop_hover;
@@ -96,26 +108,37 @@ struct terminal_view {
     bool accessibility_open_line;
     bool accessibility_valid;
     wui_tk_accessibility_text_provider accessibility_provider;
-    /* The document cache of one provider publish. The first lock call takes
-     * one snapshot and one measure, and every length and read call reuses
-     * them. The unlock at depth zero frees them. The term lock is held for
-     * the whole cache life, so other threads cannot change the term. The
-     * lock depth and the cache change and are read only under the term
-     * lock. The holder thread can still change the term, because the term
-     * lock nests. A length or read call then compares the history
-     * generation and the history rows with the values of the fill, and
-     * fills the cache again when one changed. A change of the screen rows
-     * alone shows at the next provider lock. */
+    /* The document cache of one provider publish. The first lock call updates
+     * the persistent live snapshot and takes one measure, and every length and
+     * read call reuses them. The unlock at depth zero invalidates the publish
+     * cache while retaining accessibility_snapshot for in-place reuse. The term
+     * lock is held for the whole cache life, so other threads cannot change the
+     * term. The lock depth and the cache change and are read only under the
+     * term lock. The holder thread can still change the term, because the term
+     * lock nests. A length or read call then compares the history generation
+     * and the history rows with the values of the fill, and fills the cache
+     * again when one changed. A change of the screen rows alone shows at the
+     * next provider lock. */
     struct wsap_vtcore_snapshot *accessibility_snapshot;
     struct accessibility_document accessibility_document;
     uint64_t accessibility_document_generation;
     int accessibility_document_rows;
     int accessibility_lock_depth;
     bool accessibility_document_valid;
+    /* Cached result of the last live-screen document measure for
+     * accessibility_snapshot, avoiding redundant scans when unchanged. */
+    struct accessibility_document accessibility_measure_doc;
+    uint64_t accessibility_measure_snap_version;
+    uint64_t accessibility_measure_history_gen;
+    int accessibility_measure_history_rows;
+    int accessibility_measure_scroll_offset;
+    bool accessibility_measure_has_selection;
+    bool accessibility_measure_valid;
     /* The time of the last text build, the timer that sends the text of a
      * burst, and the node values of that build. A build runs at most once
      * each ACCESSIBILITY_TEXT_INTERVAL_MS. */
     uint64_t accessibility_built_ms;
+    uint64_t accessibility_built_render_version;
     uint64_t accessibility_timer;
     uint64_t accessibility_text_version;
     size_t accessibility_caret_offset;

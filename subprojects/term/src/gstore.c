@@ -7,11 +7,20 @@
 
 #define GSTORE_MAX_ENTRIES 0x00FFFFFFu
 
+enum {
+    GENTRY_LEN_MASK      = 0x003Fu,
+    GENTRY_METRICS_VALID = 0x0040u,
+    GENTRY_WIDTH_WIDE    = 0x0080u,
+    GENTRY_PRES_EMOJI    = 0x0100u,
+    GENTRY_PRES_TEXT     = 0x0200u,
+};
+
 struct gentry {
     union {
         uint32_t offset;
         uint32_t next_free;
     };
+    /* Low 6 bits store codepoint length; high bits cache display width and presentation. */
     uint16_t len;
     bool mark;
     bool allocated;
@@ -58,7 +67,7 @@ static uint64_t hash_cps(const uint32_t *cps, int len)
 static inline bool gentry_matches(const struct gstore *g, const struct gentry *e,
                                   const uint32_t *cps, int n)
 {
-    if ((int)e->len != n)
+    if ((int)(e->len & GENTRY_LEN_MASK) != n)
         return false;
     if (e->cp0 != cps[0] || e->cp1 != cps[1])
         return false;
@@ -81,7 +90,7 @@ int wsap_vtcore_gstore_expand(const struct gstore *g, uint32_t handle, uint32_t 
         return 1;
     }
     const struct gentry *e = &g->entries[idx];
-    int n = (int)e->len;
+    int n = (int)(e->len & GENTRY_LEN_MASK);
     if (n > cap) {
         cps[0] = 0xFFFD;
         return 1;
@@ -91,6 +100,38 @@ int wsap_vtcore_gstore_expand(const struct gstore *g, uint32_t handle, uint32_t 
     if (n > 2)
         memcpy(&cps[2], &g->arena[e->offset], (size_t)(n - 2) * sizeof(*cps));
     return n;
+}
+
+bool wsap_vtcore_gstore_get_metrics(const struct gstore *g, uint32_t handle,
+                                    int *width, uint16_t *pres_flags)
+{
+    if (!g || !wsap_vtcore_grapheme_is_handle(handle))
+        return false;
+    uint32_t idx = handle - WSAP_VTCORE_GRAPHEME_HANDLE_BASE;
+    if (idx >= g->entries_count || !g->entries[idx].allocated)
+        return false;
+    uint16_t meta = g->entries[idx].len;
+    if (!(meta & GENTRY_METRICS_VALID))
+        return false;
+    *width = (meta & GENTRY_WIDTH_WIDE) ? 2 : 1;
+    *pres_flags = (uint16_t)(((meta & GENTRY_PRES_EMOJI) ? CELL_EMOJI : 0) |
+                             ((meta & GENTRY_PRES_TEXT) ? CELL_TEXT : 0));
+    return true;
+}
+
+void wsap_vtcore_gstore_set_metrics(struct gstore *g, uint32_t handle,
+                                    int width, uint16_t pres_flags)
+{
+    if (!g || !wsap_vtcore_grapheme_is_handle(handle))
+        return;
+    uint32_t idx = handle - WSAP_VTCORE_GRAPHEME_HANDLE_BASE;
+    if (idx >= g->entries_count || !g->entries[idx].allocated)
+        return;
+    uint16_t bits = (uint16_t)(GENTRY_METRICS_VALID |
+                               (width == 2 ? GENTRY_WIDTH_WIDE : 0) |
+                               ((pres_flags & CELL_EMOJI) ? GENTRY_PRES_EMOJI : 0) |
+                               ((pres_flags & CELL_TEXT) ? GENTRY_PRES_TEXT : 0));
+    g->entries[idx].len = (uint16_t)((g->entries[idx].len & GENTRY_LEN_MASK) | bits);
 }
 
 static void gstore_insert_slot(struct gstore *g, uint32_t h32, uint32_t entry_idx)
@@ -230,8 +271,9 @@ void wsap_vtcore_gstore_sweep(struct gstore *g, struct wsap_vtcore *t)
     uint32_t needed_arena_len = 0;
     for (uint32_t i = 0; i < g->entries_count; i++) {
         const struct gentry *e = &g->entries[i];
-        if (e->allocated && e->mark && e->len > 2)
-            needed_arena_len += (uint32_t)(e->len - 2);
+        uint16_t n = (uint16_t)(e->len & GENTRY_LEN_MASK);
+        if (e->allocated && e->mark && n > 2)
+            needed_arena_len += (uint32_t)(n - 2);
     }
 
     if (needed_arena_len == 0) {
@@ -246,8 +288,9 @@ void wsap_vtcore_gstore_sweep(struct gstore *g, struct wsap_vtcore *t)
             uint32_t new_arena_len = 0;
             for (uint32_t i = 0; i < g->entries_count; i++) {
                 struct gentry *e = &g->entries[i];
-                if (e->allocated && e->mark && e->len > 2) {
-                    size_t extra = (size_t)(e->len - 2);
+                uint16_t n = (uint16_t)(e->len & GENTRY_LEN_MASK);
+                if (e->allocated && e->mark && n > 2) {
+                    size_t extra = (size_t)(n - 2);
                     memcpy(&packed[new_arena_len], &g->arena[e->offset],
                            extra * sizeof(*packed));
                     e->offset = new_arena_len;

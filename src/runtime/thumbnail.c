@@ -1,6 +1,7 @@
 #include "runtime/runtime.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include <wui_tk/font.h>
 #include <wui_tk/geom.h>
@@ -54,15 +55,25 @@ struct sample_range {
 static void resample(uint32_t *dst, wui_tk_vec2i dst_size,
                      const uint32_t *src, wui_tk_vec2i src_size)
 {
-    if (dst_size.x <= 0 || dst_size.y <= 0)
+    if (dst_size.x <= 0 || dst_size.y <= 0 || src_size.x <= 0 || src_size.y <= 0)
         return;
 
-    struct sample_range stack_ranges[256];
+    enum { STACK_W = 256 };
+    struct sample_range stack_ranges[STACK_W];
+    uint32_t stack_acc[STACK_W * 3];
     struct sample_range *ranges = stack_ranges;
-    if ((size_t)dst_size.x > sizeof(stack_ranges) / sizeof(stack_ranges[0])) {
-        ranges = malloc((size_t)dst_size.x * sizeof(*ranges));
-        if (!ranges)
+    uint32_t *acc = stack_acc;
+    size_t w = (size_t)dst_size.x;
+    if (w > STACK_W) {
+        if (w > SIZE_MAX / (sizeof(*ranges) + 3u * sizeof(*acc)))
             return;
+        ranges = malloc(w * sizeof(*ranges));
+        acc = malloc(w * 3u * sizeof(*acc));
+        if (!ranges || !acc) {
+            free(ranges);
+            free(acc);
+            return;
+        }
     }
 
     for (int x = 0; x < dst_size.x; x++) {
@@ -78,26 +89,39 @@ static void resample(uint32_t *dst, wui_tk_vec2i dst_size,
         int y1 = (int)((int64_t)(y + 1) * src_size.y / dst_size.y);
         if (y1 <= y0)
             y1 = y0 + 1;
-        for (int x = 0; x < dst_size.x; x++) {
-            int x0 = ranges[x].x0;
-            int x1 = ranges[x].x1;
-            unsigned red = 0, green = 0, blue = 0, n = 0;
-            for (int yy = y0; yy < y1; yy++) {
-                const uint32_t *row = src + (size_t)yy * src_size.x;
+        uint32_t rows_in_band = (uint32_t)(y1 - y0);
+        memset(acc, 0, w * 3u * sizeof(*acc));
+        for (int yy = y0; yy < y1; yy++) {
+            const uint32_t *row = src + (size_t)yy * (size_t)src_size.x;
+            for (int x = 0; x < dst_size.x; x++) {
+                int x0 = ranges[x].x0;
+                int x1 = ranges[x].x1;
+                uint32_t r = 0, g = 0, b = 0;
                 for (int xx = x0; xx < x1; xx++) {
-                    red += (row[xx] >> 16) & 0xFF;
-                    green += (row[xx] >> 8) & 0xFF;
-                    blue += row[xx] & 0xFF;
-                    n++;
+                    uint32_t px = row[xx];
+                    r += (px >> 16) & 0xFFu;
+                    g += (px >> 8) & 0xFFu;
+                    b += px & 0xFFu;
                 }
+                acc[(size_t)x * 3u + 0u] += r;
+                acc[(size_t)x * 3u + 1u] += g;
+                acc[(size_t)x * 3u + 2u] += b;
             }
-            dst[(size_t)y * dst_size.x + x] = 0xFF000000u |
-                ((red / n) << 16) | ((green / n) << 8) | (blue / n);
+        }
+        uint32_t *dst_row = dst + (size_t)y * w;
+        for (int x = 0; x < dst_size.x; x++) {
+            uint32_t n = rows_in_band * (uint32_t)(ranges[x].x1 - ranges[x].x0);
+            uint32_t r = acc[(size_t)x * 3u + 0u] / n;
+            uint32_t g = acc[(size_t)x * 3u + 1u] / n;
+            uint32_t b = acc[(size_t)x * 3u + 2u] / n;
+            dst_row[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
     }
 
-    if (ranges != stack_ranges)
+    if (ranges != stack_ranges) {
         free(ranges);
+        free(acc);
+    }
 }
 
 bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font,
@@ -147,27 +171,42 @@ bool app_runtime_thumbnail_capture(void *ud, void **state, wui_tk_grid_font font
         (size_t)size.x > SIZE_MAX / (size_t)size.y ||
         !reserve(&thumb->pixels, &thumb->pixels_cap, (size_t)size.x * size.y))
         return false;
-    size_t full_count = (size_t)full_size.x * (size_t)full_size.y;
-    if (full_count > SIZE_MAX / sizeof(uint32_t))
-        return false;
+    if (wui_tk_vec2i_eq(size, full_size)) {
+        /* 1:1 scale renders directly into the retained thumbnail buffer. */
+        wui_tk_framebuffer target = {
+            .pixels = thumb->pixels,
+            .size = size,
+        };
+        struct render_frame frame = {
+            .grid = { .frame = &grid, .font = font,
+                      .rect = wui_tk_rect2i_make(0, 0, size.x, size.y) },
+            .cpu_only = true,
+        };
+        (void)render_draw(app_runtime_renderer(rt), &target, &frame);
+    } else {
+        size_t full_count = (size_t)full_size.x * (size_t)full_size.y;
+        if (full_count > SIZE_MAX / sizeof(uint32_t))
+            return false;
 
-    /* The framebuffer has no history, so the renderer paints every pixel of
-     * this scratch memory and keeps no surface state for it. */
-    uint32_t *full = malloc(full_count * sizeof(*full));
-    if (!full)
-        return false;
+        /* The framebuffer has no history, so the renderer paints every pixel of
+         * this scratch memory and keeps no surface state for it. */
+        uint32_t *full = malloc(full_count * sizeof(*full));
+        if (!full)
+            return false;
 
-    wui_tk_framebuffer target = {
-        .pixels = full,
-        .size = full_size,
-    };
-    struct render_frame frame = {
-        .grid = { .frame = &grid, .font = font, .rect = wui_tk_rect2i_make(0, 0, full_size.x, full_size.y) },
-        .cpu_only = true,
-    };
-    (void)render_draw(app_runtime_renderer(rt), &target, &frame);
-    resample(thumb->pixels, size, full, full_size);
-    free(full);
+        wui_tk_framebuffer target = {
+            .pixels = full,
+            .size = full_size,
+        };
+        struct render_frame frame = {
+            .grid = { .frame = &grid, .font = font,
+                      .rect = wui_tk_rect2i_make(0, 0, full_size.x, full_size.y) },
+            .cpu_only = true,
+        };
+        (void)render_draw(app_runtime_renderer(rt), &target, &frame);
+        resample(thumb->pixels, size, full, full_size);
+        free(full);
+    }
     thumb->image = (wui_tk_image_ref){
         .pixels = thumb->pixels,
         .size = size,

@@ -79,13 +79,15 @@ static bool setup(struct fixture *f, int scenario)
 static bool input(struct fixture *f, int scenario, int frame)
 {
     if (scenario == HOVER) {
+        int32_t target = frame % 12;
         wui_tk_rect2i tab;
-        if (!wui_tk_tabbar_tab_rect(f->tabbar, frame % 12, &tab)) return false;
+        if (!wui_tk_tabbar_tab_rect(f->tabbar, target, &tab)) return false;
         wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
             .kind = WUI_TK_POINTER_MOTION,
             .pos = { .x = tab.x + tab.width / 2, .y = tab.y + tab.height / 2 },
         }, f->now_ms);
-        return wui_tk_surface_dispatch(&f->surface, &event);
+        (void)wui_tk_surface_dispatch(&f->surface, &event);
+        return wui_tk_tabbar_hovered_tab(f->tabbar) == target;
     }
     if (scenario == TAB_OPEN && frame % WUI_TK_TABBAR_RESIZE_ANIM_MS == 0) {
         if (frame) {

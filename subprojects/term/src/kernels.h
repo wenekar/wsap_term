@@ -232,6 +232,17 @@ static inline size_t scan_crlf_pairs_avx2(const char *buf, size_t len)
 {
     size_t i = 0;
     const __m256i pair = _mm256_set1_epi16(0x0A0D);
+    for (; i + 64 <= len; i += 64) {
+        __m256i eq0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i)), pair);
+        __m256i eq1 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i + 32)), pair);
+        if (WSAP_VTCORE_EXPECT((uint32_t)_mm256_movemask_epi8(_mm256_and_si256(eq0, eq1)) != ~0u, 0)) {
+            uint32_t m0 = (uint32_t)_mm256_movemask_epi8(eq0);
+            if (m0 != ~0u)
+                return i + ((size_t)wsap_vtcore_ctz32(~m0) & ~(size_t)1);
+            uint32_t m1 = (uint32_t)_mm256_movemask_epi8(eq1);
+            return i + 32 + ((size_t)wsap_vtcore_ctz32(~m1) & ~(size_t)1);
+        }
+    }
     for (; i + 32 <= len; i += 32) {
         uint32_t eq = (uint32_t)_mm256_movemask_epi8(
             _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i)), pair));
@@ -255,11 +266,28 @@ static inline size_t scan_crlf_pairs(const char *buf, size_t len)
     size_t i = 0;
 #if defined(__aarch64__)
     const uint8x16_t pair = vreinterpretq_u8_u16(vdupq_n_u16(0x0A0D));
+    for (; i + 64 <= len; i += 64) {
+        uint8x16_t e0 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i), pair);
+        uint8x16_t e1 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 16), pair);
+        uint8x16_t e2 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 32), pair);
+        uint8x16_t e3 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 48), pair);
+        if (WSAP_VTCORE_EXPECT(vminvq_u8(vandq_u8(vandq_u8(e0, e1), vandq_u8(e2, e3))) != 0xFF, 0)) {
+            uint64_t m0 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e0)), 4)), 0);
+            if (m0) return i + ((size_t)(wsap_vtcore_ctz64(m0) >> 2) & ~(size_t)1);
+            uint64_t m1 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e1)), 4)), 0);
+            if (m1) return i + 16 + ((size_t)(wsap_vtcore_ctz64(m1) >> 2) & ~(size_t)1);
+            uint64_t m2 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e2)), 4)), 0);
+            if (m2) return i + 32 + ((size_t)(wsap_vtcore_ctz64(m2) >> 2) & ~(size_t)1);
+            uint64_t m3 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e3)), 4)), 0);
+            return i + 48 + ((size_t)(wsap_vtcore_ctz64(m3) >> 2) & ~(size_t)1);
+        }
+    }
     for (; i + 16 <= len; i += 16) {
         uint8x16_t eq = vceqq_u8(vld1q_u8((const uint8_t *)buf + i), pair);
-        uint16_t bits = wsap_vtcore_lane_bits(eq);
-        if (bits != 0xFFFF)
-            return i + ((size_t)wsap_vtcore_ctz32((unsigned)~bits & 0xFFFFu) & ~(size_t)1);
+        if (vminvq_u8(eq) != 0xFF) {
+            uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(eq)), 4)), 0);
+            return i + ((size_t)(wsap_vtcore_ctz64(m) >> 2) & ~(size_t)1);
+        }
     }
 #endif
     return scan_crlf_tail(buf, i, len);
@@ -288,6 +316,17 @@ static inline size_t scan_byte_run_avx2(const char *buf, size_t len, char byte)
 {
     size_t i = 0;
     const __m256i want = _mm256_set1_epi8(byte);
+    for (; i + 64 <= len; i += 64) {
+        __m256i eq0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i)), want);
+        __m256i eq1 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i + 32)), want);
+        if (WSAP_VTCORE_EXPECT((uint32_t)_mm256_movemask_epi8(_mm256_and_si256(eq0, eq1)) != ~0u, 0)) {
+            uint32_t m0 = (uint32_t)_mm256_movemask_epi8(eq0);
+            if (m0 != ~0u)
+                return i + (size_t)wsap_vtcore_ctz32(~m0);
+            uint32_t m1 = (uint32_t)_mm256_movemask_epi8(eq1);
+            return i + 32 + (size_t)wsap_vtcore_ctz32(~m1);
+        }
+    }
     for (; i + 32 <= len; i += 32) {
         uint32_t eq = (uint32_t)_mm256_movemask_epi8(
             _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(buf + i)), want));
@@ -313,10 +352,28 @@ static inline size_t scan_byte_run(const char *buf, size_t len, char byte)
     size_t i = 0;
 #if defined(__aarch64__)
     const uint8x16_t want = vdupq_n_u8((uint8_t)byte);
+    for (; i + 64 <= len; i += 64) {
+        uint8x16_t e0 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i), want);
+        uint8x16_t e1 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 16), want);
+        uint8x16_t e2 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 32), want);
+        uint8x16_t e3 = vceqq_u8(vld1q_u8((const uint8_t *)buf + i + 48), want);
+        if (WSAP_VTCORE_EXPECT(vminvq_u8(vandq_u8(vandq_u8(e0, e1), vandq_u8(e2, e3))) != 0xFF, 0)) {
+            uint64_t m0 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e0)), 4)), 0);
+            if (m0) return i + (size_t)(wsap_vtcore_ctz64(m0) >> 2);
+            uint64_t m1 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e1)), 4)), 0);
+            if (m1) return i + 16 + (size_t)(wsap_vtcore_ctz64(m1) >> 2);
+            uint64_t m2 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e2)), 4)), 0);
+            if (m2) return i + 32 + (size_t)(wsap_vtcore_ctz64(m2) >> 2);
+            uint64_t m3 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(e3)), 4)), 0);
+            return i + 48 + (size_t)(wsap_vtcore_ctz64(m3) >> 2);
+        }
+    }
     for (; i + 16 <= len; i += 16) {
-        uint16_t bits = wsap_vtcore_lane_bits(vceqq_u8(vld1q_u8((const uint8_t *)buf + i), want));
-        if (bits != 0xFFFF)
-            return i + (size_t)wsap_vtcore_ctz32((unsigned)~bits & 0xFFFFu);
+        uint8x16_t eq = vceqq_u8(vld1q_u8((const uint8_t *)buf + i), want);
+        if (vminvq_u8(eq) != 0xFF) {
+            uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vmvnq_u8(eq)), 4)), 0);
+            return i + (size_t)(wsap_vtcore_ctz64(m) >> 2);
+        }
     }
 #elif defined(__x86_64__)
     const __m128i want = _mm_set1_epi8(byte);
@@ -431,13 +488,15 @@ static int scan_ascii_lf_avx2(const char *buf, int len, uint16_t *ends)
 #endif
 
 #if defined(__aarch64__)
-static inline uint32_t scan_masks_pair(uint8x16_t m0, uint8x16_t m1)
+static inline uint64_t neon_mask64(uint8x16_t m0, uint8x16_t m1, uint8x16_t m2, uint8x16_t m3)
 {
-    const uint8x16_t w = {1,2,4,8,16,32,64,128,1,2,4,8,16,32,64,128};
-    uint8x16_t p = vpaddq_u8(vandq_u8(m0, w), vandq_u8(m1, w));
-    p = vpaddq_u8(p, p);
-    p = vpaddq_u8(p, p);
-    return (uint32_t)vgetq_lane_u32(vreinterpretq_u32_u8(p), 0);
+    const uint8x16_t bit_mask = { 1, 2, 4, 8, 16, 32, 64, 128,
+                                  1, 2, 4, 8, 16, 32, 64, 128 };
+    uint8x16_t t0 = vpaddq_u8(vandq_u8(m0, bit_mask), vandq_u8(m1, bit_mask));
+    uint8x16_t t1 = vpaddq_u8(vandq_u8(m2, bit_mask), vandq_u8(m3, bit_mask));
+    uint8x16_t t2 = vpaddq_u8(t0, t1);
+    uint8x16_t t3 = vpaddq_u8(t2, t2);
+    return vgetq_lane_u64(vreinterpretq_u64_u8(t3), 0);
 }
 
 static int scan_ascii_lf_neon(const char *buf, int len, uint16_t *ends)
@@ -457,16 +516,12 @@ static int scan_ascii_lf_neon(const char *buf, int len, uint16_t *ends)
         uint8x16_t b1 = veorq_u8(vcgtq_u8(k_a1, vaddq_u8(v1, k_81)), n1);
         uint8x16_t b2 = veorq_u8(vcgtq_u8(k_a1, vaddq_u8(v2, k_81)), n2);
         uint8x16_t b3 = veorq_u8(vcgtq_u8(k_a1, vaddq_u8(v3, k_81)), n3);
-        if (vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))))
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))) != 0, 0))
             break;
-        uint32_t m01 = scan_masks_pair(n0, n1), m23 = scan_masks_pair(n2, n3);
-        while (m01) {
-            ends[++count] = (uint16_t)(i + (uint32_t)__builtin_ctz(m01) + 1u);
-            m01 &= m01 - 1u;
-        }
-        while (m23) {
-            ends[++count] = (uint16_t)(i + 32u + (uint32_t)__builtin_ctz(m23) + 1u);
-            m23 &= m23 - 1u;
+        uint64_t mask = neon_mask64(n0, n1, n2, n3);
+        while (mask) {
+            ends[++count] = (uint16_t)(i + wsap_vtcore_ctz64(mask) + 1);
+            mask &= mask - 1u;
         }
     }
     return scan_ascii_lf_tail(buf, i, len, ends, count);
@@ -524,10 +579,10 @@ static inline int scan_ascii_crlf_tail(const char *buf, int i, int len, uint16_t
 static int scan_ascii_crlf_neon(const char *buf, int len, uint16_t *ends)
 {
     int i = 0, count = 0;
-    uint64_t carry = 0;
     ends[0] = 0;
     const uint8x16_t k_nl = vdupq_n_u8('\n'), k_cr = vdupq_n_u8('\r');
-    const uint8x16_t k_20 = vdupq_n_u8(0x20), k_5f = vdupq_n_u8(0x5f);
+    const uint8x16_t k_81 = vdupq_n_u8(0x81), k_a1 = vdupq_n_u8(0xa1);
+    uint64_t carry = 0;
     for (; i + 64 <= len; i += 64) {
         uint8x16_t v0 = vld1q_u8((const uint8_t *)buf + i);
         uint8x16_t v1 = vld1q_u8((const uint8_t *)buf + i + 16);
@@ -537,22 +592,18 @@ static int scan_ascii_crlf_neon(const char *buf, int len, uint16_t *ends)
         uint8x16_t n2 = vceqq_u8(v2, k_nl), n3 = vceqq_u8(v3, k_nl);
         uint8x16_t c0 = vceqq_u8(v0, k_cr), c1 = vceqq_u8(v1, k_cr);
         uint8x16_t c2 = vceqq_u8(v2, k_cr), c3 = vceqq_u8(v3, k_cr);
-        uint8x16_t b0 = vbicq_u8(vbicq_u8(vcgeq_u8(vsubq_u8(v0, k_20), k_5f), n0), c0);
-        uint8x16_t b1 = vbicq_u8(vbicq_u8(vcgeq_u8(vsubq_u8(v1, k_20), k_5f), n1), c1);
-        uint8x16_t b2 = vbicq_u8(vbicq_u8(vcgeq_u8(vsubq_u8(v2, k_20), k_5f), n2), c2);
-        uint8x16_t b3 = vbicq_u8(vbicq_u8(vcgeq_u8(vsubq_u8(v3, k_20), k_5f), n3), c3);
-        if (vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))))
-            break;
-        uint64_t nl = (uint64_t)scan_masks_pair(n0, n1) |
-                      ((uint64_t)scan_masks_pair(n2, n3) << 32);
-        uint64_t cr = (uint64_t)scan_masks_pair(c0, c1) |
-                      ((uint64_t)scan_masks_pair(c2, c3) << 32);
-        if (((cr << 1) | carry) ^ nl)
+        uint8x16_t b0 = vbicq_u8(vcgtq_u8(k_a1, vaddq_u8(v0, k_81)), vorrq_u8(n0, c0));
+        uint8x16_t b1 = vbicq_u8(vcgtq_u8(k_a1, vaddq_u8(v1, k_81)), vorrq_u8(n1, c1));
+        uint8x16_t b2 = vbicq_u8(vcgtq_u8(k_a1, vaddq_u8(v2, k_81)), vorrq_u8(n2, c2));
+        uint8x16_t b3 = vbicq_u8(vcgtq_u8(k_a1, vaddq_u8(v3, k_81)), vorrq_u8(n3, c3));
+        uint64_t nl = neon_mask64(n0, n1, n2, n3);
+        uint64_t cr = neon_mask64(c0, c1, c2, c3);
+        if (WSAP_VTCORE_EXPECT((vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))) != 0) |
+                               ((((cr << 1) | carry) ^ nl) != 0), 0))
             break;
         carry = cr >> 63;
-        uint32_t base = (uint32_t)i;
         while (nl) {
-            ends[++count] = (uint16_t)(base + (uint32_t)wsap_vtcore_ctz64(nl) + 1u);
+            ends[++count] = (uint16_t)(i + wsap_vtcore_ctz64(nl) + 1);
             nl &= nl - 1u;
         }
     }
@@ -712,14 +763,22 @@ static inline void fill_cells(struct cell * restrict row, int cols, uint32_t fg,
 #if defined(__aarch64__)
     if (WSAP_VTCORE_EXPECT(cols > 0, 1)) {
         uint32x4_t blank = { ' ', fg, bg, 0 };
-        uint32x4x4_t b4 = {{ blank, blank, blank, blank }};
         int c = 0;
         for (; c + 8 <= cols; c += 8) {
-            vst1q_u32_x4((uint32_t *)(void *)(row + c), b4);
-            vst1q_u32_x4((uint32_t *)(void *)(row + c + 4), b4);
+            vst1q_u32((uint32_t *)(void *)(row + c), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 1), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 2), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 3), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 4), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 5), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 6), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 7), blank);
         }
         for (; c + 4 <= cols; c += 4) {
-            vst1q_u32_x4((uint32_t *)(void *)(row + c), b4);
+            vst1q_u32((uint32_t *)(void *)(row + c), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 1), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 2), blank);
+            vst1q_u32((uint32_t *)(void *)(row + c + 3), blank);
         }
         for (; c < cols; c++) {
             vst1q_u32((uint32_t *)(void *)(row + c), blank);
@@ -841,13 +900,10 @@ static inline void store_ascii_quad_neon(struct cell *dst, uint32x4_t cps,
     uint64x2_t lo = vreinterpretq_u64_u32(vzip1q_u32(cps, fg));
     uint64x2_t hi = vreinterpretq_u64_u32(vzip2q_u32(cps, fg));
     uint64x2_t tail = vreinterpretq_u64_u32(bg_flags);
-    uint32x4x4_t cells = {{
-        vreinterpretq_u32_u64(vzip1q_u64(lo, tail)),
-        vreinterpretq_u32_u64(vzip2q_u64(lo, tail)),
-        vreinterpretq_u32_u64(vzip1q_u64(hi, tail)),
-        vreinterpretq_u32_u64(vzip2q_u64(hi, tail)),
-    }};
-    vst1q_u32_x4((uint32_t *)(void *)dst, cells);
+    vst1q_u32((uint32_t *)(void *)(dst + 0), vreinterpretq_u32_u64(vzip1q_u64(lo, tail)));
+    vst1q_u32((uint32_t *)(void *)(dst + 1), vreinterpretq_u32_u64(vzip2q_u64(lo, tail)));
+    vst1q_u32((uint32_t *)(void *)(dst + 2), vreinterpretq_u32_u64(vzip1q_u64(hi, tail)));
+    vst1q_u32((uint32_t *)(void *)(dst + 3), vreinterpretq_u32_u64(vzip2q_u64(hi, tail)));
 }
 
 /* Store eight cells as two 64-byte blocks. One widened 8-lane code point
@@ -887,32 +943,34 @@ static inline void put_ascii_chunk(struct cell * restrict dst, const char * rest
 #endif
     int k = 0;
 #if defined(__aarch64__)
-    uint32x4_t fg4 = vdupq_n_u32(fg);
-    uint32x4_t bg_flags = vcombine_u32(vcreate_u32(((uint64_t)flags << 32) | bg),
-                                       vcreate_u32(((uint64_t)flags << 32) | bg));
-    if (n >= 16) {
-        for (; k + 16 <= n; k += 16) {
-            uint8x16_t bytes = vld1q_u8((const uint8_t *)src + k);
-            store_ascii_oct_neon(dst + k, vmovl_u8(vget_low_u8(bytes)), fg4, bg_flags);
-            store_ascii_oct_neon(dst + k + 8, vmovl_u8(vget_high_u8(bytes)), fg4, bg_flags);
-        }
-        if (k + 8 <= n) {
+    if (n >= 4) {
+        uint32x4_t fg4 = vdupq_n_u32(fg);
+        uint32x4_t bg_flags = vcombine_u32(vcreate_u32(((uint64_t)flags << 32) | bg),
+                                           vcreate_u32(((uint64_t)flags << 32) | bg));
+        if (n >= 16) {
+            for (; k + 16 <= n; k += 16) {
+                uint8x16_t bytes = vld1q_u8((const uint8_t *)src + k);
+                store_ascii_oct_neon(dst + k, vmovl_u8(vget_low_u8(bytes)), fg4, bg_flags);
+                store_ascii_oct_neon(dst + k + 8, vmovl_u8(vget_high_u8(bytes)), fg4, bg_flags);
+            }
+            if (k + 8 <= n) {
+                store_ascii_oct_neon(dst + k, vmovl_u8(vld1_u8((const uint8_t *)src + k)), fg4,
+                                     bg_flags);
+                k += 8;
+            }
+        } else if (n >= 8) {
             store_ascii_oct_neon(dst + k, vmovl_u8(vld1_u8((const uint8_t *)src + k)), fg4,
                                  bg_flags);
             k += 8;
         }
-    } else if (n >= 8) {
-        store_ascii_oct_neon(dst + k, vmovl_u8(vld1_u8((const uint8_t *)src + k)), fg4,
-                             bg_flags);
-        k += 8;
-    }
-    if (k + 4 <= n) {
-        put_ascii_quad_neon(dst + k, src + k, fg4, bg_flags);
-        k += 4;
-    }
-    if (k < n && n >= 4) {
-        put_ascii_quad_neon(dst + n - 4, src + n - 4, fg4, bg_flags);
-        k = n;
+        if (k + 4 <= n) {
+            put_ascii_quad_neon(dst + k, src + k, fg4, bg_flags);
+            k += 4;
+        }
+        if (k < n) {
+            put_ascii_quad_neon(dst + n - 4, src + n - 4, fg4, bg_flags);
+            k = n;
+        }
     }
 #elif defined(__x86_64__)
     const __m128i zero = _mm_setzero_si128();

@@ -27,6 +27,7 @@ struct session_write_queue {
     int wake_fd, wake_wr, wake_watch;
     bool lock_ready;
     bool drop_logged;
+    bool wake_pending;
 };
 
 /*

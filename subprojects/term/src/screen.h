@@ -275,7 +275,13 @@ static inline struct srow *wsap_vtcore_row(const struct wsap_vtcore *t, int y)
     return screen_get_row(&t->scr, y);
 }
 
-static inline int text_row_decode(const struct srow *row, struct cell *out, int cols)
+static inline struct srow *raw_row(const struct wsap_vtcore *t, int y)
+{
+    return &t->scr.slot[phys_row(t, y)];
+}
+
+static inline int text_row_decode(const struct srow *row, struct cell *out, int cols,
+                                  struct gstore *g)
 {
     if (row->kind == ROW_ASCII) {
         int n = row->len < cols ? row->len : cols;
@@ -284,7 +290,7 @@ static inline int text_row_decode(const struct srow *row, struct cell *out, int 
         return n;
     }
     const struct text_row *tr = &row->text;
-    int n = wsap_vtcore_hist_text_decode(tr, out, cols, NULL);
+    int n = wsap_vtcore_hist_text_decode(tr, out, cols, g);
     int fill = tr->fill_to < cols ? tr->fill_to : cols;
     if (n < fill) {
         fill_cells(out + n, fill - n, tr->fill_fg, tr->fill_bg);
@@ -293,20 +299,19 @@ static inline int text_row_decode(const struct srow *row, struct cell *out, int 
     return n;
 }
 
-static inline void text_row_cells(const struct srow *row, struct cell *out, int cols)
+static inline void text_row_cells(const struct srow *row, struct cell *out, int cols,
+                                  struct gstore *g)
 {
-    int n = text_row_decode(row, out, cols);
+    int n = text_row_decode(row, out, cols, g);
     if (n < cols)
         fill_cells(out + n, cols - n, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
 }
 
-static inline void srow_settle(struct srow *row, int cols)
+static inline void srow_settle(struct srow *row, int cols, struct gstore *g)
 {
     if (row->kind != ROW_CELLS) {
-        int n = text_row_decode(row, row->cells, cols);
-        if (n < cols && !(row->flags & RF_TAIL_PADDED))
-            fill_cells(row->cells + n, cols - n, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
-        row->flags |= RF_TAIL_PADDED;
+        text_row_decode(row, row->cells, cols, g);
+        row->flags &= (uint8_t)~RF_TAIL_PADDED;
         row->kind = ROW_CELLS;
     }
 }
@@ -360,6 +365,8 @@ static inline void text_commit(struct srow *row, int nbytes, int chars, int cell
     row->version++;
     if (hflags & HLINE_HAS_WIDE)
         row->flags |= RF_WIDE;
+    if (hflags & HLINE_HAS_CLUSTER)
+        row->flags |= RF_CLUSTER;
 }
 
 static inline void text_append(struct srow *row, const uint8_t *bytes, int nbytes, int chars,
@@ -373,7 +380,7 @@ static inline struct cell *row_cells(const struct wsap_vtcore *t, int p)
 {
     struct srow *row = &t->scr.slot[p];
     if (row->kind != ROW_CELLS)
-        srow_settle(row, t->cols);
+        srow_settle(row, t->cols, t->gstore);
     return row->cells;
 }
 

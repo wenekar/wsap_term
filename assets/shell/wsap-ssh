@@ -49,7 +49,7 @@ install_entry() {
     # tic from ncurses 5.7 requires a file and reads the complete first line as the name.
     # The mark differs from the text in the command, because some hosts echo a rejected command.
     script='f=~/.terminfo/$$; { command -v tic && mkdir -p ~/.terminfo && printf "%s|wsap_term,\n\t%s\n" "$0" "$1" >"$f"'
-    script="$script"' && tic -x -o ~/.terminfo "$f"; rm -f "$f"; tput -T "$0" clear; } >/dev/null 2>&1'
+    script="$script"' && rm -f ~/.terminfo/*/"$0" && tic -x -o ~/.terminfo "$f"; rm -f "$f"; tput -T "$0" clear; } >/dev/null 2>&1'
     script="$script"' && printf "wsap-ssh:%s\n" installed'
     # A forced command that never ends would block the session, so 15 silent seconds end the connection.
     # A master that later sessions share must not receive this limit.
@@ -109,7 +109,7 @@ for line in $(command ssh -G "$@" 2>/dev/null); do
         'proxyjump '* | 'proxycommand '* | 'hostkeyalias '*) route=$route$line ;;
         'remotecommand '*) command=yes no_command=-oRemoteCommand=none ;;
         # A shared connection would replace the session master or suppress its LocalCommand.
-        'controlmaster true' | 'controlmaster ask' | 'permitlocalcommand yes') no_share=-Snone ;;
+        'controlmaster true' | 'controlmaster auto' | 'controlmaster ask' | 'controlmaster autoask' | 'permitlocalcommand yes') no_share=-Snone ;;
         'sessiontype '[!d]* | 'stdinnull yes' | 'forkafterauthentication yes' | 'setenv TERM='*) skip=yes ;;
     esac
 done

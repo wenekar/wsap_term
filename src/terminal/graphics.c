@@ -69,6 +69,7 @@ struct graphics_placement {
     int n_cuts, cut_cap;
     int32_t z;
     uint32_t id;
+    uint64_t min_row, max_row;
     uint64_t rows[];
 };
 
@@ -94,7 +95,20 @@ struct terminal_graphics {
     struct graphics_row *view_rows;
     uint32_t next_id;
     unsigned sixel_placements;
+    unsigned screen_placements[2];
+    uint64_t mutation_gen;
     int row_cap, view_cap, held_rows;
+    struct terminal_graphics_layers cached_result;
+    uint64_t cached_view_version;
+    uint64_t cached_mutation_gen;
+    uint64_t cached_next_ms;
+    wui_tk_rect2i cached_bounds;
+    wui_tk_vec2i cached_cell;
+    int cached_rows;
+    bool cached_sync;
+    bool cached_alternate;
+    bool cached_live_view;
+    bool cached_valid;
 };
 
 static uint64_t next_image_gen(void)
@@ -120,17 +134,33 @@ static void image_unref(struct graphics_image *image)
     free(image);
 }
 
+static void placement_update_row_bounds(struct graphics_placement *p)
+{
+    uint64_t min_row = UINT64_MAX, max_row = 0;
+    for (int i = 0; i < p->count; i++) {
+        uint64_t id = p->rows[i];
+        if (id) {
+            if (id < min_row) min_row = id;
+            if (id > max_row) max_row = id;
+        }
+    }
+    p->min_row = min_row;
+    p->max_row = max_row;
+}
+
 static void placement_remove(struct terminal_graphics *g, struct graphics_placement **link)
 {
     struct graphics_placement *p = *link;
     *link = p->next;
     if (p->image->sixel)
         g->sixel_placements--;
+    g->screen_placements[p->image->alternate ? 1 : 0]--;
     p->image->placements--;
     image_unref(p->image);
     free(p->cuts);
     free(p);
     g->placement_count--;
+    g->mutation_gen++;
 }
 
 static void image_remove(struct terminal_graphics *g, struct graphics_image **link)
@@ -145,6 +175,7 @@ static void image_remove(struct terminal_graphics *g, struct graphics_image **li
     *link = image->next;
     g->bytes -= image->bytes;
     g->image_count--;
+    g->mutation_gen++;
     image_unref(image);
 }
 
@@ -173,6 +204,7 @@ static void discard_screen(struct terminal_graphics *g, bool alternate)
 
 static void release_held(struct terminal_graphics *g)
 {
+    bool had_held = g->held != NULL || g->held_rows != 0;
     while (g->held) {
         struct graphics_placement *p = g->held;
         g->held = p->next;
@@ -181,6 +213,8 @@ static void release_held(struct terminal_graphics *g)
         free(p);
     }
     g->held_rows = 0;
+    if (had_held)
+        g->mutation_gen++;
 }
 
 static void clear_frame(struct terminal_graphics *g)
@@ -190,6 +224,8 @@ static void clear_frame(struct terminal_graphics *g)
     for (unsigned i = 0; i < g->n_frame_refs; i++)
         buffer_unref(g->frame_refs[i]);
     g->n_frame_refs = 0;
+    g->cached_result = (struct terminal_graphics_layers){0};
+    g->cached_valid = false;
 }
 
 void terminal_graphics_destroy(struct terminal_graphics *g)
@@ -234,8 +270,18 @@ static enum wsap_vtcore_graphics_result decode_pixels(const struct wsap_vtcore_g
     if (!buf)
         goto done;
     buf->refs = 1;
+    bool png_direct = false;
     if (is_png) {
-        png.format = PNG_FORMAT_RGBA;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        if (!(png.format & PNG_FORMAT_FLAG_ALPHA)) {
+            /* Little-endian BGRA bytes match 0xAARRGGBB uint32_t directly. */
+            png.format = PNG_FORMAT_BGRA;
+            png_direct = true;
+        } else
+#endif
+        {
+            png.format = PNG_FORMAT_RGBA;
+        }
         if (!png_image_finish_read(&png, NULL, buf->pixels, 0, NULL)) {
             buffer_unref(buf);
             result = WSAP_VTCORE_GRAPHICS_INVALID;
@@ -243,12 +289,36 @@ static enum wsap_vtcore_graphics_result decode_pixels(const struct wsap_vtcore_g
         }
         input = (const uint8_t *)buf->pixels;
     }
-    for (size_t i = 0; i < count; i++, input += channels) {
-        unsigned a = channels == 4 ? input[3] : 255;
-        unsigned r = (input[0] * a + 127) / 255;
-        unsigned g = (input[1] * a + 127) / 255;
-        unsigned b = (input[2] * a + 127) / 255;
-        buf->pixels[i] = a << 24 | r << 16 | g << 8 | b;
+    if (!png_direct) {
+        if (channels == 3) {
+            for (size_t i = 0; i < count; i++, input += 3) {
+                buf->pixels[i] = 0xFF000000u |
+                                 ((uint32_t)input[0] << 16) |
+                                 ((uint32_t)input[1] << 8) |
+                                 (uint32_t)input[2];
+            }
+        } else {
+            for (size_t i = 0; i < count; i++, input += 4) {
+                unsigned a = input[3];
+                if (a == 255u) {
+                    buf->pixels[i] = 0xFF000000u |
+                                     ((uint32_t)input[0] << 16) |
+                                     ((uint32_t)input[1] << 8) |
+                                     (uint32_t)input[2];
+                } else if (a == 0u) {
+                    buf->pixels[i] = 0u;
+                } else {
+                    /* Exact for all 8-bit inputs: matches (x * a + 127) / 255. */
+                    unsigned tr = input[0] * a + 128u;
+                    unsigned tg = input[1] * a + 128u;
+                    unsigned tb = input[2] * a + 128u;
+                    unsigned r = (tr + (tr >> 8)) >> 8;
+                    unsigned gch = (tg + (tg >> 8)) >> 8;
+                    unsigned b = (tb + (tb >> 8)) >> 8;
+                    buf->pixels[i] = (a << 24) | (r << 16) | (gch << 8) | b;
+                }
+            }
+        }
     }
     *out = (struct graphics_decoded){
         .buf = buf,
@@ -403,6 +473,7 @@ static enum wsap_vtcore_graphics_result make_placement(struct wsap_vtcore *term,
         .id = image->id ? cmd->placement_id : 0,
     };
     wsap_vtcore_graphics_rows(term, true, cmd->cursor.y, count, p->rows);
+    placement_update_row_bounds(p);
     *out = p;
     return WSAP_VTCORE_GRAPHICS_OK;
 }
@@ -428,7 +499,9 @@ static void store_placement(struct terminal_graphics *g, struct graphics_placeme
     p->image->placements++;
     if (p->image->sixel)
         g->sixel_placements++;
+    g->screen_placements[p->image->alternate ? 1 : 0]++;
     g->placement_count++;
+    g->mutation_gen++;
 }
 
 static int first_column(const struct graphics_placement *p)
@@ -489,7 +562,8 @@ static void cut_band(struct graphics_placement *p, int band, int first, int end)
 
 static bool covers_row(const struct graphics_placement *p, uint64_t row)
 {
-    if (!row) return false;
+    if (!row || row < p->min_row || row > p->max_row)
+        return false;
     for (int i = p->dst.y / p->cell.y; i < p->count; i++)
         if (p->rows[i] == row) return true;
     return false;
@@ -504,21 +578,32 @@ static bool rows_capture(struct terminal_graphics *g, struct wsap_vtcore *term,
     return true;
 }
 
-static int compare_rows(const void *ap, const void *bp)
-{
-    const struct graphics_row *a = ap, *b = bp;
-    return (a->id > b->id) - (a->id < b->id);
-}
-
 static bool index_view(struct terminal_graphics *g, struct wsap_vtcore *term,
                        bool live_view, int rows)
 {
     if (!wui_tk_grow_i32(&g->view_rows, &g->view_cap, rows, sizeof(*g->view_rows)) ||
         !rows_capture(g, term, live_view, 0, rows))
         return false;
-    for (int y = 0; y < rows; y++)
-        g->view_rows[y] = (struct graphics_row){g->row_ids[y], y};
-    qsort(g->view_rows, (size_t)rows, sizeof(*g->view_rows), compare_rows);
+    bool sorted = true;
+    uint64_t prev = 0;
+    for (int y = 0; y < rows; y++) {
+        uint64_t id = g->row_ids[y];
+        g->view_rows[y] = (struct graphics_row){id, y};
+        if (y > 0 && id < prev)
+            sorted = false;
+        prev = id;
+    }
+    if (!sorted) {
+        for (int i = 1; i < rows; i++) {
+            struct graphics_row key = g->view_rows[i];
+            int j = i - 1;
+            while (j >= 0 && g->view_rows[j].id > key.id) {
+                g->view_rows[j + 1] = g->view_rows[j];
+                j--;
+            }
+            g->view_rows[j + 1] = key;
+        }
+    }
     return true;
 }
 
@@ -528,7 +613,8 @@ static void hold_placements(struct terminal_graphics *g, struct wsap_vtcore *ter
                             const struct wsap_vtcore_graphics *cmd)
 {
     release_held(g);
-    if (!g->placements || cmd->grid.y <= 0 ||
+    g->mutation_gen++;
+    if (!g->screen_placements[cmd->alternate ? 1 : 0] || cmd->grid.y <= 0 ||
         !index_view(g, term, wsap_vtcore_scrollback(term).offset == 0, cmd->grid.y))
         return;
     g->held_rows = cmd->grid.y;
@@ -564,32 +650,60 @@ static void hold_placements(struct terminal_graphics *g, struct wsap_vtcore *ter
 static void erase_region(struct terminal_graphics *g, struct wsap_vtcore *term,
                          const struct wsap_vtcore_graphics *cmd)
 {
-    if (!g->placements || (cmd->sixel_only && !g->sixel_placements)) return;
+    if (!g->screen_placements[cmd->alternate ? 1 : 0] ||
+        (cmd->sixel_only && !g->sixel_placements))
+        return;
     int x = cmd->source_pos.x, w = cmd->source_size.x;
     int y = cmd->source_pos.y, h = cmd->source_size.y;
-    if (!rows_capture(g, term, true, y, h))
+    if (w <= 0 || h <= 0 || !rows_capture(g, term, true, y, h))
         return;
+    uint64_t erase_min = UINT64_MAX, erase_max = 0;
+    for (int j = 0; j < h; j++) {
+        uint64_t id = g->row_ids[j];
+        if (id) {
+            if (id < erase_min) erase_min = id;
+            if (id > erase_max) erase_max = id;
+        }
+    }
+    if (erase_min > erase_max)
+        return;
+    bool removed = false;
     for (struct graphics_placement **link = &g->placements; *link;) {
         struct graphics_placement *p = *link;
         if (p->image->alternate != cmd->alternate || (cmd->sixel_only && !p->image->sixel) ||
+            p->max_row < erase_min || p->min_row > erase_max ||
             !covers_column(p, x, x + w)) {
             link = &p->next;
             continue;
         }
         bool any = false;
+        bool modified = false;
         for (int band = 0; band < p->count; band++) {
-            for (int j = 0; p->rows[band] && j < h; j++) {
-                if (p->rows[band] == g->row_ids[j]) {
-                    cut_band(p, band, x, x + w);
-                    break;
+            uint64_t rid = p->rows[band];
+            if (rid && rid >= erase_min && rid <= erase_max) {
+                for (int j = 0; j < h; j++) {
+                    if (rid == g->row_ids[j]) {
+                        cut_band(p, band, x, x + w);
+                        modified = true;
+                        break;
+                    }
                 }
             }
             any |= p->rows[band] != 0;
         }
-        if (any) link = &p->next;
-        else placement_remove(g, link);
+        if (modified)
+            g->mutation_gen++;
+        if (any) {
+            if (modified)
+                placement_update_row_bounds(p);
+            link = &p->next;
+        } else {
+            placement_remove(g, link);
+            removed = true;
+        }
     }
-    free_unplaced(g, true, cmd->alternate, 0, false);
+    if (removed)
+        free_unplaced(g, true, cmd->alternate, 0, false);
 }
 
 static enum wsap_vtcore_graphics_result delete_images(struct terminal_graphics *g,
@@ -636,6 +750,7 @@ static enum wsap_vtcore_graphics_result delete_images(struct terminal_graphics *
             image->current--;
         if (image->n_frames < 2)
             image->playing = false;
+        g->mutation_gen++;
         return WSAP_VTCORE_GRAPHICS_OK;
     }
     int col = cmd->source_pos.x - 1, row = cmd->source_pos.y - 1;
@@ -741,11 +856,19 @@ static enum wsap_vtcore_graphics_result store_frame(struct terminal_graphics *g,
         size_t count = frame.bytes / sizeof(*pixels);
         for (size_t i = 0; i < count; i++) {
             unsigned a = pixels[i] >> 24;
-            if (a == 255) continue;
-            unsigned inv = 255 - a;
-            unsigned r = ((pixels[i] >> 16 & 255) * 255 + (below[i] >> 16 & 255) * inv) / 255;
-            unsigned gch = ((pixels[i] >> 8 & 255) * 255 + (below[i] >> 8 & 255) * inv) / 255;
-            unsigned b = ((pixels[i] & 255) * 255 + (below[i] & 255) * inv) / 255;
+            if (a == 255u) continue;
+            if (a == 0u) {
+                pixels[i] = below[i] | 0xFF000000u;
+                continue;
+            }
+            unsigned inv = 255u - a;
+            /* Exact for all 8-bit inputs: matches (below_c * inv) / 255. */
+            unsigned br = (below[i] >> 16 & 255u) * inv;
+            unsigned bg = (below[i] >> 8 & 255u) * inv;
+            unsigned bb = (below[i] & 255u) * inv;
+            unsigned r = (pixels[i] >> 16 & 255u) + ((br + 1u + (br >> 8)) >> 8);
+            unsigned gch = (pixels[i] >> 8 & 255u) + ((bg + 1u + (bg >> 8)) >> 8);
+            unsigned b = (pixels[i] & 255u) + ((bb + 1u + (bb >> 8)) >> 8);
             pixels[i] = 0xFF000000u | r << 16 | gch << 8 | b;
         }
     }
@@ -762,11 +885,13 @@ static enum wsap_vtcore_graphics_result store_frame(struct terminal_graphics *g,
     image->n_frames++;
     image->bytes += frame.bytes;
     g->bytes += frame.bytes;
+    g->mutation_gen++;
 
     return WSAP_VTCORE_GRAPHICS_OK;
 }
 
-static enum wsap_vtcore_graphics_result play_image(struct graphics_image *image,
+static enum wsap_vtcore_graphics_result play_image(struct terminal_graphics *g,
+                                                  struct graphics_image *image,
                                                   const struct wsap_vtcore_graphics *cmd)
 {
     if (cmd->frame > (uint32_t)image->n_frames || cmd->frame_target > (uint32_t)image->n_frames)
@@ -783,6 +908,7 @@ static enum wsap_vtcore_graphics_result play_image(struct graphics_image *image,
         int at = cmd->frame_target ? (int)cmd->frame_target - 1 : image->current;
         image->frames[at].gap = cmd->frame_gap;
     }
+    g->mutation_gen++;
     return WSAP_VTCORE_GRAPHICS_OK;
 }
 
@@ -801,12 +927,13 @@ enum wsap_vtcore_graphics_result terminal_graphics_receive(
         if (cmd->image_number) reply->image_id = image->id;
         if (cmd->action == WSAP_VTCORE_GRAPHICS_FRAME)
             return store_frame(g, image, cmd);
-        return play_image(image, cmd);
+        return play_image(g, image, cmd);
     }
     case WSAP_VTCORE_GRAPHICS_RESET:
         if (g) {
             release_held(g);
             while (g->images) image_remove(g, &g->images);
+            g->mutation_gen++;
         }
         return WSAP_VTCORE_GRAPHICS_OK;
     case WSAP_VTCORE_GRAPHICS_DISCARD_SCREEN:
@@ -908,13 +1035,23 @@ uint64_t terminal_graphics_next_ms(const struct terminal *t, uint64_t now_ms)
     return t->graphics_next_ms <= now_ms ? now_ms + 1 : t->graphics_next_ms;
 }
 
-static int find_row(const struct terminal_graphics *g, int count, uint64_t id)
+static inline int find_row(const struct terminal_graphics *g, int count, uint64_t id)
 {
-    if (!id) return -1;
-    const struct graphics_row key = {.id = id};
-    const struct graphics_row *hit = bsearch(&key, g->view_rows, (size_t)count,
-                                             sizeof(key), compare_rows);
-    return hit ? hit->y : -1;
+    if (!id)
+        return -1;
+    const struct graphics_row *rows = g->view_rows;
+    int lo = 0, hi = count;
+    while (lo < hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        uint64_t mid_id = rows[mid].id;
+        if (mid_id < id)
+            lo = mid + 1;
+        else if (mid_id > id)
+            hi = mid;
+        else
+            return rows[mid].y;
+    }
+    return -1;
 }
 
 static int scale_pixels(int px, int target, int base)
@@ -1055,36 +1192,76 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
     struct terminal_graphics *g = t->graphics;
     if (!g)
         return result;
-    clear_frame(g);
     bool sync = wsap_vtcore_sync_frame(t->session.term) != 0;
     if (!sync)
         release_held(g);
-    struct graphics_placement **list = sync ? &g->held : &g->placements;
-    int view_rows = sync ? g->held_rows : rows;
-    if (!*list || rows <= 0 || view_rows <= 0 || wui_tk_rect2i_is_empty(bounds))
+    bool alternate = wsap_vtcore_modes(t->session.term).alternate;
+    if ((!sync && !g->screen_placements[alternate ? 1 : 0]) ||
+        (sync && !g->held)) {
+        if (g->cached_valid || g->n_frame_refs > 0)
+            clear_frame(g);
         return result;
+    }
+    int view_rows = sync ? g->held_rows : rows;
+    if (rows <= 0 || view_rows <= 0 || wui_tk_rect2i_is_empty(bounds)) {
+        if (g->cached_valid || g->n_frame_refs > 0)
+            clear_frame(g);
+        return result;
+    }
     const wui_tk_grid_cell_metrics *m = terminal_font_metrics(t);
     wui_tk_vec2i cell = {.x = m->cell_w, .y = m->cell_h};
-    if (cell.x <= 0 || cell.y <= 0 ||
-        (!sync && !index_view(g, t->session.term, live_view, rows)))
+    if (cell.x <= 0 || cell.y <= 0) {
+        if (g->cached_valid || g->n_frame_refs > 0)
+            clear_frame(g);
         return result;
-    bool alternate = wsap_vtcore_modes(t->session.term).alternate;
+    }
+    const struct wsap_vtcore_view *snap_view =
+        t->snapshot ? wsap_vtcore_snapshot_view(t->snapshot) : NULL;
+    uint64_t view_version = snap_view ? snap_view->version : 0;
+    if (g->cached_valid &&
+        view_version != 0 &&
+        view_version == g->cached_view_version &&
+        g->mutation_gen == g->cached_mutation_gen &&
+        wui_tk_rect2i_eq(bounds, g->cached_bounds) &&
+        wui_tk_vec2i_eq(cell, g->cached_cell) &&
+        rows == g->cached_rows &&
+        sync == g->cached_sync &&
+        alternate == g->cached_alternate &&
+        live_view == g->cached_live_view &&
+        (g->cached_next_ms == 0 || now_ms < g->cached_next_ms)) {
+        t->graphics_next_ms = g->cached_next_ms;
+        return g->cached_result;
+    }
+    clear_frame(g);
+    struct graphics_placement **list = sync ? &g->held : &g->placements;
+    if (!*list || (!sync && !index_view(g, t->session.term, live_view, rows)))
+        return result;
     bool prune = !sync && live_view && !wsap_vtcore_graphics_has_history(t->session.term);
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++)
         if (wui_tk_scene_push_clip_px(&g->scenes[layer], bounds) != WUI_TK_OK)
             return result;
     uint64_t next_ms = 0;
+    bool pruned = false;
     for (struct graphics_placement **link = list; *link;) {
         struct graphics_placement *p = *link;
         if (sync || p->image->alternate == alternate) {
             if (prune) {
                 bool any = false;
+                uint64_t min_row = UINT64_MAX, max_row = 0;
                 for (int i = 0; i < p->count; i++) {
-                    if (find_row(g, view_rows, p->rows[i]) < 0) p->rows[i] = 0;
-                    any |= p->rows[i] != 0;
+                    if (find_row(g, view_rows, p->rows[i]) < 0)
+                        p->rows[i] = 0;
+                    if (p->rows[i]) {
+                        any = true;
+                        if (p->rows[i] < min_row) min_row = p->rows[i];
+                        if (p->rows[i] > max_row) max_row = p->rows[i];
+                    }
                 }
+                p->min_row = min_row;
+                p->max_row = max_row;
                 if (!any) {
                     placement_remove(g, link);
+                    pruned = true;
                     continue;
                 }
             }
@@ -1107,7 +1284,7 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
         }
         link = &p->next;
     }
-    if (!sync)
+    if (pruned)
         free_unplaced(g, true, alternate, 0, false);
     const wui_tk_scene **layers[] = {&result.behind_cells, &result.behind_text, &result.above_text};
     for (int layer = 0; layer < GRAPHICS_LAYERS; layer++) {
@@ -1117,5 +1294,18 @@ struct terminal_graphics_layers terminal_graphics_capture(struct terminal *t, wu
             *layers[layer] = scene;
     }
     t->graphics_next_ms = next_ms;
+    if (view_version != 0) {
+        g->cached_result = result;
+        g->cached_view_version = view_version;
+        g->cached_mutation_gen = g->mutation_gen;
+        g->cached_next_ms = next_ms;
+        g->cached_bounds = bounds;
+        g->cached_cell = cell;
+        g->cached_rows = rows;
+        g->cached_sync = sync;
+        g->cached_alternate = alternate;
+        g->cached_live_view = live_view;
+        g->cached_valid = true;
+    }
     return result;
 }

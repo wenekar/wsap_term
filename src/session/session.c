@@ -42,12 +42,21 @@ static struct session *live_sessions;
 
 static uint64_t on_sync_timer(void *ud, uint64_t id, uint64_t delay_ns);
 
+static void publish_worker_sync_frame(struct session *s, uint64_t frame)
+{
+    if (atomic_load_explicit(&s->worker_sync_frame, memory_order_relaxed) != frame)
+        atomic_store_explicit(&s->worker_sync_frame, frame, memory_order_release);
+}
+
 /* Tracks active synchronized output frames on the loop thread and ends a frame
  * that remains open past SYNC_FRAME_MAX_NS. Repeated mode 2026 sets keep the
  * same frame number and do not extend the deadline. Returns true when the view
  * has new content to paint. */
 static bool sync_frame_poll(struct session *s)
 {
+    if (atomic_load_explicit(&s->worker_sync_frame, memory_order_acquire) == 0 &&
+        s->sync_frame == 0)
+        return true;
     uint64_t now = yasl_time_ns();
     wsap_vtcore_lock(s->term);
     uint64_t frame = wsap_vtcore_sync_frame(s->term);
@@ -57,6 +66,7 @@ static bool sync_frame_poll(struct session *s)
         frame = 0;
         same = false;
     }
+    publish_worker_sync_frame(s, frame);
     wsap_vtcore_unlock(s->term);
     if (frame && !same)
         s->sync_since_ns = now;
@@ -102,7 +112,10 @@ static void session_feed(struct session *s, const char *buf, size_t len)
     unsigned flags = s->onlcr ? WSAP_VTCORE_FEED_ONLCR : 0;
     while (len) {
         size_t piece = len < SESSION_FEED_PIECE ? len : SESSION_FEED_PIECE;
+        wsap_vtcore_lock(s->term);
         wsap_vtcore_feed(s->term, buf, piece, flags);
+        publish_worker_sync_frame(s, wsap_vtcore_sync_frame(s->term));
+        wsap_vtcore_unlock(s->term);
         buf += piece;
         len -= piece;
     }
@@ -131,10 +144,13 @@ static void host_mailbox_release(struct session_host_mailbox *m)
  * final updates reach the host before the exit callback. */
 static void host_events_dispatch(struct session *s)
 {
+    if (!atomic_load_explicit(&s->host_mailbox_dirty, memory_order_acquire))
+        return;
     char *dispatch_title = NULL;
     bool dispatch_title_ready = false;
 
     pthread_mutex_lock(&s->host_lock);
+    atomic_store_explicit(&s->host_mailbox_dirty, false, memory_order_relaxed);
     struct session_host_mailbox batch = s->host_mailbox;
     if (batch.has_title) {
         if (batch.title_len > 0) {
@@ -190,6 +206,7 @@ static void host_events_free(struct session *s)
     if (!s->host_lock_ready)
         return;
     pthread_mutex_lock(&s->host_lock);
+    atomic_store_explicit(&s->host_mailbox_dirty, false, memory_order_relaxed);
     host_mailbox_release(&s->host_mailbox);
     for (unsigned i = 0; i < SESSION_NOTIFY_HISTORY_MAX; i++) {
         free(s->notify_recent[i].title);
@@ -228,6 +245,7 @@ static void on_term_title(void *ud, const char *title)
     }
     s->host_mailbox.title_len = len;
     s->host_mailbox.has_title = true;
+    atomic_store_explicit(&s->host_mailbox_dirty, true, memory_order_release);
     pthread_mutex_unlock(&s->host_lock);
     if (was_empty)
         pty_ring_wake(&s->ring);
@@ -262,6 +280,7 @@ static void on_term_clipboard(void *ud, const char *selection, const char *data,
         s->host_mailbox.primary = primary_text;
         s->host_mailbox.has_primary = true;
     }
+    atomic_store_explicit(&s->host_mailbox_dirty, true, memory_order_release);
     pthread_mutex_unlock(&s->host_lock);
     if (was_empty)
         pty_ring_wake(&s->ring);
@@ -369,6 +388,7 @@ static void on_term_notify(void *ud, const char *title, const char *body)
         .body = rec_body,
     };
     s->notify_last_ns = now;
+    atomic_store_explicit(&s->host_mailbox_dirty, true, memory_order_release);
     pthread_mutex_unlock(&s->host_lock);
     if (wake)
         pty_ring_wake(&s->ring);
@@ -380,6 +400,7 @@ static void on_term_bell(void *ud)
     pthread_mutex_lock(&s->host_lock);
     bool was_empty = host_mailbox_empty(&s->host_mailbox);
     s->host_mailbox.bell = true;
+    atomic_store_explicit(&s->host_mailbox_dirty, true, memory_order_release);
     pthread_mutex_unlock(&s->host_lock);
     if (was_empty)
         pty_ring_wake(&s->ring);
@@ -443,10 +464,15 @@ static void on_ring_ended(void *ud)
     struct session *s = ud;
     /* End any unfinished synchronized output frame so final output renders
      * before the exit callback runs. */
-    if (wsap_vtcore_sync_frame(s->term)) {
+    wsap_vtcore_lock(s->term);
+    bool had_sync = wsap_vtcore_sync_frame(s->term) != 0;
+    if (had_sync) {
         wsap_vtcore_sync_end(s->term);
-        notify_output(s);
+        publish_worker_sync_frame(s, 0);
     }
+    wsap_vtcore_unlock(s->term);
+    if (had_sync)
+        notify_output(s);
     report_exit(s);
 }
 

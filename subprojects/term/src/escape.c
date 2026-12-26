@@ -1502,10 +1502,164 @@ static bool osc_linux_palette(struct wsap_vtcore *t, char ch)
     return true;
 }
 
+static inline size_t esc_scan_ge20(const char *buf, size_t len)
+{
+    size_t i = 0;
+#if defined(__aarch64__)
+    const uint8x16_t k_20 = vdupq_n_u8(0x20);
+    for (; i + 64 <= len; i += 64) {
+        uint8x16_t m0 = vcltq_u8(vld1q_u8((const uint8_t *)buf + i), k_20);
+        uint8x16_t m1 = vcltq_u8(vld1q_u8((const uint8_t *)buf + i + 16), k_20);
+        uint8x16_t m2 = vcltq_u8(vld1q_u8((const uint8_t *)buf + i + 32), k_20);
+        uint8x16_t m3 = vcltq_u8(vld1q_u8((const uint8_t *)buf + i + 48), k_20);
+        uint64_t mask = neon_mask64(m0, m1, m2, m3);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz64(mask);
+    }
+    for (; i + 16 <= len; i += 16) {
+        uint8x16_t m = vcltq_u8(vld1q_u8((const uint8_t *)buf + i), k_20);
+        uint64x2_t m64 = vreinterpretq_u64_u8(m);
+        uint64_t lo = vgetq_lane_u64(m64, 0), hi = vgetq_lane_u64(m64, 1);
+        if (lo) return i + (size_t)(wsap_vtcore_ctz64(lo) >> 3);
+        if (hi) return i + 8 + (size_t)(wsap_vtcore_ctz64(hi) >> 3);
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    const __m128i k_1f = _mm_set1_epi8(0x1f);
+    const __m128i k_m1 = _mm_set1_epi8(-1);
+    for (; i + 16 <= len; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(buf + i));
+        __m128i lt20 = _mm_andnot_si128(_mm_cmpgt_epi8(v, k_1f), _mm_cmpgt_epi8(v, k_m1));
+        int mask = _mm_movemask_epi8(lt20);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz32((unsigned)mask);
+    }
+#endif
+    for (; i < len; i++) {
+        if ((unsigned char)buf[i] < 0x20)
+            return i;
+    }
+    return len;
+}
+
+static inline size_t esc_scan_stop4(const char *buf, size_t len)
+{
+    size_t i = 0;
+#if defined(__aarch64__)
+    const uint8x16_t k_07 = vdupq_n_u8(0x07);
+    const uint8x16_t k_18 = vdupq_n_u8(0x18);
+    const uint8x16_t k_1a = vdupq_n_u8(0x1a);
+    const uint8x16_t k_01 = vdupq_n_u8(0x01);
+    for (; i + 64 <= len; i += 64) {
+        uint8x16_t v0 = vld1q_u8((const uint8_t *)buf + i);
+        uint8x16_t v1 = vld1q_u8((const uint8_t *)buf + i + 16);
+        uint8x16_t v2 = vld1q_u8((const uint8_t *)buf + i + 32);
+        uint8x16_t v3 = vld1q_u8((const uint8_t *)buf + i + 48);
+        uint8x16_t m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, k_07), vceqq_u8(v0, k_18)),
+                                 vceqq_u8(vbicq_u8(v0, k_01), k_1a));
+        uint8x16_t m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, k_07), vceqq_u8(v1, k_18)),
+                                 vceqq_u8(vbicq_u8(v1, k_01), k_1a));
+        uint8x16_t m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, k_07), vceqq_u8(v2, k_18)),
+                                 vceqq_u8(vbicq_u8(v2, k_01), k_1a));
+        uint8x16_t m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, k_07), vceqq_u8(v3, k_18)),
+                                 vceqq_u8(vbicq_u8(v3, k_01), k_1a));
+        uint64_t mask = neon_mask64(m0, m1, m2, m3);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz64(mask);
+    }
+    for (; i + 16 <= len; i += 16) {
+        uint8x16_t v = vld1q_u8((const uint8_t *)buf + i);
+        uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, k_07), vceqq_u8(v, k_18)),
+                                vceqq_u8(vbicq_u8(v, k_01), k_1a));
+        uint64x2_t m64 = vreinterpretq_u64_u8(m);
+        uint64_t lo = vgetq_lane_u64(m64, 0), hi = vgetq_lane_u64(m64, 1);
+        if (lo) return i + (size_t)(wsap_vtcore_ctz64(lo) >> 3);
+        if (hi) return i + 8 + (size_t)(wsap_vtcore_ctz64(hi) >> 3);
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    const __m128i k_07 = _mm_set1_epi8(0x07);
+    const __m128i k_18 = _mm_set1_epi8(0x18);
+    const __m128i k_1a = _mm_set1_epi8(0x1a);
+    const __m128i k_fe = _mm_set1_epi8((char)0xfe);
+    for (; i + 16 <= len; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(buf + i));
+        __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, k_07), _mm_cmpeq_epi8(v, k_18)),
+                                 _mm_cmpeq_epi8(_mm_and_si128(v, k_fe), k_1a));
+        int mask = _mm_movemask_epi8(m);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz32((unsigned)mask);
+    }
+#endif
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        if (c == 0x07 || c == 0x18 || (c & 0xfe) == 0x1a)
+            return i;
+    }
+    return len;
+}
+
+static inline size_t esc_scan_stop5(const char *buf, size_t len)
+{
+    size_t i = 0;
+#if defined(__aarch64__)
+    const uint8x16_t k_07 = vdupq_n_u8(0x07);
+    const uint8x16_t k_18 = vdupq_n_u8(0x18);
+    const uint8x16_t k_1a = vdupq_n_u8(0x1a);
+    const uint8x16_t k_9c = vdupq_n_u8(0x9c);
+    const uint8x16_t k_01 = vdupq_n_u8(0x01);
+    for (; i + 64 <= len; i += 64) {
+        uint8x16_t v0 = vld1q_u8((const uint8_t *)buf + i);
+        uint8x16_t v1 = vld1q_u8((const uint8_t *)buf + i + 16);
+        uint8x16_t v2 = vld1q_u8((const uint8_t *)buf + i + 32);
+        uint8x16_t v3 = vld1q_u8((const uint8_t *)buf + i + 48);
+        uint8x16_t m0 = vorrq_u8(vorrq_u8(vceqq_u8(v0, k_07), vceqq_u8(v0, k_18)),
+                                 vorrq_u8(vceqq_u8(vbicq_u8(v0, k_01), k_1a), vceqq_u8(v0, k_9c)));
+        uint8x16_t m1 = vorrq_u8(vorrq_u8(vceqq_u8(v1, k_07), vceqq_u8(v1, k_18)),
+                                 vorrq_u8(vceqq_u8(vbicq_u8(v1, k_01), k_1a), vceqq_u8(v1, k_9c)));
+        uint8x16_t m2 = vorrq_u8(vorrq_u8(vceqq_u8(v2, k_07), vceqq_u8(v2, k_18)),
+                                 vorrq_u8(vceqq_u8(vbicq_u8(v2, k_01), k_1a), vceqq_u8(v2, k_9c)));
+        uint8x16_t m3 = vorrq_u8(vorrq_u8(vceqq_u8(v3, k_07), vceqq_u8(v3, k_18)),
+                                 vorrq_u8(vceqq_u8(vbicq_u8(v3, k_01), k_1a), vceqq_u8(v3, k_9c)));
+        uint64_t mask = neon_mask64(m0, m1, m2, m3);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz64(mask);
+    }
+    for (; i + 16 <= len; i += 16) {
+        uint8x16_t v = vld1q_u8((const uint8_t *)buf + i);
+        uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, k_07), vceqq_u8(v, k_18)),
+                                vorrq_u8(vceqq_u8(vbicq_u8(v, k_01), k_1a), vceqq_u8(v, k_9c)));
+        uint64x2_t m64 = vreinterpretq_u64_u8(m);
+        uint64_t lo = vgetq_lane_u64(m64, 0), hi = vgetq_lane_u64(m64, 1);
+        if (lo) return i + (size_t)(wsap_vtcore_ctz64(lo) >> 3);
+        if (hi) return i + 8 + (size_t)(wsap_vtcore_ctz64(hi) >> 3);
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    const __m128i k_07 = _mm_set1_epi8(0x07);
+    const __m128i k_18 = _mm_set1_epi8(0x18);
+    const __m128i k_1a = _mm_set1_epi8(0x1a);
+    const __m128i k_9c = _mm_set1_epi8((char)0x9c);
+    const __m128i k_fe = _mm_set1_epi8((char)0xfe);
+    for (; i + 16 <= len; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(buf + i));
+        __m128i m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, k_07), _mm_cmpeq_epi8(v, k_18)),
+            _mm_or_si128(_mm_cmpeq_epi8(_mm_and_si128(v, k_fe), k_1a), _mm_cmpeq_epi8(v, k_9c)));
+        int mask = _mm_movemask_epi8(m);
+        if (mask)
+            return i + (size_t)wsap_vtcore_ctz32((unsigned)mask);
+    }
+#endif
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)buf[i];
+        if (c == 0x07 || c == 0x18 || (c & 0xfe) == 0x1a || c == 0x9c)
+            return i;
+    }
+    return len;
+}
+
 size_t wsap_vtcore_escape_str(struct wsap_vtcore *t, const char *buf, size_t len)
 {
     if (t->state == ST_IGNORE) {
-        size_t take = scan_printable_span(buf, len, 0x80);
+        size_t take = esc_scan_stop4(buf, len);
         if (take < len)
             wsap_vtcore_escape_byte(t, (unsigned char)buf[take++]);
         return take;
@@ -1513,40 +1667,53 @@ size_t wsap_vtcore_escape_str(struct wsap_vtcore *t, const char *buf, size_t len
     int is_osc = t->state == ST_OSC;
     if (is_osc && len && osc_linux_palette(t, buf[0]))
         return 1;
-    size_t take = scan_printable_span(buf, len, 0x80);
+    size_t take;
     if (t->state == ST_APC) {
-        if (take && !t->str_truncated) {
-            if (take <= WSAP_VTCORE_APC_MAX - (size_t)t->dcs_len && dcs_reserve(t, take)) {
-                memcpy(t->dcs_buf + t->dcs_len, buf, take);
-                t->dcs_len += (int)take;
-            } else {
-                t->str_truncated = true;
+        if (t->str_truncated) {
+            take = esc_scan_stop5(buf, len);
+        } else {
+            take = scan_printable_span(buf, len, 0x80);
+            if (take) {
+                if (take <= WSAP_VTCORE_APC_MAX - (size_t)t->dcs_len && dcs_reserve(t, take)) {
+                    memcpy(t->dcs_buf + t->dcs_len, buf, take);
+                    t->dcs_len += (int)take;
+                } else {
+                    t->str_truncated = true;
+                }
             }
         }
     } else if (is_osc) {
-        size_t room = wsap_vtcore_osc_room(t);
-        if (take > room && wsap_vtcore_osc_grow(t))
-            room = wsap_vtcore_osc_room(t);
-        if (room) {
-            if (take > room)
-                take = room;
-            memcpy(wsap_vtcore_osc_tail(t), buf, take);
-            t->osc_len += (int)take;
-        } else if (take) {
-            /* A full buffer drops the data bytes, but the terminator still
-             * ends the sequence. */
-            t->str_truncated = true;
+        if (t->str_truncated) {
+            take = esc_scan_stop4(buf, len);
+        } else {
+            take = esc_scan_ge20(buf, len);
+            size_t room = wsap_vtcore_osc_room(t);
+            if (take > room && wsap_vtcore_osc_grow(t))
+                room = wsap_vtcore_osc_room(t);
+            if (room) {
+                if (take > room)
+                    take = room;
+                memcpy(wsap_vtcore_osc_tail(t), buf, take);
+                t->osc_len += (int)take;
+            } else if (take) {
+                /* A full buffer drops the data bytes, but the terminator still
+                 * ends the sequence. */
+                t->str_truncated = true;
+            }
         }
     } else {
-        dcs_reserve(t, take);
-        size_t room = t->dcs_cap - (size_t)t->dcs_len;
-        if (room) {
-            if (take > room)
-                take = room;
-            memcpy(t->dcs_buf + t->dcs_len, buf, take);
-            t->dcs_len += (int)take;
-        } else if (take) {
-            t->str_truncated = true;
+        take = esc_scan_stop5(buf, len);
+        if (!t->str_truncated) {
+            dcs_reserve(t, take);
+            size_t room = t->dcs_cap - (size_t)t->dcs_len;
+            if (room) {
+                if (take > room)
+                    take = room;
+                memcpy(t->dcs_buf + t->dcs_len, buf, take);
+                t->dcs_len += (int)take;
+            } else if (take) {
+                t->str_truncated = true;
+            }
         }
     }
     if (take < len)

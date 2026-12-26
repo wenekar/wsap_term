@@ -21,12 +21,17 @@ struct width_cache {
 bool wsap_vtcore_tables_ready(void);
 void wsap_vtcore_text_tables_init(void);
 
+extern uint8_t wsap_vtcore_unicode_fast_class[65536];
+extern uint8_t wsap_vtcore_unicode_fast_class_1f[4096];
+extern uint64_t wsap_vtcore_ep_1f000[64];
+
 int wsap_vtcore_text_class(uint32_t cp);
 
 struct text_run_result {
     int bytes;
     int cols;
     uint32_t last;
+    bool wide;
 };
 
 struct text_run_result wsap_vtcore_text_run(struct cell *restrict row, const char *restrict buf,
@@ -39,14 +44,41 @@ struct text_run_bytes {
     int out;
     int chars;
     uint32_t last;
-    bool wide, narrow;
+    bool wide, narrow, has_cluster;
 };
 
-struct text_run_bytes wsap_vtcore_text_run_bytes(uint8_t *restrict dst, const char *restrict buf, int len,
-                                          int max_cols, uint32_t last, struct width_cache *restrict wc);
+struct hist_utf8_line;
 
-/* Initializes the packed BMP width and break properties and the fast run widths. */
-void wsap_vtcore_text_init_classes(uint8_t fast[65536]);
+struct text_run_bytes wsap_vtcore_text_run_bytes(uint8_t *restrict dst, int out_cap,
+                                          const char *restrict buf, int len,
+                                          int max_cols, uint32_t last,
+                                          struct width_cache *restrict wc,
+                                          uint32_t *restrict last_cluster,
+                                          int *restrict last_cluster_len);
+
+/* Encodes a batch of terminated UTF-8 lines directly into out_data/meta.
+ * Returns the number of valid non-wrapping lines encoded. */
+int wsap_vtcore_text_run_utf8_lines(uint8_t *restrict out_data,
+                                    struct hist_utf8_line *restrict meta,
+                                    const char *restrict buf, int buf_len,
+                                    const uint16_t *restrict ends, int count,
+                                    int term, int cols, int line_cap,
+                                    struct width_cache *restrict wc,
+                                    uint32_t *restrict last_cp_io,
+                                    uint32_t *restrict last_cluster,
+                                    int *restrict last_cluster_len);
+
+/* Initializes the packed BMP/SMP width and break properties and fast run tables. */
+void wsap_vtcore_text_init_classes(uint8_t fast[65536], uint8_t fast_1f[4096]);
+
+/* Returns whether cp has the Unicode Extended_Pictographic property via O(1) bitsets. */
+bool wsap_vtcore_text_extended_pictographic(uint32_t cp);
+
+/* Returns CELL_EMOJI, CELL_TEXT, or 0 for the presentation of a grapheme cluster. */
+uint16_t wsap_vtcore_cluster_presentation(const uint32_t *cps, int len);
+
+/* Computes the display width of a grapheme cluster and updates presentation bits in *flags. */
+int wsap_vtcore_cluster_width(const uint32_t *cps, int len, uint16_t *flags);
 
 /* Returns whether the run decoder must defer this code point to the cluster builder. */
 bool wsap_vtcore_text_contextual(uint32_t cp);

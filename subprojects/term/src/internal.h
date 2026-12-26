@@ -229,6 +229,7 @@ struct wsap_vtcore {
     /* CL 2..3 (128 B): active screen ring and ASCII stream buffers. */
     uint64_t next_row_uid;
     uint64_t full_gen;
+    uint64_t change_gen;
     struct screen scr;
     struct grow_buf ascii_ends;
     struct grow_buf ascii_tail;
@@ -266,6 +267,7 @@ struct wsap_vtcore {
     size_t osc_heap_cap;
     char *dcs_buf;
     size_t dcs_cap;
+    struct grow_buf utf8_scratch;
     /* Accumulated cost of expensive commands (graphics and repeats) since
      * wsap_vtcore_feed() acquired the write lock. */
     size_t feed_cost;
@@ -440,6 +442,8 @@ static inline void send_response(struct wsap_vtcore *t, const char *str)
  * for frame snapshots. A repeated set leaves the open frame unchanged. Mode
  * 2026 remains reset on allocation failure. */
 void wsap_vtcore_sync_begin(struct wsap_vtcore *t);
+/* Populates view row keys and flags; returns true if any row has nonzero flags. */
+bool wsap_vtcore_screen_view_row_keys_ex(const struct wsap_vtcore *t, uint64_t *keys, uint8_t *sizes);
 /* Send CSI 48 ; rows ; cols ; height ; width t (mode 2048). */
 void wsap_vtcore_report_size(struct wsap_vtcore *t);
 /* Send CSI ? 997 ; scheme n (CSI ? 996 n and mode 2031). */
@@ -581,7 +585,7 @@ static inline void wsap_vtcore_dcs_end(struct wsap_vtcore *t)
 
 extern _Thread_local char wsap_vtcore_thread_anchor;
 
-static inline void wsap_vtcore_write_begin(struct wsap_vtcore *t)
+static inline void wsap_vtcore_lock_acquire(struct wsap_vtcore *t)
 {
     if (!t) return;
     uint64_t self = (uint64_t)(uintptr_t)&wsap_vtcore_thread_anchor;
@@ -594,13 +598,25 @@ static inline void wsap_vtcore_write_begin(struct wsap_vtcore *t)
     t->write_depth = 1;
 }
 
-static inline void wsap_vtcore_write_end(struct wsap_vtcore *t)
+static inline void wsap_vtcore_lock_release(struct wsap_vtcore *t)
 {
     if (!t) return;
     if (--t->write_depth == 0) {
         atomic_store_explicit(&t->writer_tid, 0, memory_order_relaxed);
         wsap_vtcore_mutex_unlock(&t->write_lock);
     }
+}
+
+static inline void wsap_vtcore_write_begin(struct wsap_vtcore *t)
+{
+    wsap_vtcore_lock_acquire(t);
+    if (t)
+        t->change_gen++;
+}
+
+static inline void wsap_vtcore_write_end(struct wsap_vtcore *t)
+{
+    wsap_vtcore_lock_release(t);
 }
 
 #endif

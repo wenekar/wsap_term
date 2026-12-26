@@ -53,9 +53,9 @@ static char *link_at_text(const struct wsap_vtcore *t, struct wsap_vtcore_vector
 char *wsap_vtcore_link_at(const struct wsap_vtcore *t, struct wsap_vtcore_vector2i cell)
 {
     if (!t) return NULL;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     char *text = link_at_text(t, cell);
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return text;
 }
 
@@ -242,7 +242,7 @@ static const struct cell *line_seg_cells(const struct lines *L, uint64_t id, int
         fill_cells(buf + srow->len, L->cols - srow->len, WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG);
         return buf;
     }
-    text_row_cells(srow, buf, L->cols);
+    text_row_cells(srow, buf, L->cols, t->gstore);
     return buf;
 }
 
@@ -601,9 +601,9 @@ bool wsap_vtcore_has_selection(const struct wsap_vtcore *t)
 {
     if (!t)
         return false;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     bool has = t->selection && t->sel_end.line_id >= first_retained_line(t);
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return has;
 }
 
@@ -872,20 +872,20 @@ char *wsap_vtcore_history_text(struct wsap_vtcore *t, int max_rows)
 {
     if (!t)
         return NULL;
-    wsap_vtcore_write_begin(t);
+    wsap_vtcore_lock_acquire(t);
     wsap_vtcore_hist_prepare_rows(&t->hist, t->cols);
     if (!wsap_vtcore_hist_view_sync(&t->view, &t->hist, t->cols)) {
-        wsap_vtcore_write_end(t);
+        wsap_vtcore_lock_release(t);
         return NULL;
     }
     int end_row = wsap_vtcore_screen_history_rows(t) - wsap_vtcore_view_offset(t);
     if (max_rows <= 0 || end_row <= 0) {
-        wsap_vtcore_write_end(t);
+        wsap_vtcore_lock_release(t);
         return wsap_vtcore_strdup("");
     }
     int begin_row = end_row > max_rows ? end_row - max_rows : 0;
     char *text = history_range_text(t, begin_row, end_row, NULL);
-    wsap_vtcore_write_end(t);
+    wsap_vtcore_lock_release(t);
     return text;
 }
 
@@ -894,10 +894,10 @@ char *wsap_vtcore_history_text_range(struct wsap_vtcore *t, int first_row,
 {
     if (!t)
         return NULL;
-    wsap_vtcore_write_begin(t);
+    wsap_vtcore_lock_acquire(t);
     wsap_vtcore_hist_prepare_rows(&t->hist, t->cols);
     if (!wsap_vtcore_hist_view_sync(&t->view, &t->hist, t->cols)) {
-        wsap_vtcore_write_end(t);
+        wsap_vtcore_lock_release(t);
         return NULL;
     }
     int total = wsap_vtcore_screen_history_rows(t);
@@ -908,7 +908,7 @@ char *wsap_vtcore_history_text_range(struct wsap_vtcore *t, int first_row,
         count = row_count;
     char *text = count > 0 ? history_range_text(t, first_row, first_row + count, wrapped)
                             : wsap_vtcore_strdup("");
-    wsap_vtcore_write_end(t);
+    wsap_vtcore_lock_release(t);
     return text;
 }
 
@@ -916,7 +916,7 @@ uint64_t wsap_vtcore_history_generation(struct wsap_vtcore *t)
 {
     if (!t)
         return 0;
-    wsap_vtcore_write_begin(t);
+    wsap_vtcore_lock_acquire(t);
     const struct hist *h = &t->hist;
     uint64_t stamp = h->head * UINT64_C(0x9E3779B97F4A7C15);
     stamp ^= h->tail + UINT64_C(0x517CC1B727220A95) + (stamp << 6) + (stamp >> 2);
@@ -930,7 +930,7 @@ uint64_t wsap_vtcore_history_generation(struct wsap_vtcore *t)
         t->history_generation++;
     }
     uint64_t generation = t->history_generation;
-    wsap_vtcore_write_end(t);
+    wsap_vtcore_lock_release(t);
     return generation;
 }
 
@@ -938,7 +938,7 @@ uint64_t wsap_vtcore_history_epoch(struct wsap_vtcore *t)
 {
     if (!t)
         return 0;
-    wsap_vtcore_write_begin(t);
+    wsap_vtcore_lock_acquire(t);
     /* The index epoch changes on a clear, on a line taken back to the
      * screen, and on a cut of the first or the open line. A new line, the
      * growth of the open line, and an eviction of whole lines keep it. */
@@ -952,7 +952,7 @@ uint64_t wsap_vtcore_history_epoch(struct wsap_vtcore *t)
         t->history_epoch++;
     }
     uint64_t epoch = t->history_epoch;
-    wsap_vtcore_write_end(t);
+    wsap_vtcore_lock_release(t);
     return epoch;
 }
 
@@ -960,16 +960,16 @@ uint64_t wsap_vtcore_history_first_line(const struct wsap_vtcore *t)
 {
     if (!t)
         return 0;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     uint64_t id = screen_has_history(t) && t->hist.lines ? hist_first_id(&t->hist) : 0;
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return id;
 }
 
 char *wsap_vtcore_selection_text(const struct wsap_vtcore *t)
 {
     if (!t) return NULL;
-    wsap_vtcore_write_begin((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_acquire((struct wsap_vtcore *)t);
     struct lines L;
     struct text_range range = { .selection = &L };
     char *text = NULL;
@@ -983,6 +983,6 @@ char *wsap_vtcore_selection_text(const struct wsap_vtcore *t)
         }
         lines_free(&L);
     }
-    wsap_vtcore_write_end((struct wsap_vtcore *)t);
+    wsap_vtcore_lock_release((struct wsap_vtcore *)t);
     return text;
 }

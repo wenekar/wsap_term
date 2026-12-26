@@ -10,7 +10,11 @@ static bool blinking(const struct terminal *t)
     if (!w || !wui_tk_yasl_window_surface(w) || wui_tk_yasl_window_closed(w) ||
         wui_tk_yasl_window_suspended(w))
         return false;
-    struct wsap_vtcore_cursor cursor = wsap_vtcore_cursor(t->session.term);
+    const struct wsap_vtcore_view *view =
+        t->snapshot ? wsap_vtcore_snapshot_view(t->snapshot) : NULL;
+    struct wsap_vtcore_cursor cursor = (view && view->size.x > 0)
+        ? view->cursor
+        : wsap_vtcore_cursor(t->session.term);
     return cursor.visible && cursor.blink;
 }
 

@@ -77,19 +77,29 @@ static void update_cursor_overlay(struct app *a, wui_tk_yasl_window *w,
     const uint32_t *pixels = NULL;
     struct terminal_frame cursor_grid = {0};
     if (!co.solid_only) {
-        size_t need = (size_t)co.rect.width * (size_t)co.rect.height;
-        int bw = 0, bh = 0;
-        terminal_frame_init(&cursor_grid, source->snapshot, true);
-        if (!cursor_pixels_fit(a, need) ||
-            !render_cursor_cell(a->renderer, source->font, &cursor_grid,
-                                co.span_begin, co.span_cols,
-                                a->cursor_px, a->cursor_px_cap, &bw, &bh) ||
-            bw != co.rect.width || bh != co.rect.height) {
-            wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
-            terminal_frame_init(grid, source->snapshot, source->cursor_visible);
-            return;
+        wui_tk_vec2i want_size = wui_tk_rect2i_size(co.rect);
+        if (co.cell_key != 0 && co.cell_key == a->cursor_px_key &&
+            wui_tk_vec2i_eq(want_size, a->cursor_px_size) && a->cursor_px) {
+            pixels = a->cursor_px;
+        } else {
+            size_t need = (size_t)want_size.x * (size_t)want_size.y;
+            int bw = 0, bh = 0;
+            terminal_frame_init(&cursor_grid, source->snapshot, true);
+            if (!cursor_pixels_fit(a, need) ||
+                !render_cursor_cell(a->renderer, source->font, &cursor_grid,
+                                    co.span_begin, co.span_cols,
+                                    a->cursor_px, a->cursor_px_cap, &bw, &bh) ||
+                bw != want_size.x || bh != want_size.y) {
+                a->cursor_px_key = 0;
+                a->cursor_px_size = (wui_tk_vec2i){0};
+                wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){ .active = false });
+                terminal_frame_init(grid, source->snapshot, source->cursor_visible);
+                return;
+            }
+            a->cursor_px_key = co.cell_key;
+            a->cursor_px_size = want_size;
+            pixels = a->cursor_px;
         }
-        pixels = a->cursor_px;
     }
 
     if (wui_tk_yasl_window_set_cursor_overlay(w, &(wui_tk_yasl_cursor_overlay){

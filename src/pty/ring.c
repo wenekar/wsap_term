@@ -21,6 +21,8 @@
  * each chunk before the next read, so this is also the size of its buffer. */
 #define PTY_READ_SIZE PTY_CHUNK_MAX
 #define PTY_SPIN_ITERS 128
+#define PTY_SPIN_MIN_TOTAL 4096u
+#define PTY_SPIN_MIN_READ 512u
 #define PTY_SYNC_REQUEST_MS 100
 /* The bytes that the worker parses before it wakes the loop thread. The kernel
  * pty returns a short read, so a signal for each read wakes the loop thread
@@ -102,7 +104,7 @@ static enum pump_result pump(struct worker *w, unsigned i)
     enum pump_result result = PUMP_EMPTY;
     size_t unsignaled = 0;
 #if defined(__APPLE__)
-    bool read_any = false;
+    size_t last_read = 0;
     int spin = 0;
 #endif
     for (size_t total = 0; total < PTY_PASS_BYTES &&
@@ -110,10 +112,18 @@ static enum pump_result pump(struct worker *w, unsigned i)
         ssize_t n = read(fd, r->buf, PTY_READ_SIZE);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                /* Flush pending bytes before any spin so small bursts wake the
+                 * loop thread with zero spin delay. */
+                if (unsignaled) {
+                    wake_consumer(r);
+                    unsignaled = 0;
+                }
 #if defined(__APPLE__)
-                /* The pty gives short reads. A short spin keeps a flood off
-                 * the poll syscall. */
-                if (read_any && ++spin <= PTY_SPIN_ITERS) {
+                /* The pty returns short reads during a flood. Spin only after
+                 * a large read or sustained burst so small echoes return to
+                 * poll() immediately. */
+                if ((total >= PTY_SPIN_MIN_TOTAL || last_read >= PTY_SPIN_MIN_READ) &&
+                    ++spin <= PTY_SPIN_ITERS) {
                     cpu_relax();
                     continue;
                 }
@@ -127,7 +137,7 @@ static enum pump_result pump(struct worker *w, unsigned i)
         }
 #if defined(__APPLE__)
         spin = 0;
-        read_any = true;
+        last_read = (size_t)n;
 #endif
         r->cbs.data(r->ud, fd, r->buf, (size_t)n);
         total += (size_t)n;

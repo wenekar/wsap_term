@@ -14,46 +14,25 @@
 #include <string.h>
 #include <stdio.h>
 
-static uint16_t cluster_presentation(const uint32_t *cps, int len)
-{
-    if (len <= 1)
-        return 0;
-    bool emoji = false;
-    for (int i = 1; i < len; i++) {
-        if (cps[i] == 0xFE0F)
-            return CELL_EMOJI;
-        if (cps[i] == 0xFE0E)
-            return CELL_TEXT;
-        if (cps[i] == 0x20E3 || wsap_vtcore_grapheme_regional_indicator(cps[i]) ||
-            ((cps[i] == 0x200D || wsap_vtcore_grapheme_emoji_modifier(cps[i]) ||
-              (cps[i] >= 0xE0020 && cps[i] <= 0xE007F)) &&
-             wsap_vtcore_unicode_extended_pictographic(cps[0])))
-            emoji = true;
-    }
-    return emoji ? CELL_EMOJI : 0;
-}
-
 static inline int glyph_width(int width, uint16_t flags)
 {
     return !(flags & CELL_TEXT) && (width == 2 || (flags & CELL_EMOJI)) ? 2 : 1;
 }
 
-static int cluster_width(const uint32_t *cps, int len, uint16_t *flags)
-{
-    while (len > 1 && *cps >= 0x600 && wsap_vtcore_text_prepend(*cps)) {
-        cps++;
-        len--;
-    }
-    *flags = (uint16_t)((*flags & ~(CELL_EMOJI | CELL_TEXT)) | cluster_presentation(cps, len));
-    return glyph_width(wsap_vtcore_text_class(*cps), *flags);
-}
-
 void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, uint16_t flags)
 {
     if (WSAP_VTCORE_EXPECT(wsap_vtcore_grapheme_is_handle(cp), 0)) {
-        uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
-        int len = wsap_vtcore_gstore_expand(t->gstore, cp, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
-        width = cluster_width(cps, len, &flags);
+        int cached_w;
+        uint16_t cached_pres;
+        if (wsap_vtcore_gstore_get_metrics(t->gstore, cp, &cached_w, &cached_pres)) {
+            flags = (uint16_t)((flags & ~(CELL_EMOJI | CELL_TEXT)) | cached_pres);
+            width = cached_w;
+        } else {
+            uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+            int len = wsap_vtcore_gstore_expand(t->gstore, cp, cps, WSAP_VTCORE_GRAPHEME_MAX_LEN);
+            width = wsap_vtcore_cluster_width(cps, len, &flags);
+            wsap_vtcore_gstore_set_metrics(t->gstore, cp, width, flags & (CELL_EMOJI | CELL_TEXT));
+        }
     } else {
         width = glyph_width(width > 0 ? width : wsap_vtcore_text_class(cp), flags);
     }
@@ -83,7 +62,8 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
     if (WSAP_VTCORE_EXPECT(width == 2 && cols > 1 && cx == right && t->autowrap, 0)) {
         sc_graphics_overwrite(t, srow, cx, t->cursor_y, 1);
         wsap_vtcore_row_fill_gap(srow, cx);
-        clear_wide_edges(row, cx, right + 1, srow->len);
+        if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0))
+            clear_wide_edges(row, cx, right + 1, srow->len);
         row[cx] = (struct cell){ ' ', WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG, CELL_WRAP_PAD, 0 };
         /* The pad sits at the right margin. It joins the row, and the cells
          * after it keep their state. */
@@ -114,21 +94,26 @@ void wsap_vtcore_sc_print_glyph(struct wsap_vtcore *t, uint32_t cp, int width, u
     }
     wsap_vtcore_row_fill_gap(srow, cx);
     if (WSAP_VTCORE_EXPECT(t->insert_mode, 0)) {
-        if (cx == srow->len)
-            row[cx] = (struct cell){ ' ', WSAP_VTCORE_COLOR_FG, WSAP_VTCORE_COLOR_BG, 0, 0 };
-        int move = right + 1 - cx - span;
-        if (move > 0)
+        int shift_end = srow->len < right + 1 ? srow->len : right + 1;
+        int move = shift_end - cx;
+        int max_move = right + 1 - cx - span;
+        if (move > max_move)
+            move = max_move;
+        if (move > 0) {
             memmove(&row[cx + span], &row[cx], (size_t)move * sizeof(struct cell));
-        /* Cells move only up to the right margin. A row that already ends
-         * past the margin keeps its length, and the cells beyond it do not
-         * move. */
-        if (srow->len <= right) {
-            int new_len = srow->len + span;
-            srow->len = (uint16_t)(new_len > right + 1 ? right + 1 : new_len);
+            /* Cells move only up to the right margin. A row that already ends
+             * past the margin keeps its length, and the cells beyond it do not
+             * move. */
+            if (srow->len <= right) {
+                int new_len = srow->len + span;
+                srow->len = (uint16_t)(new_len > right + 1 ? right + 1 : new_len);
+            }
+            if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0))
+                repair_wide_row(row, right, right + 1, cols, srow->len);
         }
-        repair_wide_row(row, right, right + 1, cols, srow->len);
     }
-    clear_wide_edges(row, cx, cx + span, srow->len);
+    if (WSAP_VTCORE_EXPECT(srow->flags & RF_WIDE, 0))
+        clear_wide_edges(row, cx, cx + span, srow->len);
     sc_graphics_overwrite(t, srow, cx, t->cursor_y,
                           t->insert_mode ? right + 1 - cx : span);
 
@@ -193,7 +178,8 @@ bool wsap_vtcore_sc_extend_cluster(struct wsap_vtcore *t, uint32_t cp, int klass
     int x = (int)(prev - row);
     int span = (prev->flags & CELL_WIDE) && x + 1 < t->cols ? 2 : 1;
     struct cell cell = *prev;
-    int width = cluster_width(cps, len, &cell.flags);
+    int width = wsap_vtcore_cluster_width(cps, len, &cell.flags);
+    wsap_vtcore_gstore_set_metrics(t->gstore, handle, width, cell.flags & (CELL_EMOJI | CELL_TEXT));
     int right = (srow->flags & RF_LINE_SIZE) ? line_last_col(t->cols)
                 : (t->lr_margin_mode && x <= t->right_margin) ? t->right_margin
                 : t->cols - 1;
@@ -294,7 +280,7 @@ static void linefeed_slow(struct wsap_vtcore *t, size_t n)
     if (n == 0)
         return;
     t->edge = EDGE_NONE;
-    wsap_vtcore_row(t, t->cursor_y)->version++;
+    raw_row(t, t->cursor_y)->version++;
 
     if (t->cursor_y > t->scroll_bottom) {
         size_t room = (size_t)(t->rows - 1 - t->cursor_y);
@@ -453,8 +439,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
         }
         tab_clamp_margins(t, before);
         if (t->cursor_x != before) t->edge = EDGE_NONE;
-        struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
-        if (cur) cur->version++;
+        raw_row(t, t->cursor_y)->version++;
         return;
     }
     int cur_col = t->cursor_x;
@@ -520,8 +505,7 @@ void wsap_vtcore_sc_tab(struct wsap_vtcore *t, int n)
     t->cursor_x = cur_col;
     tab_clamp_margins(t, before);
     if (t->cursor_x != before) t->edge = EDGE_NONE;
-    struct srow *cur = wsap_vtcore_row(t, t->cursor_y);
-    if (cur) cur->version++;
+    raw_row(t, t->cursor_y)->version++;
 }
 
 #define CELL_SGR_FLAGS (CELL_BOLD | CELL_FAINT | CELL_ITALIC | \
@@ -822,7 +806,7 @@ void wsap_vtcore_sc_set_cursor_style(struct wsap_vtcore *t, int ps)
             : ps < 5 ? WSAP_VTCORE_CURSOR_UNDERLINE : WSAP_VTCORE_CURSOR_BAR;
         t->cursor_blink = (ps & 1);
     }
-    wsap_vtcore_row(t, t->cursor_y)->version++;
+    raw_row(t, t->cursor_y)->version++;
 }
 
 static inline bool next_byte_wraps(const char *buf, size_t len, size_t pos, uint32_t last)
@@ -905,8 +889,30 @@ static void flush_orig_rows(struct wsap_vtcore *t, struct screen *s,
             y += n;
             first = row;
         } else {
-            wsap_vtcore_screen_push_row(t, screen_get_row(s, y++));
-            if (++first == slot_end) first = s->slot;
+            const struct text_row *tq[64];
+            int tn = 0;
+            row = first;
+            while (y + tn < end && tn < 64) {
+                const struct text_row *tr = &row->text;
+                if (row->kind != ROW_TEXT ||
+                    (row->flags & (RF_WRAPPED | RF_LINE_SIZE | RF_MARKS)) ||
+                    (row->uid & GRAPHICS_ROW_BIT) ||
+                    tr->runs.len || tr->fill_to > tr->cells ||
+                    !pen_attr_is_default(&tr->start) || !pen_attr_is_default(&tr->runs.pen))
+                    break;
+                tq[tn++] = tr;
+                if (++row == slot_end) row = s->slot;
+            }
+            if (tn >= 2) {
+                wsap_vtcore_hist_push_text_batch(&t->hist, tq, tn, s->cols);
+                if (t->view.anchor.active)
+                    wsap_vtcore_hist_view_note_push(&t->view, &t->hist, t->cols);
+                y += tn;
+                first = row;
+            } else {
+                wsap_vtcore_screen_push_row(t, screen_get_row(s, y++));
+                if (++first == slot_end) first = s->slot;
+            }
         }
     }
 }
@@ -1228,17 +1234,19 @@ static WSAP_VTCORE_NOINLINE size_t stream_ascii_lines(struct wsap_vtcore *t, con
     int max = HIST_PAGE_USABLE / 2;
     if (!t->autowrap && t->cols + term < max)
         max = t->cols + term;
-    int j = 0;
+    if (WSAP_VTCORE_EXPECT(limit > max, 0)) {
+        int j = 0;
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
-    if (wsap_vtcore_use_avx512())
-        j = long_lines_avx512(ends, &count, max);
+        if (wsap_vtcore_use_avx512())
+            j = long_lines_avx512(ends, &count, max);
 #elif defined(__aarch64__)
-    j = long_lines_neon(ends, &count, max);
+        j = long_lines_neon(ends, &count, max);
 #endif
-    for (; j < count; j++) {
-        if (ends[j + 1] - ends[j] > max) {
-            count = j;
-            break;
+        for (; j < count; j++) {
+            if (ends[j + 1] - ends[j] > max) {
+                count = j;
+                break;
+            }
         }
     }
     if (head_len > 0 && (count == 0 || head_len + ends[1] > max))
@@ -1778,7 +1786,8 @@ static WSAP_VTCORE_NOINLINE size_t bulk_ascii_lines_base(struct wsap_vtcore *t, 
     return bulk_ascii_lines_body(t, buf, len, WSAP_VTCORE_ISA_BASE);
 }
 
-size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, size_t len)
+size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, size_t len,
+                                       bool try_wrapped)
 {
     if (WSAP_VTCORE_EXPECT(t->scr.rows > 256, 0)) return 0;
     /* The bulk paths write new rows over the empty cursor row. A shell mark
@@ -1789,7 +1798,7 @@ size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, s
     if (len >= 1024 && using_default_colors(t) && !wsap_vtcore_flags_pad(t)) {
         size_t done = 0;
         bool lnm = wsap_vtcore_lnm(t);
-        if (t->autowrap)
+        if (try_wrapped && t->autowrap)
             done = stream_ascii_wrapped(t, buf, len);
         if (!done)
             done = stream_ascii_lines(t, buf, len, lnm ? 1 : 2);
@@ -1809,4 +1818,245 @@ size_t wsap_vtcore_sc_bulk_ascii_lines(struct wsap_vtcore *t, const char *buf, s
         return bulk_ascii_lines_avx512(t, buf, len);
 #endif
     return bulk_ascii_lines_base(t, buf, len);
+}
+
+static int scan_utf8_lines_tail(const char *buf, int i, int len, uint16_t *ends, int count, int term)
+{
+    if (term == 2) {
+        while (i < len) {
+            unsigned char c = (unsigned char)buf[i];
+            if (c >= 0x20 && c != 0x7f) {
+                i++;
+                continue;
+            }
+            if (c == '\r' && i + 1 < len && buf[i + 1] == '\n') {
+                i += 2;
+                ends[++count] = (uint16_t)i;
+                continue;
+            }
+            break;
+        }
+    } else {
+        while (i < len) {
+            unsigned char c = (unsigned char)buf[i];
+            if (c >= 0x20 && c != 0x7f) {
+                i++;
+                continue;
+            }
+            if (c == '\n') {
+                i++;
+                ends[++count] = (uint16_t)i;
+                continue;
+            }
+            break;
+        }
+    }
+    return count;
+}
+
+static int scan_utf8_lines(const char *buf, int len, uint16_t *ends, int term)
+{
+    int i = 0, count = 0;
+    ends[0] = 0;
+#if defined(__aarch64__)
+    const uint8x16_t k_20 = vdupq_n_u8(0x20);
+    const uint8x16_t k_7f = vdupq_n_u8(0x7f);
+    const uint8x16_t k_lf = vdupq_n_u8('\n');
+    if (term == 2) {
+        const uint8x16_t k_cr = vdupq_n_u8('\r');
+        uint64_t carry = 0;
+        for (; i + 64 <= len; i += 64) {
+            uint8x16_t v0 = vld1q_u8((const uint8_t *)buf + i);
+            uint8x16_t v1 = vld1q_u8((const uint8_t *)buf + i + 16);
+            uint8x16_t v2 = vld1q_u8((const uint8_t *)buf + i + 32);
+            uint8x16_t v3 = vld1q_u8((const uint8_t *)buf + i + 48);
+            uint8x16_t n0 = vceqq_u8(v0, k_lf), n1 = vceqq_u8(v1, k_lf);
+            uint8x16_t n2 = vceqq_u8(v2, k_lf), n3 = vceqq_u8(v3, k_lf);
+            uint8x16_t c0 = vceqq_u8(v0, k_cr), c1 = vceqq_u8(v1, k_cr);
+            uint8x16_t c2 = vceqq_u8(v2, k_cr), c3 = vceqq_u8(v3, k_cr);
+            uint8x16_t b0 = vbicq_u8(vorrq_u8(vcltq_u8(v0, k_20), vceqq_u8(v0, k_7f)), vorrq_u8(n0, c0));
+            uint8x16_t b1 = vbicq_u8(vorrq_u8(vcltq_u8(v1, k_20), vceqq_u8(v1, k_7f)), vorrq_u8(n1, c1));
+            uint8x16_t b2 = vbicq_u8(vorrq_u8(vcltq_u8(v2, k_20), vceqq_u8(v2, k_7f)), vorrq_u8(n2, c2));
+            uint8x16_t b3 = vbicq_u8(vorrq_u8(vcltq_u8(v3, k_20), vceqq_u8(v3, k_7f)), vorrq_u8(n3, c3));
+            uint64_t nl = neon_mask64(n0, n1, n2, n3);
+            uint64_t cr = neon_mask64(c0, c1, c2, c3);
+            if (WSAP_VTCORE_EXPECT((vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))) != 0) |
+                                   ((((cr << 1) | carry) ^ nl) != 0), 0))
+                break;
+            carry = cr >> 63;
+            while (nl) {
+                ends[++count] = (uint16_t)(i + wsap_vtcore_ctz64(nl) + 1);
+                nl &= nl - 1u;
+            }
+        }
+        if (i > 0 && buf[i - 1] == '\r')
+            i--;
+    } else {
+        for (; i + 64 <= len; i += 64) {
+            uint8x16_t v0 = vld1q_u8((const uint8_t *)buf + i);
+            uint8x16_t v1 = vld1q_u8((const uint8_t *)buf + i + 16);
+            uint8x16_t v2 = vld1q_u8((const uint8_t *)buf + i + 32);
+            uint8x16_t v3 = vld1q_u8((const uint8_t *)buf + i + 48);
+            uint8x16_t n0 = vceqq_u8(v0, k_lf), n1 = vceqq_u8(v1, k_lf);
+            uint8x16_t n2 = vceqq_u8(v2, k_lf), n3 = vceqq_u8(v3, k_lf);
+            uint8x16_t b0 = vbicq_u8(vorrq_u8(vcltq_u8(v0, k_20), vceqq_u8(v0, k_7f)), n0);
+            uint8x16_t b1 = vbicq_u8(vorrq_u8(vcltq_u8(v1, k_20), vceqq_u8(v1, k_7f)), n1);
+            uint8x16_t b2 = vbicq_u8(vorrq_u8(vcltq_u8(v2, k_20), vceqq_u8(v2, k_7f)), n2);
+            uint8x16_t b3 = vbicq_u8(vorrq_u8(vcltq_u8(v3, k_20), vceqq_u8(v3, k_7f)), n3);
+            if (WSAP_VTCORE_EXPECT(vmaxvq_u8(vorrq_u8(vorrq_u8(b0, b1), vorrq_u8(b2, b3))) != 0, 0))
+                break;
+            uint64_t nl = neon_mask64(n0, n1, n2, n3);
+            while (nl) {
+                ends[++count] = (uint16_t)(i + wsap_vtcore_ctz64(nl) + 1);
+                nl &= nl - 1u;
+            }
+        }
+    }
+#elif defined(__x86_64__) || defined(_M_X64)
+    const __m128i k_20 = _mm_set1_epi8(0x20);
+    const __m128i k_7f = _mm_set1_epi8(0x7f);
+    const __m128i k_lf = _mm_set1_epi8('\n');
+    const __m128i k_zero = _mm_setzero_si128();
+    if (term == 2) {
+        const __m128i k_cr = _mm_set1_epi8('\r');
+        uint32_t prev_cr = 0;
+        for (; i + 16 <= len; i += 16) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(buf + i));
+            uint32_t lf = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, k_lf));
+            uint32_t cr = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, k_cr));
+            __m128i lo_ctrl = _mm_andnot_si128(_mm_cmpgt_epi8(v, _mm_set1_epi8(0x1f)),
+                                               _mm_cmpgt_epi8(v, _mm_set1_epi8(-1)));
+            uint32_t ctrl = (uint32_t)_mm_movemask_epi8(_mm_or_si128(lo_ctrl, _mm_cmpeq_epi8(v, k_7f)));
+            (void)k_20;
+            (void)k_zero;
+            if ((ctrl & ~(lf | cr)) != 0 || (((cr << 1) | prev_cr) & 0xFFFFu) != lf)
+                break;
+            prev_cr = cr >> 15;
+            while (lf) {
+                ends[++count] = (uint16_t)(i + (int)wsap_vtcore_ctz32(lf) + 1);
+                lf &= lf - 1;
+            }
+        }
+        if (i > 0 && buf[i - 1] == '\r')
+            i--;
+    } else {
+        for (; i + 16 <= len; i += 16) {
+            __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(buf + i));
+            uint32_t lf = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, k_lf));
+            __m128i lo_ctrl = _mm_andnot_si128(_mm_cmpgt_epi8(v, _mm_set1_epi8(0x1f)),
+                                               _mm_cmpgt_epi8(v, _mm_set1_epi8(-1)));
+            uint32_t ctrl = (uint32_t)_mm_movemask_epi8(_mm_or_si128(lo_ctrl, _mm_cmpeq_epi8(v, k_7f)));
+            if ((ctrl & ~lf) != 0)
+                break;
+            while (lf) {
+                ends[++count] = (uint16_t)(i + (int)wsap_vtcore_ctz32(lf) + 1);
+                lf &= lf - 1;
+            }
+        }
+    }
+#endif
+    return scan_utf8_lines_tail(buf, i, len, ends, count, term);
+}
+
+/* Streams complete default-pen non-wrapping UTF-8 lines directly into history
+ * and the visible screen rows, avoiding per-line scrolling and double copies. */
+WSAP_VTCORE_NOINLINE
+size_t wsap_vtcore_sc_bulk_utf8_lines(struct wsap_vtcore *t, const char *buf, size_t len)
+{
+    struct screen *s = &t->scr;
+    int cols = t->cols, rows = t->rows;
+    int min_lines = rows > 2 ? rows : 2;
+    int limit = len < UINT16_MAX ? (int)len : UINT16_MAX;
+    size_t ends_need = ((size_t)limit + 65) * sizeof(uint16_t);
+    if (ends_need > t->ascii_ends.cap) {
+        void *data = realloc(t->ascii_ends.data, ends_need);
+        if (!data)
+            return 0;
+        t->ascii_ends.data = data;
+        t->ascii_ends.cap = ends_need;
+    }
+    uint16_t *ends = t->ascii_ends.data;
+    int term = wsap_vtcore_lnm(t) ? 1 : 2;
+    int count = scan_utf8_lines(buf, limit, ends, term);
+    if (count < min_lines)
+        return 0;
+
+    int line_cap = (int)TEXT_ROW_BYTES(cols);
+    size_t meta_bytes = ((size_t)count * sizeof(struct hist_utf8_line) + 15u) & ~(size_t)15u;
+    size_t scratch_need = meta_bytes + (size_t)ends[count] * 2u + (size_t)line_cap + 64u;
+    if (scratch_need > t->utf8_scratch.cap) {
+        size_t cap = wsap_vtcore_grow_cap(t->utf8_scratch.cap ? t->utf8_scratch.cap : 4096,
+                                          scratch_need);
+        void *data = realloc(t->utf8_scratch.data, cap);
+        if (!data)
+            return 0;
+        t->utf8_scratch.data = data;
+        t->utf8_scratch.cap = cap;
+    }
+
+    struct hist_utf8_line *meta = (struct hist_utf8_line *)t->utf8_scratch.data;
+    uint8_t *out_data = (uint8_t *)t->utf8_scratch.data + meta_bytes;
+    uint32_t last_cp = t->last_char;
+    uint32_t last_cluster[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+    int last_clen = 0;
+
+    int valid = wsap_vtcore_text_run_utf8_lines(
+        out_data, meta, buf, limit, ends, count, term, cols, line_cap,
+        &t->text_width, &last_cp, last_cluster, &last_clen);
+
+    if (valid < min_lines)
+        return 0;
+
+    int keep = rows - 1;
+    if (keep > 0) {
+        int orig_y = 0, orig_rem = keep;
+        flush_orig_rows(t, s, &orig_y, &orig_rem, keep);
+    }
+
+    int first = valid - keep;
+    wsap_vtcore_hist_push_utf8_lines(&t->hist, out_data, meta, first, cols);
+    if (WSAP_VTCORE_EXPECT(t->view.anchor.active, 0))
+        wsap_vtcore_hist_view_note_push(&t->view, &t->hist, cols);
+
+    s->top = 0;
+    struct pen_attr def = pen_attr_default();
+    uint64_t uid = t->next_row_uid;
+    for (int y = 0; y < keep; y++) {
+        const struct hist_utf8_line *l = &meta[first + y];
+        struct srow *dst = &s->slot[y];
+        dst->uid = ++uid;
+        dst->version++;
+        if (l->text_len == 0) {
+            uint8_t tail_padded = (dst->kind == ROW_CELLS && dst->len == 0)
+                                  ? (dst->flags & RF_TAIL_PADDED) : 0;
+            dst->kind = ROW_CELLS;
+            dst->len = 0;
+            dst->flags = tail_padded;
+            continue;
+        }
+        dst->kind = ROW_TEXT;
+        dst->len = l->cells;
+        dst->flags = (uint8_t)(((l->flags & HLINE_HAS_WIDE) ? RF_WIDE : 0) |
+                               ((l->flags & HLINE_HAS_CLUSTER) ? RF_CLUSTER : 0));
+        struct text_row *tr = &dst->text;
+        text_row_start(tr, &def);
+        bytes_copy_small(tr->text, (const char *)(out_data + l->off), (int)l->text_len);
+        tr->text_len = l->text_len;
+        tr->cells = l->cells;
+        tr->wide = l->wide;
+        tr->flags = l->flags;
+        tr->runs.count = (uint32_t)(l->cells - l->wide);
+    }
+    t->next_row_uid = uid;
+    screen_new_row(t, &s->slot[rows - 1]);
+    t->cursor_x = 0;
+    t->cursor_y = rows - 1;
+    t->edge = EDGE_NONE;
+    t->prompt_y = -1;
+    clamp_selection_after_scroll(t);
+    t->last_char = last_clen > 1
+        ? wsap_vtcore_gstore_intern(t->gstore, last_cluster, last_clen)
+        : last_cp;
+    t->full_gen++;
+    return (size_t)ends[valid];
 }

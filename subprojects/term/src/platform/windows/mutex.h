@@ -34,4 +34,9 @@ static inline void wsap_vtcore_mutex_destroy(wsap_vtcore_mutex *m)
     (void)m;
 }
 
+static inline void wsap_vtcore_thread_yield(void)
+{
+    (void)SwitchToThread();
+}
+
 #endif

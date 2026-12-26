@@ -3,6 +3,7 @@
 
 #include <pthread.h>
 #include <stdalign.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -94,6 +95,7 @@ struct session {
     /* Bounded mailbox and per-session notification rate-limit state shared
      * between the reader thread and the loop thread under host_lock. */
     pthread_mutex_t host_lock;
+    _Atomic bool host_mailbox_dirty;
     struct session_host_mailbox host_mailbox;
     struct session_notify_record notify_recent[SESSION_NOTIFY_HISTORY_MAX];
     uint64_t notify_last_ns;
@@ -114,11 +116,13 @@ struct session {
     wui_tk_vec2i pty_pending;
     wui_tk_vec2i cell_pixels;
     /* Active synchronized output frame (mode 2026) last observed on the loop
-     * thread, the monotonic timestamp when that frame began, and the timeout
-     * timer that ends an overdue frame. Zero sync_frame means no open frame. */
+     * thread, the monotonic timestamp when that frame began, the timeout
+     * timer that ends an overdue frame, and the latest sync frame published
+     * under the terminal lock so idle flood wakes skip wsap_vtcore_lock(). */
     uint64_t sync_frame;
     uint64_t sync_since_ns;
     uint64_t sync_timer;
+    _Atomic uint64_t worker_sync_frame;
 };
 
 /*

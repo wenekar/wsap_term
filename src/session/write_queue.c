@@ -129,10 +129,13 @@ static void append(struct session_write_queue *q, const char *data, size_t len)
     q->length += len;
 }
 
-/* Wake the loop thread after a push from another thread left bytes behind.
- * Any thread. */
+/* Wakes the loop thread at most once until flush_ready() drains the signal.
+ * Call with q->lock held. */
 static void wake_loop(struct session_write_queue *q)
 {
+    if (q->wake_pending)
+        return;
+    q->wake_pending = true;
     uint64_t one = 1;
     ssize_t n = write(q->wake_wr, &one, sizeof(one));
     (void)n;
@@ -162,8 +165,9 @@ static void flush_ready(void *data, int fd, short events)
 {
     (void)events;
     struct session_write_queue *q = data;
-    drain_wake(fd);
     pthread_mutex_lock(&q->lock);
+    drain_wake(fd);
+    q->wake_pending = false;
     if (q->length && !q->watch && q->loop)
         (void)watch(q);
     if (q->length)
@@ -199,6 +203,9 @@ bool session_write_queue_bind(struct session_write_queue *q, struct yasl_loop *l
     q->loop = loop;
     q->fd = fd;
     q->owner = pthread_self();
+    if (q->wake_fd >= 0)
+        drain_wake(q->wake_fd);
+    q->wake_pending = false;
     bool ok = true;
     if (q->wake_fd < 0) {
         q->wake_fd = wui_tk_platform_eventfd(&q->wake_wr);
@@ -241,11 +248,54 @@ static bool push_bytes_limited(struct session_write_queue *q, const char *data, 
     }
     if (!len)
         return true;
-    bool wake = false;
     pthread_mutex_lock(&q->lock);
     bool ok = false;
     if (!q->loop) {
         errno = EINVAL;
+    } else if (!q->length) {
+        /* Reject oversized writes atomically before writing any bytes. */
+        if (len > limit) {
+            errno = ENOBUFS;
+        } else {
+            size_t budget = WRITE_BUDGET;
+            bool failed = false;
+            while (len && budget) {
+                size_t to_write = len < budget ? len : budget;
+                ssize_t written = write(q->fd, data, to_write);
+                if (written < 0) {
+                    int error = errno;
+                    if (error == EAGAIN || error == EWOULDBLOCK || error == EINTR)
+                        break;
+                    discard(q);
+                    errno = error;
+                    failed = true;
+                    break;
+                }
+                if (!written) {
+                    discard(q);
+                    errno = EIO;
+                    failed = true;
+                    break;
+                }
+                data += written;
+                len -= (size_t)written;
+                budget -= (size_t)written;
+            }
+            if (!failed && !len) {
+                q->drop_logged = false;
+                ok = true;
+            } else if (!failed && reserve(q, len, limit)) {
+                /* Only the loop thread can modify event-loop watches; other
+                 * threads wake the loop thread to drain the remaining bytes. */
+                bool owner = on_loop_thread(q);
+                if (!owner || watch(q)) {
+                    append(q, data, len);
+                    ok = true;
+                    if (!owner)
+                        wake_loop(q);
+                }
+            }
+        }
     } else if (!reserve(q, len, limit)) {
         /* The queue is full or out of memory. */
     } else {
@@ -259,13 +309,11 @@ static bool push_bytes_limited(struct session_write_queue *q, const char *data, 
                 if (owner)
                     unwatch(q);
             } else if (ok && !owner) {
-                wake = true;
+                wake_loop(q);
             }
         }
     }
     pthread_mutex_unlock(&q->lock);
-    if (wake)
-        wake_loop(q);
     return ok;
 }
 

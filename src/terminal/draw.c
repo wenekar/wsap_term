@@ -1,3 +1,6 @@
+#include <stdlib.h>
+#include <string.h>
+
 #include "terminal/internal.h"
 #include "terminal/render/term_render.h"
 
@@ -75,8 +78,19 @@ void terminal_update_ime(struct terminal *t)
                               view->palette[WSAP_VTCORE_PALETTE_BG]);
 }
 
-/* The blink scan reads every cell of the snapshot. Run it again only when
- * the snapshot view version changed: a change of any cell changes it. */
+static bool row_has_blink(const struct wsap_vtcore_cell *cells, int cols)
+{
+    if (!cells)
+        return false;
+    for (int x = 0; x < cols; x++) {
+        if (cells[x].attrs & WSAP_VTCORE_ATTR_BLINK)
+            return true;
+    }
+    return false;
+}
+
+/* Scans only rows whose content key changed since the last frame, rotating the
+ * per-row cache by v->scrolled so scrolling scans only the newly exposed rows. */
 void terminal_scan_blink(struct terminal_view *view,
                          const struct wsap_vtcore_snapshot *snap)
 {
@@ -84,14 +98,77 @@ void terminal_scan_blink(struct terminal_view *view,
     if (v->version == view->blink_version)
         return;
     view->blink_version = v->version;
+    int rows = v->size.y;
+    int cols = v->size.x;
+    if (rows <= 0 || cols <= 0) {
+        view->blink_cells = false;
+        view->blink_row_count = 0;
+        return;
+    }
+    if (rows > view->blink_row_cap) {
+        uint64_t *keys = realloc(view->blink_row_keys, (size_t)rows * sizeof(*keys));
+        if (!keys)
+            goto fallback;
+        view->blink_row_keys = keys;
+        uint8_t *flags = realloc(view->blink_row_flags, (size_t)rows * sizeof(*flags));
+        if (!flags) {
+            view->blink_row_count = 0;
+            goto fallback;
+        }
+        view->blink_row_flags = flags;
+        view->blink_row_cap = rows;
+        view->blink_row_count = 0;
+    }
+    if (view->blink_row_count != rows) {
+        memset(view->blink_row_keys, 0, (size_t)rows * sizeof(*view->blink_row_keys));
+        memset(view->blink_row_flags, 0, (size_t)rows * sizeof(*view->blink_row_flags));
+        view->blink_row_count = rows;
+    } else if (v->scrolled != 0) {
+        int k = v->scrolled;
+        if (k >= rows || k <= -rows) {
+            memset(view->blink_row_keys, 0, (size_t)rows * sizeof(*view->blink_row_keys));
+            memset(view->blink_row_flags, 0, (size_t)rows * sizeof(*view->blink_row_flags));
+        } else if (k > 0) {
+            memmove(view->blink_row_keys, view->blink_row_keys + k,
+                    (size_t)(rows - k) * sizeof(*view->blink_row_keys));
+            memmove(view->blink_row_flags, view->blink_row_flags + k,
+                    (size_t)(rows - k) * sizeof(*view->blink_row_flags));
+            memset(view->blink_row_keys + (rows - k), 0,
+                   (size_t)k * sizeof(*view->blink_row_keys));
+            memset(view->blink_row_flags + (rows - k), 0,
+                   (size_t)k * sizeof(*view->blink_row_flags));
+        } else {
+            int d = -k;
+            memmove(view->blink_row_keys + d, view->blink_row_keys,
+                    (size_t)(rows - d) * sizeof(*view->blink_row_keys));
+            memmove(view->blink_row_flags + d, view->blink_row_flags,
+                    (size_t)(rows - d) * sizeof(*view->blink_row_flags));
+            memset(view->blink_row_keys, 0,
+                   (size_t)d * sizeof(*view->blink_row_keys));
+            memset(view->blink_row_flags, 0,
+                   (size_t)d * sizeof(*view->blink_row_flags));
+        }
+    }
+
+    bool any_blink = false;
+    for (int y = 0; y < rows; y++) {
+        uint64_t key = wsap_vtcore_snapshot_row_key(snap, y);
+        if (key == 0 || key != view->blink_row_keys[y]) {
+            view->blink_row_keys[y] = key;
+            view->blink_row_flags[y] =
+                row_has_blink(wsap_vtcore_snapshot_row(snap, y), cols) ? 1u : 0u;
+        }
+        any_blink |= view->blink_row_flags[y] != 0;
+    }
+    view->blink_cells = any_blink;
+    return;
+
+fallback:
     view->blink_cells = false;
-    for (int y = 0; y < v->size.y; y++) {
-        const struct wsap_vtcore_cell *cells = wsap_vtcore_snapshot_row(snap, y);
-        for (int x = 0; cells && x < v->size.x; x++) {
-            if (cells[x].attrs & WSAP_VTCORE_ATTR_BLINK) {
-                view->blink_cells = true;
-                return;
-            }
+    for (int y = 0; y < rows; y++) {
+        if (row_has_blink(wsap_vtcore_snapshot_row(snap, y), cols)) {
+            view->blink_cells = true;
+            return;
         }
     }
 }

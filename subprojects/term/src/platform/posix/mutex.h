@@ -2,6 +2,7 @@
 #define WSAP_VTCORE_PLATFORM_POSIX_MUTEX_H
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <unistd.h>
 
@@ -39,6 +40,11 @@ static inline void wsap_vtcore_mutex_unlock(wsap_vtcore_mutex *m)
 static inline void wsap_vtcore_mutex_destroy(wsap_vtcore_mutex *m)
 {
     (void)pthread_mutex_destroy(m);
+}
+
+static inline void wsap_vtcore_thread_yield(void)
+{
+    (void)sched_yield();
 }
 
 #endif

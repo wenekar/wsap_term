@@ -28,6 +28,17 @@
 #define CELL_BYTES 5
 #define CLUSTER_BYTES (2 + WSAP_VTCORE_GRAPHEME_MAX_LEN * 4)
 
+_Static_assert((STYLE_FLAGS | SHAPE_FLAGS) == 0xFFFFu,
+               "STYLE_FLAGS and SHAPE_FLAGS must partition all 16 cell flag bits");
+_Static_assert(offsetof(struct hline, off) == 0 &&
+               offsetof(struct hline, text_len) == 4 &&
+               offsetof(struct hline, cells) == 8 &&
+               offsetof(struct hline, wide) == 10 &&
+               offsetof(struct hline, attr_len) == 12 &&
+               offsetof(struct hline, flags) == 14 &&
+               offsetof(struct hline, wrap_rows) == 15,
+               "struct hline layout must match SIMD lane assumptions");
+
 static inline struct hline *part(const struct hist *h, uint64_t seq)
 {
     return &h->ring[seq & h->ring_mask];
@@ -374,6 +385,7 @@ static inline bool same_page_rows_neon(const struct hline *p, int count, uint32_
 }
 #endif
 
+#if !defined(__aarch64__)
 static inline bool same_page_rows_scalar(const struct hline *p, int count, uint32_t page,
                                          uint32_t *text_count, uint32_t *row_count)
 {
@@ -396,6 +408,7 @@ static inline bool same_page_rows_scalar(const struct hline *p, int count, uint3
     *row_count = rows;
     return true;
 }
+#endif
 
 static inline bool same_page_rows(const struct hline *p, int count, uint32_t page,
                                   uint32_t *text_count, uint32_t *row_count)
@@ -663,11 +676,10 @@ finish:
     h->tail = tail;
     h->base_id += n;
     h->lines -= (uint32_t)n;
-    if (counted) {
+    if (counted)
         h->counted_rows -= rows_take;
-        if (n >= counted)
-            h->rows_id = h->base_id;
-    }
+    if (h->rows_id < h->base_id)
+        h->rows_id = h->base_id;
     return n;
 }
 
@@ -696,7 +708,8 @@ static inline WSAP_VTCORE_ALWAYS_INLINE void evict_line(struct hist *h)
         return;
     const struct hline *f = part(h, h->tail);
     if (WSAP_VTCORE_EXPECT(!(f->flags & HLINE_OPEN) &&
-                         (h->tail + 1 == h->head || !(part(h, h->tail + 1)->flags & HLINE_CONT)), 1)) {
+                         (!h->cont_count || h->tail + 1 == h->head ||
+                          !(part(h, h->tail + 1)->flags & HLINE_CONT)), 1)) {
         if (h->base_id < h->rows_id)
             h->counted_rows -= f->wrap_rows != ROWS_UNKNOWN
                                ? f->wrap_rows : wsap_vtcore_hist_line_estimate(h, h->base_id, h->wrap_cols);
@@ -837,15 +850,19 @@ static inline uint16_t get_u16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2);
 static inline uint8_t *emit_run(uint8_t *p, const struct pen_attr *base, const struct pen_attr *pen,
                                 uint32_t count)
 {
-    if (WSAP_VTCORE_EXPECT(count < 0x80 && pen_sl(pen) == pen_sl(base), 1)) {
-        uint32_t dfg = pen->fg != base->fg, dbg = pen->bg != base->bg;
-        p[0] = (uint8_t)(dfg | (dbg << 1));
+    if (WSAP_VTCORE_EXPECT(count < 0x80 && pen->link == base->link, 1)) {
+        uint32_t dfg = pen->fg != base->fg;
+        uint32_t dbg = pen->bg != base->bg;
+        uint32_t dattr = pen->flags != base->flags;
+        p[0] = (uint8_t)(dfg | (dbg << 1) | (dattr << 2));
         p[1] = (uint8_t)count;
         p += 2;
         put_u32(p, pen->fg);
         p += dfg * 4;
         put_u32(p, pen->bg);
-        return p + dbg * 4;
+        p += dbg * 4;
+        put_u16(p, pen->flags);
+        return p + dattr * 2;
     }
     uint8_t header = (pen->fg != base->fg ? RUN_FG : 0) |
                      (pen->bg != base->bg ? RUN_BG : 0) |
@@ -904,7 +921,7 @@ static void runs_finish(struct hist_runs *r)
     r->count = 0;
 }
 
-static inline size_t put_utf8(uint8_t *dst, uint32_t cp)
+static inline WSAP_VTCORE_ALWAYS_INLINE size_t put_utf8(uint8_t *dst, uint32_t cp)
 {
     if (cp < 0x80) {
         dst[0] = (uint8_t)cp;
@@ -1009,12 +1026,166 @@ static inline int narrow_uniform_prefix_avx512(const struct cell *cells, int len
 }
 #endif
 
-static inline int narrow_any_pen_prefix(const struct cell *cells, int len, uint8_t *dst)
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+static inline int narrow_any_pen_prefix_neon(const struct cell *restrict cells, int len,
+                                             uint8_t *restrict dst)
+{
+    const uint32x4_t v_20 = vdupq_n_u32(0x20u);
+    const uint32x4_t v_60 = vdupq_n_u32(0x60u);
+    const uint32x4_t v_shape = vdupq_n_u32(SHAPE_FLAGS);
+    int k = 0;
+    for (; k + 8 <= len; k += 8) {
+        uint32x4x4_t a = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4x4_t b = vld4q_u32((const uint32_t *)(const void *)(cells + k + 4));
+        uint32x4_t bad_a = vorrq_u32(vcgeq_u32(vsubq_u32(a.val[0], v_20), v_60),
+                                     vandq_u32(a.val[3], v_shape));
+        uint32x4_t bad_b = vorrq_u32(vcgeq_u32(vsubq_u32(b.val[0], v_20), v_60),
+                                     vandq_u32(b.val[3], v_shape));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u32(vorrq_u32(bad_a, bad_b)) != 0, 0))
+            break;
+        uint16x8_t w16 = vcombine_u16(vmovn_u32(a.val[0]), vmovn_u32(b.val[0]));
+        vst1_u8(dst + k, vmovn_u16(w16));
+    }
+    if (k + 4 <= len) {
+        uint32x4x4_t a = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4_t bad_a = vorrq_u32(vcgeq_u32(vsubq_u32(a.val[0], v_20), v_60),
+                                     vandq_u32(a.val[3], v_shape));
+        if (vmaxvq_u32(bad_a) == 0) {
+            uint16x4_t h16 = vmovn_u32(a.val[0]);
+            uint32_t packed = vget_lane_u32(
+                vreinterpret_u32_u8(vmovn_u16(vcombine_u16(h16, h16))), 0);
+            put_u32(dst + k, packed);
+            k += 4;
+        }
+    }
+    for (; k < len; k++) {
+        if (cells[k].c - 0x20u >= 0x60u || (cells[k].flags & SHAPE_FLAGS))
+            break;
+        dst[k] = (uint8_t)cells[k].c;
+    }
+    return k;
+}
+
+static inline int narrow_uniform_prefix_neon(const struct cell *restrict cells, int len,
+                                             uint8_t *restrict dst)
+{
+    uint32_t fg0 = cells[0].fg, bg0 = cells[0].bg;
+    uint32_t sl0 = (uint32_t)(cells[0].flags & STYLE_FLAGS) | ((uint32_t)cells[0].pad << 16);
+    const uint32x4_t v_fg = vdupq_n_u32(fg0);
+    const uint32x4_t v_bg = vdupq_n_u32(bg0);
+    const uint32x4_t v_sl = vdupq_n_u32(sl0);
+    const uint32x4_t v_20 = vdupq_n_u32(0x20u);
+    const uint32x4_t v_60 = vdupq_n_u32(0x60u);
+    int k = 0;
+    for (; k + 8 <= len; k += 8) {
+        uint32x4x4_t a = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4x4_t b = vld4q_u32((const uint32_t *)(const void *)(cells + k + 4));
+        uint32x4_t bad_a = vorrq_u32(
+            vcgeq_u32(vsubq_u32(a.val[0], v_20), v_60),
+            vorrq_u32(vorrq_u32(veorq_u32(a.val[1], v_fg), veorq_u32(a.val[2], v_bg)),
+                      veorq_u32(a.val[3], v_sl)));
+        uint32x4_t bad_b = vorrq_u32(
+            vcgeq_u32(vsubq_u32(b.val[0], v_20), v_60),
+            vorrq_u32(vorrq_u32(veorq_u32(b.val[1], v_fg), veorq_u32(b.val[2], v_bg)),
+                      veorq_u32(b.val[3], v_sl)));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u32(vorrq_u32(bad_a, bad_b)) != 0, 0))
+            break;
+        uint16x8_t w16 = vcombine_u16(vmovn_u32(a.val[0]), vmovn_u32(b.val[0]));
+        vst1_u8(dst + k, vmovn_u16(w16));
+    }
+    if (k + 4 <= len) {
+        uint32x4x4_t a = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4_t bad_a = vorrq_u32(
+            vcgeq_u32(vsubq_u32(a.val[0], v_20), v_60),
+            vorrq_u32(vorrq_u32(veorq_u32(a.val[1], v_fg), veorq_u32(a.val[2], v_bg)),
+                      veorq_u32(a.val[3], v_sl)));
+        if (vmaxvq_u32(bad_a) == 0) {
+            uint16x4_t h16 = vmovn_u32(a.val[0]);
+            uint32_t packed = vget_lane_u32(
+                vreinterpret_u32_u8(vmovn_u16(vcombine_u16(h16, h16))), 0);
+            put_u32(dst + k, packed);
+            k += 4;
+        }
+    }
+    for (; k < len; k++) {
+        const struct cell *c = &cells[k];
+        uint32_t csl = (uint32_t)(c->flags & (STYLE_FLAGS | SHAPE_FLAGS)) | ((uint32_t)c->pad << 16);
+        if (c->c - 0x20u >= 0x60u || c->fg != fg0 || c->bg != bg0 || csl != sl0)
+            break;
+        dst[k] = (uint8_t)c->c;
+    }
+    return k;
+}
+
+/* Encodes default-pen BMP 3-byte wide+trail pairs into 4 bytes each
+ * (PREFIX_WIDE + 3-byte UTF-8). Returns the count of cells consumed. */
+static inline int uniform_cjk_prefix_neon(const struct cell *restrict cells, int len,
+                                          uint8_t *restrict dst)
+{
+    const uint32x4_t v_fg = vdupq_n_u32(WSAP_VTCORE_COLOR_FG);
+    const uint32x4_t v_bg = vdupq_n_u32(WSAP_VTCORE_COLOR_BG);
+    const uint32x4_t v_wide = vdupq_n_u32(CELL_WIDE);
+    const uint32x4_t v_trail = vdupq_n_u32(CELL_TRAIL);
+    const uint32x4_t v_lo = vdupq_n_u32(0x800u);
+    const uint32x4_t v_span = vdupq_n_u32(0x10000u - 0x800u);
+    const uint32x4_t v_sur_mask = vdupq_n_u32(0xF800u);
+    const uint32x4_t v_sur_tag = vdupq_n_u32(0xD800u);
+    const uint32x4_t v_m1 = vdupq_n_u32(0x00000F00u);
+    const uint32x4_t v_m2 = vdupq_n_u32(0x003F0000u);
+    const uint32x4_t v_m3 = vdupq_n_u32(0x3F000000u);
+    const uint32x4_t v_base = vdupq_n_u32(0x8080E0F5u);
+    int k = 0;
+    uint32_t bytes = 0;
+    for (; k + 8 <= len; k += 8) {
+        uint32x4x4_t a = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4x4_t b = vld4q_u32((const uint32_t *)(const void *)(cells + k + 4));
+        uint32x4_t cp = vuzp1q_u32(a.val[0], b.val[0]);
+        uint32x4_t fg = vuzp1q_u32(a.val[1], b.val[1]);
+        uint32x4_t bg = vuzp1q_u32(a.val[2], b.val[2]);
+        uint32x4_t lf = vuzp1q_u32(a.val[3], b.val[3]);
+        uint32x4_t tf = vuzp2q_u32(a.val[3], b.val[3]);
+        uint32x4_t bad = vorrq_u32(
+            vorrq_u32(veorq_u32(fg, v_fg), veorq_u32(bg, v_bg)),
+            vorrq_u32(veorq_u32(lf, v_wide), veorq_u32(vandq_u32(tf, v_trail), v_trail)));
+        uint32x4_t bad_cp = vorrq_u32(
+            vcgeq_u32(vsubq_u32(cp, v_lo), v_span),
+            vceqq_u32(vandq_u32(cp, v_sur_mask), v_sur_tag));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u32(vorrq_u32(bad, bad_cp)) != 0, 0))
+            break;
+        uint32x4_t w = vorrq_u32(
+            vorrq_u32(vandq_u32(vshrq_n_u32(cp, 4), v_m1),
+                      vandq_u32(vshlq_n_u32(cp, 10), v_m2)),
+            vorrq_u32(vandq_u32(vshlq_n_u32(cp, 24), v_m3), v_base));
+        vst1q_u32((uint32_t *)(void *)(dst + bytes), w);
+        bytes += 16;
+    }
+    for (; k + 1 < len; k += 2) {
+        const struct cell *c = &cells[k];
+        uint32_t cp = c->c;
+        if (c->fg != WSAP_VTCORE_COLOR_FG || c->bg != WSAP_VTCORE_COLOR_BG ||
+            c->flags != CELL_WIDE || c->pad != 0 ||
+            !(cells[k + 1].flags & CELL_TRAIL) ||
+            cp - 0x800u >= 0x10000u - 0x800u || (cp & 0xF800u) == 0xD800u)
+            break;
+        uint32_t w = 0x8080E0F5u | ((cp >> 4) & 0x00000F00u) |
+                     ((cp << 10) & 0x003F0000u) | ((cp << 24) & 0x3F000000u);
+        put_u32(dst + bytes, w);
+        bytes += 4;
+    }
+    return k;
+}
+#endif
+
+static inline int narrow_any_pen_prefix(const struct cell *restrict cells, int len,
+                                        uint8_t *restrict dst)
 {
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
     if (wsap_vtcore_use_avx512())
         return narrow_any_pen_prefix_avx512(cells, len, dst);
 #endif
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    return narrow_any_pen_prefix_neon(cells, len, dst);
+#else
     int k = 0;
     for (; k < len; k++) {
         if (cells[k].c - 0x20u >= 0x60u || (cells[k].flags & SHAPE_FLAGS))
@@ -1022,6 +1193,7 @@ static inline int narrow_any_pen_prefix(const struct cell *cells, int len, uint8
         dst[k] = (uint8_t)cells[k].c;
     }
     return k;
+#endif
 }
 
 static WSAP_VTCORE_NOINLINE uint32_t runs_scan(struct hist_runs *r, const struct cell *cells, int n)
@@ -1075,12 +1247,16 @@ static WSAP_VTCORE_NOINLINE uint32_t runs_scan(struct hist_runs *r, const struct
     return links;
 }
 
-static inline int narrow_uniform_prefix(const struct cell *cells, int len, uint8_t *dst)
+static inline int narrow_uniform_prefix(const struct cell *restrict cells, int len,
+                                        uint8_t *restrict dst)
 {
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
     if (wsap_vtcore_use_avx512())
         return narrow_uniform_prefix_avx512(cells, len, dst);
 #endif
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    return narrow_uniform_prefix_neon(cells, len, dst);
+#else
     uint32_t sl = (uint32_t)(cells[0].flags & STYLE_FLAGS) | ((uint32_t)cells[0].pad << 16);
     int k = 0;
     for (; k < len; k++) {
@@ -1091,6 +1267,7 @@ static inline int narrow_uniform_prefix(const struct cell *cells, int len, uint8
         dst[k] = (uint8_t)c->c;
     }
     return k;
+#endif
 }
 
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
@@ -1203,6 +1380,86 @@ static size_t encode_shaped(uint8_t *dst, uint32_t cp, uint16_t f, const struct 
     return b + put_utf8(dst + b, cp);
 }
 
+/* Encodes a uniform-pen prefix of non-shaped BMP cells (ASCII, 0xFFFD, and
+ * 2/3-byte UTF-8). Caller guarantees dst has at least len * 3 + 4 bytes. */
+static inline int uniform_bmp_prefix(const struct cell *restrict cells, int len,
+                                     uint8_t *restrict dst, uint32_t *out_bytes,
+                                     bool *out_narrow)
+{
+    uint32_t fg0 = cells[0].fg, bg0 = cells[0].bg;
+    uint32_t sl0 = (uint32_t)(cells[0].flags & STYLE_FLAGS) | ((uint32_t)cells[0].pad << 16);
+    int k = 0;
+    uint32_t bytes = 0;
+    uint32_t non_ascii = 0;
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    const uint32x4_t v_fg = vdupq_n_u32(fg0);
+    const uint32x4_t v_bg = vdupq_n_u32(bg0);
+    const uint32x4_t v_sl = vdupq_n_u32(sl0);
+    const uint32x4_t v_20 = vdupq_n_u32(0x20u);
+    const uint32x4_t v_60 = vdupq_n_u32(0x60u);
+    const uint32x4_t v_fffd = vdupq_n_u32(0xFFFDu);
+    const uint32x4_t v_bmp = vdupq_n_u32(0x10000u - 0x20u);
+    const uint32x4_t v_sur_mask = vdupq_n_u32(0xF800u);
+    const uint32x4_t v_sur_lo = vdupq_n_u32(0xD800u);
+    uint32x4_t v_non_ascii = vdupq_n_u32(0);
+    for (; k + 4 <= len; k += 4) {
+        uint32x4x4_t v = vld4q_u32((const uint32_t *)(const void *)(cells + k));
+        uint32x4_t diff = vorrq_u32(vorrq_u32(veorq_u32(v.val[1], v_fg),
+                                              veorq_u32(v.val[2], v_bg)),
+                                    veorq_u32(v.val[3], v_sl));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u32(diff) != 0, 0))
+            break;
+        uint32x4_t d20 = vsubq_u32(v.val[0], v_20);
+        uint32x4_t is_asc = vcltq_u32(d20, v_60);
+        uint32x4_t is_fffd = vceqq_u32(v.val[0], v_fffd);
+        if (WSAP_VTCORE_LIKELY(vminvq_u32(vorrq_u32(is_asc, is_fffd)) != 0)) {
+            v_non_ascii = vorrq_u32(v_non_ascii, is_fffd);
+            uint32_t c0 = vgetq_lane_u32(v.val[0], 0);
+            uint32_t c1 = vgetq_lane_u32(v.val[0], 1);
+            uint32_t c2 = vgetq_lane_u32(v.val[0], 2);
+            uint32_t c3 = vgetq_lane_u32(v.val[0], 3);
+            put_u32(dst + bytes, c0 == 0xFFFDu ? 0x00BDBFEFu : c0);
+            bytes += c0 == 0xFFFDu ? 3u : 1u;
+            put_u32(dst + bytes, c1 == 0xFFFDu ? 0x00BDBFEFu : c1);
+            bytes += c1 == 0xFFFDu ? 3u : 1u;
+            put_u32(dst + bytes, c2 == 0xFFFDu ? 0x00BDBFEFu : c2);
+            bytes += c2 == 0xFFFDu ? 3u : 1u;
+            put_u32(dst + bytes, c3 == 0xFFFDu ? 0x00BDBFEFu : c3);
+            bytes += c3 == 0xFFFDu ? 3u : 1u;
+            continue;
+        }
+        uint32x4_t bad_cp = vorrq_u32(vcgeq_u32(d20, v_bmp),
+                                      vceqq_u32(vandq_u32(v.val[0], v_sur_mask), v_sur_lo));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u32(bad_cp) != 0, 0))
+            break;
+        non_ascii = 1;
+        bytes += (uint32_t)put_utf8(dst + bytes, vgetq_lane_u32(v.val[0], 0));
+        bytes += (uint32_t)put_utf8(dst + bytes, vgetq_lane_u32(v.val[0], 1));
+        bytes += (uint32_t)put_utf8(dst + bytes, vgetq_lane_u32(v.val[0], 2));
+        bytes += (uint32_t)put_utf8(dst + bytes, vgetq_lane_u32(v.val[0], 3));
+    }
+    if (!non_ascii)
+        non_ascii = vmaxvq_u32(v_non_ascii);
+#endif
+    for (; k < len; k++) {
+        const struct cell *c = &cells[k];
+        uint32_t sl = (uint32_t)c->flags | ((uint32_t)c->pad << 16);
+        uint32_t cp = c->c;
+        if (c->fg != fg0 || c->bg != bg0 || sl != sl0 ||
+            cp - 0x20u >= 0x10000u - 0x20u || (cp & 0xF800u) == 0xD800u)
+            break;
+        if (cp < 0x80u) {
+            dst[bytes++] = (uint8_t)cp;
+        } else {
+            non_ascii = 1;
+            bytes += (uint32_t)put_utf8(dst + bytes, cp);
+        }
+    }
+    *out_bytes = bytes;
+    *out_narrow = non_ascii == 0;
+    return k;
+}
+
 static int encode_cells(struct hist_runs *r, const struct cell *cells, int n, uint8_t *dst,
                         size_t cap, const struct gstore *g, struct enc *o)
 {
@@ -1237,6 +1494,28 @@ static int encode_cells(struct hist_runs *r, const struct cell *cells, int n, ui
         *o = (struct enc){ .bytes = (uint32_t)i, .cells = (uint32_t)i,
             .flags = (uint8_t)(HLINE_NARROW | (c0->pad ? HLINE_HAS_LINK : 0)) };
     }
+    if (i < n && !(cells[i].flags & SHAPE_FLAGS) &&
+        cells[i].c >= 0x80u && cells[i].c < 0x10000u && (cells[i].c & 0xF800u) != 0xD800u &&
+        o->bytes + (size_t)(n - i) * 3u + 4u <= cap) {
+        uint32_t ub = 0;
+        bool unarrow = false;
+        const struct cell *cu = &cells[i];
+        int k = uniform_bmp_prefix(cu, n - i, dst + o->bytes, &ub, &unarrow);
+        if (k > 0) {
+            hist_runs_add_pen(r, (struct text_pen){ cu->fg, cu->bg,
+                              (uint32_t)(cu->flags & STYLE_FLAGS) | ((uint32_t)cu->pad << 16) },
+                              (uint32_t)k);
+            o->bytes += ub;
+            o->cells += (uint32_t)k;
+            if (!unarrow)
+                o->flags &= (uint8_t)~HLINE_NARROW;
+            if (cu->pad)
+                o->flags |= HLINE_HAS_LINK;
+            i += k;
+            if (i == n)
+                return n;
+        }
+    }
 #if defined(WSAP_VTCORE_KERNEL_AVX512)
     if (wsap_vtcore_use_avx512() && n - i >= 8 && ((cells[i].flags & SHAPE_FLAGS) || cells[i].c >= 0x80)) {
         struct enc u;
@@ -1265,14 +1544,16 @@ static int encode_cells(struct hist_runs *r, const struct cell *cells, int n, ui
     uint32_t bytes = o->bytes, ncells = o->cells, nwide = o->wide;
     uint8_t flags = o->flags;
     uint32_t links = 0;
+    uint32_t non_ascii_or = 0;
     for (; i < n; i++) {
         const struct cell *c = &cells[i];
         uint16_t f = c->flags;
-        if (f & (CELL_TRAIL | CELL_WRAP_PAD))
+        if (WSAP_VTCORE_EXPECT((f & (CELL_TRAIL | CELL_WRAP_PAD)) != 0, 0))
             continue;
         uint32_t cp = c->c;
-        bool simple = !(f & (CELL_WIDE | CELL_EMOJI | CELL_TEXT)) && cp - 0x20u < 0x60u;
-        if (!simple && wsap_vtcore_grapheme_is_handle(cp) &&
+        uint16_t shape = f & (CELL_WIDE | CELL_EMOJI | CELL_TEXT);
+        bool fast_asc_fffd = shape == 0 && (cp == 0xFFFDu || cp - 0x20u < 0x60u);
+        if (!fast_asc_fffd && wsap_vtcore_grapheme_is_handle(cp) &&
             bytes + CLUSTER_BYTES + (size_t)(n - i) * CELL_BYTES > cap)
             break;
         uint32_t sl = (uint32_t)(f & STYLE_FLAGS) | ((uint32_t)c->pad << 16);
@@ -1305,15 +1586,17 @@ static int encode_cells(struct hist_runs *r, const struct cell *cells, int n, ui
             count = 0;
         }
         count++;
-        nwide += (f & CELL_WIDE) != 0;
-        if (WSAP_VTCORE_EXPECT(simple, 1)) {
-            dst[bytes++] = (uint8_t)cp;
+        if (WSAP_VTCORE_LIKELY(fast_asc_fffd)) {
+            non_ascii_or |= cp;
+            put_u32(dst + bytes, cp == 0xFFFDu ? 0x00BDBFEFu : cp);
+            bytes += cp == 0xFFFDu ? 3u : 1u;
             ncells++;
             continue;
         }
+        nwide += (f & CELL_WIDE) != 0;
         flags &= (uint8_t)~HLINE_NARROW;
-        uint16_t shape = f & (CELL_WIDE | CELL_EMOJI | CELL_TEXT);
-        if ((shape == 0 || shape == CELL_WIDE) && cp - 0x80u < 0xD800u - 0x80u) {
+        if ((shape == 0 || shape == CELL_WIDE) &&
+            cp >= 0x80u && cp < 0x10000u && (cp & 0xF800u) != 0xD800u) {
             if (shape) {
                 dst[bytes++] = PREFIX_WIDE;
                 flags |= HLINE_HAS_WIDE;
@@ -1326,6 +1609,8 @@ static int encode_cells(struct hist_runs *r, const struct cell *cells, int n, ui
         bytes += (uint32_t)encode_shaped(dst + bytes, cp, f, g, &flags);
         ncells += (f & CELL_WIDE) ? 2 : 1;
     }
+    if (non_ascii_or >= 0x80u)
+        flags &= (uint8_t)~HLINE_NARROW;
     r->len = (uint32_t)(rp - r->data);
     pen_set(&r->base, bfg, bbg, bsl);
     pen_set(&r->pen, pfg, pbg, psl);
@@ -1387,6 +1672,108 @@ static inline void count_closed(struct hist *h, struct hline *first, uint64_t ro
     }
 }
 
+static void build_wide_map(const uint8_t *t, uint32_t text_len, uint8_t *wmap, uint32_t wbytes)
+{
+    memset(wmap, 0, wbytes);
+    const uint8_t *end = t + text_len;
+    const uint8_t *safe_end = text_len >= 4 ? end - 4 : t;
+    uint32_t pos = 0;
+#if defined(__aarch64__)
+    const int8x16_t k_cont = vdupq_n_s8(-64);
+#endif
+    while (t < end) {
+#if defined(__aarch64__)
+        /* Blocks without bytes >= PREFIX_WIDE contain only plain narrow cells;
+         * every non-continuation byte advances pos by 1. */
+        while (t + 64 <= end) {
+            uint8x16_t v0 = vld1q_u8(t);
+            uint8x16_t v1 = vld1q_u8(t + 16);
+            uint8x16_t v2 = vld1q_u8(t + 32);
+            uint8x16_t v3 = vld1q_u8(t + 48);
+            uint8x16_t mx = vmaxq_u8(vmaxq_u8(v0, v1), vmaxq_u8(v2, v3));
+            if (WSAP_VTCORE_EXPECT(vmaxvq_u8(mx) >= PREFIX_WIDE, 0))
+                break;
+            uint8x16_t s = vaddq_u8(
+                vaddq_u8(vcgeq_s8(vreinterpretq_s8_u8(v0), k_cont),
+                         vcgeq_s8(vreinterpretq_s8_u8(v1), k_cont)),
+                vaddq_u8(vcgeq_s8(vreinterpretq_s8_u8(v2), k_cont),
+                         vcgeq_s8(vreinterpretq_s8_u8(v3), k_cont)));
+            pos += (uint32_t)(-(int8_t)vaddvq_s8(vreinterpretq_s8_u8(s)));
+            t += 64;
+        }
+        while (t + 16 <= end) {
+            uint8x16_t v = vld1q_u8(t);
+            if (WSAP_VTCORE_EXPECT(vmaxvq_u8(v) >= PREFIX_WIDE, 0))
+                break;
+            uint8x16_t nc = vcgeq_s8(vreinterpretq_s8_u8(v), k_cont);
+            pos += (uint32_t)(-(int8_t)vaddvq_s8(vreinterpretq_s8_u8(nc)));
+            t += 16;
+        }
+        while (t < end && (*t & 0xC0u) == 0x80u)
+            t++;
+#endif
+        while (t < safe_end) {
+            uint8_t b = *t;
+            if (WSAP_VTCORE_EXPECT(b >= PREFIX_WIDE, 0))
+                break;
+            t += 1u + (b >= 0x80u) + (b >= 0xE0u) + (b >= 0xF0u);
+            pos++;
+        }
+        if (t >= end)
+            break;
+        uint8_t b = *t;
+        if (b < PREFIX_WIDE) {
+            t += 1u + (b >= 0x80u) + (b >= 0xE0u) + (b >= 0xF0u);
+            if (t > end)
+                t = end;
+            pos++;
+        } else if (b == PREFIX_TEXT) {
+            t++;
+            if (t < end) {
+                uint8_t b1 = *t;
+                t += 1u + (b1 >= 0x80u) + (b1 >= 0xE0u) + (b1 >= 0xF0u);
+                if (t > end)
+                    t = end;
+            }
+            pos++;
+        } else if (b != PREFIX_CLUSTER) {
+            wmap[pos >> 3] |= (uint8_t)(1u << (pos & 7));
+            t++;
+            if (t < end) {
+                uint8_t b1 = *t;
+                t += 1u + (b1 >= 0x80u) + (b1 >= 0xE0u) + (b1 >= 0xF0u);
+                if (t > end)
+                    t = end;
+            }
+            pos += 2;
+        } else {
+            if (t + 1 >= end)
+                break;
+            uint8_t k = t[1];
+            if (k & 0x80)
+                wmap[pos >> 3] |= (uint8_t)(1u << (pos & 7));
+            pos += (k & 0x80) ? 2u : 1u;
+            t += 2;
+            uint32_t cp;
+            for (int j = 0; j < (k & 0x1f) && t < end; j++)
+                t += get_utf8(t, end, &cp);
+        }
+    }
+}
+
+static inline void part_append_wide_map(struct hist *h, struct hline *p, uint32_t *endp)
+{
+    if (p->wide == 0 || p->cells == 2u * p->wide)
+        return;
+    uint32_t wbytes = ((uint32_t)p->cells + 7u) >> 3;
+    if (*endp + wbytes > HIST_PAGE_USABLE)
+        return;
+    uint32_t pg = p->off >> 16;
+    build_wide_map(h->pages[pg] + (p->off & 0xffff), p->text_len, h->pages[pg] + *endp, wbytes);
+    *endp += wbytes;
+    p->flags |= HLINE_WIDE_MAP;
+}
+
 static bool push_line(struct hist *h, const struct cell *cells, int len, const char *ascii,
                       const struct pen_attr *pen, const struct gstore *g)
 {
@@ -1424,7 +1811,9 @@ static bool push_line(struct hist *h, const struct cell *cells, int len, const c
         .flags = e.flags,
         .wrap_rows = ROWS_UNKNOWN,
     };
-    h->page_used[pg] = off + e.bytes + h->runs.len;
+    uint32_t end = off + e.bytes + h->runs.len;
+    part_append_wide_map(h, p, &end);
+    h->page_used[pg] = end;
     h->page_parts[pg]++;
     h->lines++;
     h->all_blank = false;
@@ -1434,39 +1823,273 @@ static bool push_line(struct hist *h, const struct cell *cells, int len, const c
     return true;
 }
 
-static inline bool push_uniform_line(struct hist *h, const struct cell *cells, int len)
+static inline WSAP_VTCORE_ALWAYS_INLINE uint8_t *
+emit_run_raw(uint8_t *rp, uint32_t bfg, uint32_t bbg, uint32_t bsl,
+             uint32_t pfg, uint32_t pbg, uint32_t psl, uint32_t count)
 {
-    if (h->lines >= h->line_limit)
+    if (WSAP_VTCORE_EXPECT(count < 0x80 && (psl >> 16) == (bsl >> 16), 1)) {
+        uint32_t dfg = pfg != bfg;
+        uint32_t dbg = pbg != bbg;
+        uint32_t dattr = (uint16_t)psl != (uint16_t)bsl;
+        rp[0] = (uint8_t)(dfg | (dbg << 1) | (dattr << 2));
+        rp[1] = (uint8_t)count;
+        rp += 2;
+        put_u32(rp, pfg);
+        rp += dfg * 4;
+        put_u32(rp, pbg);
+        rp += dbg * 4;
+        put_u16(rp, (uint16_t)psl);
+        return rp + dattr * 2;
+    }
+    uint32_t header = (pfg != bfg ? RUN_FG : 0) | (pbg != bbg ? RUN_BG : 0) |
+                      ((uint16_t)psl != (uint16_t)bsl ? RUN_ATTR : 0) |
+                      ((psl >> 16) != (bsl >> 16) ? RUN_LINK : 0);
+    *rp++ = (uint8_t)header;
+    rp += put_varint(rp, count);
+    if (header & RUN_FG) { put_u32(rp, pfg); rp += 4; }
+    if (header & RUN_BG) { put_u32(rp, pbg); rp += 4; }
+    if (header & RUN_ATTR) { put_u16(rp, (uint16_t)psl); rp += 2; }
+    if (header & RUN_LINK) { put_u16(rp, (uint16_t)(psl >> 16)); rp += 2; }
+    return rp;
+}
+
+static inline WSAP_VTCORE_ALWAYS_INLINE void
+commit_closed_part(struct hist *h, uint32_t pg, uint32_t off, uint32_t text_len,
+                   uint16_t ncells, uint16_t wide, uint16_t attr_len, uint8_t flags)
+{
+    if (WSAP_VTCORE_EXPECT(h->lines >= h->line_limit, 1)) {
+        if (WSAP_VTCORE_EXPECT(!h->cont_count && h->tail < h->head, 1)) {
+            const struct hline *f = part(h, h->tail);
+            if (WSAP_VTCORE_EXPECT(!(f->flags & HLINE_OPEN) &&
+                                   (f->wrap_rows != ROWS_UNKNOWN || !h->wrap_cols ||
+                                    h->base_id >= h->rows_id), 1)) {
+                if (WSAP_VTCORE_EXPECT(h->wrap_cols && h->base_id < h->rows_id, 0))
+                    h->counted_rows -= f->wrap_rows;
+                if (WSAP_VTCORE_EXPECT(f->off != NO_TEXT, 1))
+                    page_drop_ref(h, f->off >> 16);
+                h->tail++;
+                h->base_id++;
+                if (h->rows_id < h->base_id)
+                    h->rows_id = h->base_id;
+                goto store;
+            }
+        }
         evict_line(h);
+    }
+    h->lines++;
+store:;
+    uint64_t r = 0;
+    uint8_t wbyte = ROWS_UNKNOWN;
+    bool count_now = h->wrap_cols && h->rows_id == hist_end_id(h) - 1;
+    if (WSAP_VTCORE_EXPECT(count_now, 0)) {
+        if (wide && ncells == 2u * wide && h->wrap_cols > 1)
+            r = rows_narrow(wide, h->wrap_cols >> 1);
+        else
+            r = cheap_rows(ncells, wide, h->wrap_cols);
+        wbyte = row_count_byte(r);
+    }
+    struct hline *q = part(h, h->head++);
+    uint64_t v[2] = {
+        (uint64_t)((pg << 16) | off) | ((uint64_t)text_len << 32),
+        (uint64_t)ncells | ((uint64_t)wide << 16) | ((uint64_t)attr_len << 32) |
+            ((uint64_t)flags << 48) | ((uint64_t)wbyte << 56),
+    };
+    memcpy(q, v, sizeof(v));
+    h->page_used[pg] = off + text_len + attr_len;
+    h->page_parts[pg]++;
+    h->all_blank = false;
+    if (WSAP_VTCORE_EXPECT(count_now, 0)) {
+        h->counted_rows += r;
+        h->rows_id++;
+    }
+}
+
+static inline bool push_closed_fast(struct hist *restrict h, const struct cell *restrict cells, int len)
+{
     uint32_t pg = h->cur_page;
-    if (pg >= h->npages || h->page_used[pg] + (uint32_t)len + RUN_MAX > HIST_PAGE_USABLE ||
-        !h->ring || h->head - h->tail > h->ring_mask)
+    bool full = h->lines >= h->line_limit;
+    if (WSAP_VTCORE_EXPECT(pg >= h->npages || !h->ring ||
+                           (!full && h->head - h->tail > h->ring_mask), 0))
         return false;
     uint32_t off = h->page_used[pg];
     uint8_t *dst = h->pages[pg] + off;
-    if (narrow_uniform_prefix(cells, len, dst) != len)
-        return false;
-    struct pen_attr pen = { cells[0].fg, cells[0].bg, (uint16_t)(cells[0].flags & STYLE_FLAGS),
-                            cells[0].pad };
-    uint32_t attr = 0;
-    if (!pen_attr_is_default(&pen)) {
-        struct pen_attr base = pen_attr_default();
-        attr = (uint32_t)(emit_run(dst + len, &base, &pen, (uint32_t)len) - (dst + len));
+    const struct cell *c0 = &cells[0];
+
+    if (WSAP_VTCORE_LIKELY(!(c0->flags & SHAPE_FLAGS) && c0->c - 0x20u < 0x60u)) {
+        if (WSAP_VTCORE_EXPECT(off + (uint32_t)len + RUN_MAX > HIST_PAGE_USABLE, 0))
+            return false;
+        int k = narrow_uniform_prefix(cells, len, dst);
+        if (k == len) {
+            struct pen_attr pen = {
+                c0->fg, c0->bg, (uint16_t)(c0->flags & STYLE_FLAGS), c0->pad,
+            };
+            uint32_t attr = 0;
+            if (!pen_attr_is_default(&pen)) {
+                struct pen_attr base = pen_attr_default();
+                attr = (uint32_t)(emit_run(dst + len, &base, &pen, (uint32_t)len) - (dst + len));
+            }
+            commit_closed_part(h, pg, off, (uint32_t)len, (uint16_t)len, 0, (uint16_t)attr,
+                               (uint8_t)(HLINE_NARROW | (pen.link ? HLINE_HAS_LINK : 0)));
+            return true;
+        }
+        /* Keep dst[0..k-1] and finish ASCII + runs in a single fused pass straight into the page. */
+        if (k <= 0 || (cells[k].flags & SHAPE_FLAGS) || cells[k].c - 0x20u >= 0x60u) {
+            if (k > 0 && !(cells[k].flags & SHAPE_FLAGS) &&
+                cells[k].c >= 0x80u && cells[k].c < 0x10000u && (cells[k].c & 0xF800u) != 0xD800u &&
+                cells[k].fg == c0->fg && cells[k].bg == c0->bg &&
+                cells[k].flags == c0->flags && cells[k].pad == c0->pad &&
+                off + (uint32_t)k + (uint32_t)(len - k) * 3u + RUN_MAX + 4u <= HIST_PAGE_USABLE) {
+                uint32_t ub = 0;
+                bool unarrow = false;
+                if (uniform_bmp_prefix(cells + k, len - k, dst + k, &ub, &unarrow) == len - k) {
+                    uint32_t tlen = (uint32_t)k + ub;
+                    struct pen_attr pen = {
+                        c0->fg, c0->bg, (uint16_t)(c0->flags & STYLE_FLAGS), c0->pad,
+                    };
+                    uint32_t attr = 0;
+                    if (!pen_attr_is_default(&pen)) {
+                        struct pen_attr base = pen_attr_default();
+                        attr = (uint32_t)(emit_run(dst + tlen, &base, &pen, (uint32_t)len) - (dst + tlen));
+                    }
+                    commit_closed_part(h, pg, off, tlen, (uint16_t)len, 0, (uint16_t)attr,
+                                       (uint8_t)((unarrow ? HLINE_NARROW : 0) |
+                                                 (pen.link ? HLINE_HAS_LINK : 0)));
+                    return true;
+                }
+            }
+            return false;
+        }
+        size_t max_runs = (size_t)(len - k + 2) * RUN_MAX;
+        if (off + (size_t)len + max_runs > HIST_PAGE_USABLE)
+            return false;
+
+        uint32_t bfg = WSAP_VTCORE_COLOR_FG, bbg = WSAP_VTCORE_COLOR_BG, bsl = 0;
+        uint32_t pfg = c0->fg, pbg = c0->bg;
+        uint32_t psl = (uint32_t)(c0->flags & STYLE_FLAGS) | ((uint32_t)c0->pad << 16);
+        uint32_t count = (uint32_t)k;
+        uint32_t links = c0->pad;
+        uint8_t *rp_start = dst + len, *rp = rp_start;
+        int i = k;
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+        const uint32x4_t v_20 = vdupq_n_u32(0x20u);
+        const uint32x4_t v_60 = vdupq_n_u32(0x60u);
+        const uint32x4_t v_shape = vdupq_n_u32(SHAPE_FLAGS);
+        while (i + 4 <= len) {
+            uint32x4x4_t v = vld4q_u32((const uint32_t *)(const void *)(cells + i));
+            uint32x4_t bad = vorrq_u32(vcgeq_u32(vsubq_u32(v.val[0], v_20), v_60),
+                                       vandq_u32(v.val[3], v_shape));
+            if (WSAP_VTCORE_EXPECT(vmaxvq_u32(bad) != 0, 0))
+                return false;
+            uint16x4_t h16 = vmovn_u32(v.val[0]);
+            uint32_t packed = vget_lane_u32(
+                vreinterpret_u32_u8(vmovn_u16(vcombine_u16(h16, h16))), 0);
+            put_u32(dst + i, packed);
+
+            uint32x4_t dfg = veorq_u32(v.val[1], vdupq_n_u32(pfg));
+            uint32x4_t dbg = veorq_u32(v.val[2], vdupq_n_u32(pbg));
+            uint32x4_t dsl = veorq_u32(v.val[3], vdupq_n_u32(psl));
+            if (vmaxvq_u32(vorrq_u32(vorrq_u32(dfg, dbg), dsl)) == 0) {
+                count += 4;
+                i += 4;
+                continue;
+            }
+            if (WSAP_VTCORE_LIKELY(pbg == bbg && psl == bsl && count < 0x80 &&
+                                   vmaxvq_u32(vorrq_u32(dbg, dsl)) == 0)) {
+                uint32_t f0 = vgetq_lane_u32(v.val[1], 0);
+                uint32_t f1 = vgetq_lane_u32(v.val[1], 1);
+                uint32_t f2 = vgetq_lane_u32(v.val[1], 2);
+                uint32_t f3 = vgetq_lane_u32(v.val[1], 3);
+                if (WSAP_VTCORE_LIKELY(f0 != pfg && f1 != f0 && f2 != f1 && f3 != f2)) {
+                    uint32_t has_fg = pfg != bfg;
+                    rp[0] = (uint8_t)has_fg;
+                    rp[1] = (uint8_t)count;
+                    put_u32(rp + 2, pfg);
+                    rp += 2 + has_fg * 4;
+                    uint64_t r0 = UINT64_C(0x0101) | ((uint64_t)f0 << 16);
+                    uint64_t r1 = UINT64_C(0x0101) | ((uint64_t)f1 << 16);
+                    uint64_t r2 = UINT64_C(0x0101) | ((uint64_t)f2 << 16);
+                    memcpy(rp,      &r0, 8);
+                    memcpy(rp + 6,  &r1, 8);
+                    memcpy(rp + 12, &r2, 8);
+                    rp += 18;
+                    bfg = f2;
+                    pfg = f3;
+                    count = 1;
+                    i += 4;
+                    continue;
+                }
+            }
+            for (int j = 0; j < 4; j++) {
+                const struct cell *c = &cells[i + j];
+                uint32_t sl = (uint32_t)(c->flags & STYLE_FLAGS) | ((uint32_t)c->pad << 16);
+                links |= c->pad;
+                if (((c->fg ^ pfg) | (c->bg ^ pbg) | (sl ^ psl)) != 0) {
+                    rp = emit_run_raw(rp, bfg, bbg, bsl, pfg, pbg, psl, count);
+                    bfg = pfg; bbg = pbg; bsl = psl;
+                    pfg = c->fg; pbg = c->bg; psl = sl;
+                    count = 0;
+                }
+                count++;
+            }
+            i += 4;
+        }
+#endif
+        for (; i < len; i++) {
+            const struct cell *c = &cells[i];
+            if (c->c - 0x20u >= 0x60u || (c->flags & SHAPE_FLAGS))
+                return false;
+            dst[i] = (uint8_t)c->c;
+            uint32_t sl = (uint32_t)(c->flags & STYLE_FLAGS) | ((uint32_t)c->pad << 16);
+            links |= c->pad;
+            if (((c->fg ^ pfg) | (c->bg ^ pbg) | (sl ^ psl)) != 0) {
+                rp = emit_run_raw(rp, bfg, bbg, bsl, pfg, pbg, psl, count);
+                bfg = pfg; bbg = pbg; bsl = psl;
+                pfg = c->fg; pbg = c->bg; psl = sl;
+                count = 0;
+            }
+            count++;
+        }
+        if (count && (pfg != WSAP_VTCORE_COLOR_FG || pbg != WSAP_VTCORE_COLOR_BG || psl != 0))
+            rp = emit_run_raw(rp, bfg, bbg, bsl, pfg, pbg, psl, count);
+        uint32_t attr = (uint32_t)(rp - rp_start);
+        commit_closed_part(h, pg, off, (uint32_t)len, (uint16_t)len, 0, (uint16_t)attr,
+                           (uint8_t)(HLINE_NARROW | (links ? HLINE_HAS_LINK : 0)));
+        return true;
     }
-    struct hline *q = part(h, h->head++);
-    *q = (struct hline){
-        .off = (pg << 16) | off, .text_len = (uint32_t)len, .cells = (uint32_t)len,
-        .attr_len = (uint16_t)attr,
-        .flags = (uint8_t)(HLINE_NARROW | (pen.link ? HLINE_HAS_LINK : 0)),
-        .wrap_rows = ROWS_UNKNOWN,
-    };
-    h->page_used[pg] = off + (uint32_t)len + attr;
-    h->page_parts[pg]++;
-    h->lines++;
-    h->all_blank = false;
-    if (h->wrap_cols)
-        count_closed(h, q, cheap_rows((uint64_t)len, 0, h->wrap_cols), q->flags);
-    return true;
+
+    if (!(c0->flags & SHAPE_FLAGS) &&
+        c0->c >= 0x80u && c0->c < 0x10000u && (c0->c & 0xF800u) != 0xD800u &&
+        off + (uint32_t)len * 3u + RUN_MAX + 4u <= HIST_PAGE_USABLE) {
+        uint32_t ub = 0;
+        bool unarrow = false;
+        if (uniform_bmp_prefix(cells, len, dst, &ub, &unarrow) == len) {
+            struct pen_attr pen = {
+                c0->fg, c0->bg, (uint16_t)(c0->flags & STYLE_FLAGS), c0->pad,
+            };
+            uint32_t attr = 0;
+            if (!pen_attr_is_default(&pen)) {
+                struct pen_attr base = pen_attr_default();
+                attr = (uint32_t)(emit_run(dst + ub, &base, &pen, (uint32_t)len) - (dst + ub));
+            }
+            commit_closed_part(h, pg, off, ub, (uint16_t)len, 0, (uint16_t)attr,
+                               (uint8_t)((unarrow ? HLINE_NARROW : 0) |
+                                         (pen.link ? HLINE_HAS_LINK : 0)));
+            return true;
+        }
+    }
+
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    if (c0->flags == CELL_WIDE && c0->pad == 0 &&
+        c0->fg == WSAP_VTCORE_COLOR_FG && c0->bg == WSAP_VTCORE_COLOR_BG &&
+        (len & 1) == 0 && off + (uint32_t)len * 2u <= HIST_PAGE_USABLE) {
+        if (uniform_cjk_prefix_neon(cells, len, dst) == len) {
+            commit_closed_part(h, pg, off, (uint32_t)len * 2u, (uint16_t)len,
+                               (uint16_t)(len >> 1), 0, HLINE_HAS_WIDE);
+            return true;
+        }
+    }
+#endif
+    return false;
 }
 
 static struct hline *begin_line(struct hist *h, size_t need)
@@ -1502,6 +2125,7 @@ static void close_part(struct hist *h, struct hline *p)
         p->attr_len = (uint16_t)h->runs.len;
         end += h->runs.len;
     }
+    part_append_wide_map(h, p, &end);
     h->page_used[pg] = end;
     p->flags &= (uint8_t)~HLINE_OPEN;
 }
@@ -1655,7 +2279,7 @@ void wsap_vtcore_hist_push_row(struct hist *h, const struct cell *cells, int len
             wsap_vtcore_hist_push_blank(h, 1);
             return;
         }
-        if (!wrapped && push_uniform_line(h, cells, len))
+        if (!wrapped && push_closed_fast(h, cells, len))
             return;
         if (!wrapped && push_line(h, cells, len, NULL, NULL, g))
             return;
@@ -1683,11 +2307,10 @@ void wsap_vtcore_hist_push_row(struct hist *h, const struct cell *cells, int len
         walk_advance(h);
 }
 
-void wsap_vtcore_hist_push_ascii(struct hist *h, const char *bytes, int n, const struct pen_attr *pen,
+static WSAP_VTCORE_NOINLINE void
+hist_push_ascii_slow(struct hist *h, const char *bytes, int n, const struct pen_attr *pen,
                      bool wrapped)
 {
-    if (!h->line_limit)
-        return;
     struct pen_attr def = pen_attr_default();
     if (!pen)
         pen = &def;
@@ -1697,35 +2320,30 @@ void wsap_vtcore_hist_push_ascii(struct hist *h, const char *bytes, int n, const
             wsap_vtcore_hist_push_blank(h, 1);
             return;
         }
-        if (!wrapped && h->lines >= h->line_limit)
-            evict_line(h);
-        uint32_t pg = h->cur_page;
-        if (!wrapped && pen_attr_is_default(pen) && pg < h->npages &&
-            h->page_used[pg] + (uint32_t)n <= HIST_PAGE_USABLE &&
-            h->ring && h->head - h->tail <= h->ring_mask) {
-            uint32_t off = h->page_used[pg];
-            bytes_copy_small(h->pages[pg] + off, bytes, n);
-            h->page_used[pg] = off + (uint32_t)n;
-            h->page_parts[pg]++;
-            struct hline *q = part(h, h->head++);
-            *q = (struct hline){
-                .off = (pg << 16) | off, .text_len = (uint32_t)n, .cells = (uint32_t)n,
-                .flags = HLINE_NARROW, .wrap_rows = ROWS_UNKNOWN,
-            };
-            h->lines++;
-            h->all_blank = false;
-            if (h->wrap_cols)
-                count_closed(h, q, rows_narrow((uint64_t)n, h->wrap_cols), q->flags);
+        if (!wrapped && (size_t)n + RUN_MAX * 3 <= HIST_PAGE_USABLE &&
+            push_line(h, NULL, n, bytes, pen, NULL))
             return;
-        }
-        if (!wrapped && n <= HIST_PAGE_USABLE / 2 && push_line(h, NULL, n, bytes, pen, NULL))
-            return;
-        p = begin_line(h, (size_t)(n < HIST_PAGE_USABLE / 2 ? n : 0) + RUN_MAX * 2);
+        size_t first_need = (size_t)n + RUN_MAX * 2 <= HIST_PAGE_USABLE
+                            ? (size_t)n + RUN_MAX * 2 : RUN_MAX * 2;
+        p = begin_line(h, first_need);
         if (!p)
             return;
     }
     while (n > 0) {
-        int chunk = n < HIST_PAGE_USABLE / 2 ? n : HIST_PAGE_USABLE / 2;
+        uint32_t max_part = HIST_PAGE_USABLE - RUN_MAX * 2;
+        if (max_part > HIST_MAX_PART_CELLS)
+            max_part = HIST_MAX_PART_CELLS;
+        int chunk = n;
+        if ((uint32_t)n > max_part) {
+            uint32_t start = p->off & 0xffff;
+            size_t overhead = h->runs.len + RUN_MAX * 2;
+            size_t used = start + p->text_len + overhead;
+            uint32_t byte_room = (overhead <= UINT16_MAX && used < HIST_PAGE_USABLE)
+                                 ? (uint32_t)(HIST_PAGE_USABLE - used) : 0;
+            uint32_t cell_room = HIST_MAX_PART_CELLS - p->cells;
+            uint32_t room = byte_room < cell_room ? byte_room : cell_room;
+            chunk = room > 0 ? (int)room : (int)max_part;
+        }
         p = open_room(h, p, (size_t)chunk, RUN_MAX, (uint32_t)chunk);
         if (!p || !runs_reserve(&h->runs, RUN_MAX * 2))
             return;
@@ -1741,6 +2359,65 @@ void wsap_vtcore_hist_push_ascii(struct hist *h, const char *bytes, int n, const
         wsap_vtcore_hist_close_open_line(h);
     else if (h->wrap_cols && h->walk_on)
         walk_advance(h);
+}
+
+void wsap_vtcore_hist_push_ascii(struct hist *h, const char *bytes, int n, const struct pen_attr *pen,
+                     bool wrapped)
+{
+    if (WSAP_VTCORE_EXPECT(!h->line_limit, 0))
+        return;
+    uint32_t pg = h->cur_page;
+    if (WSAP_VTCORE_EXPECT(!wrapped && n > 0 && (!pen || pen_attr_is_default(pen)) &&
+                           pg < h->npages && h->page_used[pg] + (uint32_t)n <= HIST_PAGE_USABLE &&
+                           h->ring && !hist_is_open(h), 1)) {
+        if (WSAP_VTCORE_EXPECT(h->lines >= h->line_limit, 1)) {
+            if (WSAP_VTCORE_EXPECT(!h->cont_count && h->tail < h->head, 1)) {
+                const struct hline *f = part(h, h->tail);
+                if (WSAP_VTCORE_EXPECT(!(f->flags & HLINE_OPEN) &&
+                                       (f->wrap_rows != ROWS_UNKNOWN || !h->wrap_cols ||
+                                        h->base_id >= h->rows_id), 1)) {
+                    if (WSAP_VTCORE_EXPECT(h->wrap_cols && h->base_id < h->rows_id, 0))
+                        h->counted_rows -= f->wrap_rows;
+                    if (WSAP_VTCORE_EXPECT(f->off != NO_TEXT, 1))
+                        page_drop_ref(h, f->off >> 16);
+                    h->tail++;
+                    h->base_id++;
+                    if (h->rows_id < h->base_id)
+                        h->rows_id = h->base_id;
+                    uint32_t off = h->page_used[pg];
+                    bytes_copy_small(h->pages[pg] + off, bytes, n);
+                    h->page_used[pg] = off + (uint32_t)n;
+                    h->page_parts[pg]++;
+                    uint32_t r = h->wrap_cols ? rows_narrow((uint64_t)n, h->wrap_cols) : ROWS_UNKNOWN;
+                    part_put_narrow_rows(part(h, h->head++), (pg << 16) | off, (uint32_t)n, r);
+                    h->all_blank = false;
+                    if (WSAP_VTCORE_EXPECT(h->wrap_cols && h->rows_id == hist_end_id(h) - 1, 0)) {
+                        h->counted_rows += r;
+                        h->rows_id++;
+                    }
+                    return;
+                }
+            }
+            goto slow;
+        }
+        if (WSAP_VTCORE_EXPECT(h->head - h->tail <= h->ring_mask, 1)) {
+            uint32_t off = h->page_used[pg];
+            bytes_copy_small(h->pages[pg] + off, bytes, n);
+            h->page_used[pg] = off + (uint32_t)n;
+            h->page_parts[pg]++;
+            uint32_t r = h->wrap_cols ? rows_narrow((uint64_t)n, h->wrap_cols) : ROWS_UNKNOWN;
+            part_put_narrow_rows(part(h, h->head++), (pg << 16) | off, (uint32_t)n, r);
+            h->lines++;
+            h->all_blank = false;
+            if (WSAP_VTCORE_EXPECT(h->wrap_cols && h->rows_id == hist_end_id(h) - 1, 0)) {
+                h->counted_rows += r;
+                h->rows_id++;
+            }
+            return;
+        }
+    }
+slow:
+    hist_push_ascii_slow(h, bytes, n, pen, wrapped);
 }
 
 static void text_row_readd(struct hist *h, const struct text_row *row)
@@ -1761,6 +2438,28 @@ void wsap_vtcore_hist_push_text(struct hist *h, const struct text_row *row, bool
     if (!h->line_limit)
         return;
     const struct hist_runs *rr = &row->runs;
+    if (WSAP_VTCORE_EXPECT(!wrapped && row->cells > 0 && row->wide == 0 &&
+                           pen_attr_is_default(&row->start) && !hist_is_open(h), 1)) {
+        uint32_t pg = h->cur_page;
+        uint32_t need = (uint32_t)row->text_len + rr->len + RUN_MAX;
+        bool full = h->lines >= h->line_limit;
+        if (WSAP_VTCORE_LIKELY(pg < h->npages && h->page_used[pg] + need <= HIST_PAGE_USABLE &&
+                               h->ring && (full || h->head - h->tail <= h->ring_mask))) {
+            uint32_t off = h->page_used[pg];
+            uint8_t *dst = h->pages[pg] + off;
+            bytes_copy_small(dst, (const char *)row->text, row->text_len);
+            uint8_t *ap = dst + row->text_len;
+            if (rr->len)
+                bytes_copy_small(ap, (const char *)rr->data, (int)rr->len);
+            uint8_t *end = ap + rr->len;
+            if (rr->count && !pen_attr_is_default(&rr->pen))
+                end = emit_run_raw(end, rr->base.fg, rr->base.bg, pen_sl(&rr->base),
+                                   rr->pen.fg, rr->pen.bg, pen_sl(&rr->pen), rr->count);
+            commit_closed_part(h, pg, off, row->text_len, row->cells, 0,
+                               (uint16_t)(end - ap), row->flags);
+            return;
+        }
+    }
     struct hline *p = open_part(h);
     size_t runs_need = (size_t)rr->len * RUN_MAX / 2 + 2 * RUN_MAX;
     if (!p) {
@@ -1792,7 +2491,9 @@ void wsap_vtcore_hist_push_text(struct hist *h, const struct text_row *row, bool
                 .flags = row->flags,
                 .wrap_rows = ROWS_UNKNOWN,
             };
-            h->page_used[pg] = (uint32_t)(end - h->pages[pg]);
+            uint32_t end_off = (uint32_t)(end - h->pages[pg]);
+            part_append_wide_map(h, q, &end_off);
+            h->page_used[pg] = end_off;
             h->page_parts[pg]++;
             h->lines++;
             h->all_blank = false;
@@ -1986,53 +2687,97 @@ static inline int lf_rows(struct hist *restrict h, const uint16_t *restrict ends
     if (wsap_vtcore_use_avx2())
         return lf_rows_avx2(h, ends, i, stop, cols, term, state);
 #endif
-#if defined(__aarch64__)
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
     struct hline *restrict ring = h->ring;
     struct hist_block *restrict blocks = h->blocks;
     uint32_t mask = h->ring_mask;
     uint64_t head = state->head, rows = state->rows;
     uint32_t text_count = state->text_count;
     uint32_t pg = state->pg, base = state->base;
+    uint64_t epoch = h->index_epoch;
+    uint16_t wrap_cols = h->wrap_cols;
     uint32_t recip = (uint32_t)(UINT64_C(0x100000000) / cols + 1);
-    uint32_t block_rows = 0, block_refs = 0;
-    for (; i + 4 <= stop && (head & mask) + 4 <= mask + 1; i += 4, head += 4) {
-        uint32_t nr = 4, refs;
-        struct hline *dst = ring + (head & mask);
-        uint32x4_t start = vmovl_u16(vld1_u16(ends + i));
-        uint32x4_t end = vmovl_u16(vld1_u16(ends + i + 1));
-        uint32x4_t lens = vsubq_u32(vsubq_u32(end, start), vdupq_n_u32(term));
-        uint32x4_t empty = vceqq_u32(lens, vdupq_n_u32(0));
-        refs = 4 - vaddvq_u32(vshrq_n_u32(empty, 31));
-        uint32x4_t offsets = vorrq_u32(vaddq_u32(start, vdupq_n_u32(base)), empty);
-        uint32x4_t rs = vdupq_n_u32(1);
-        if (cols == 1) rs = vmaxq_u32(lens, rs);
-        else if (vmaxvq_u32(lens) > cols) {
-            uint32x4_t num = vqsubq_u32(lens, vdupq_n_u32(1));
-            uint32x2_t lo = vshrn_n_u64(vmull_n_u32(vget_low_u32(num), recip), 32);
-            uint32x2_t hi = vshrn_n_u64(vmull_n_u32(vget_high_u32(num), recip), 32);
-            rs = vaddq_u32(vcombine_u32(lo, hi), rs);
-        }
-        nr = vaddvq_u32(rs);
-        uint32x4_t tags = vorrq_u32(vshlq_n_u32(vminq_u32(rs, vdupq_n_u32(255)), 24),
-                                   vdupq_n_u32(HLINE_NARROW << 16));
-        uint64x2_t a = vreinterpretq_u64_u32(vzip1q_u32(offsets, lens));
-        uint64x2_t b = vreinterpretq_u64_u32(vzip2q_u32(offsets, lens));
-        uint64x2_t c = vreinterpretq_u64_u32(vzip1q_u32(lens, tags));
-        uint64x2_t d = vreinterpretq_u64_u32(vzip2q_u32(lens, tags));
-        vst1q_u64((uint64_t *)(void *)(dst + 0), vzip1q_u64(a, c));
-        vst1q_u64((uint64_t *)(void *)(dst + 1), vzip2q_u64(a, c));
-        vst1q_u64((uint64_t *)(void *)(dst + 2), vzip1q_u64(b, d));
-        vst1q_u64((uint64_t *)(void *)(dst + 3), vzip2q_u64(b, d));
-        text_count += refs;
-        rows += nr - 4;
-        block_rows += nr;
-        block_refs += refs;
-        if ((head & 15) == 12) {
-            blocks[(head & mask) / 16] = (struct hist_block){
-                .seq = head - 12 + 1, .epoch = h->index_epoch,
-                .page = pg, .refs = block_refs, .rows = block_rows, .cols = h->wrap_cols,
+    const uint16x8_t vterm16 = vdupq_n_u16((uint16_t)term);
+    const uint32x4_t vbase = vdupq_n_u32(base);
+    const uint32x4_t vzero = vdupq_n_u32(0);
+    const uint32x4_t vone = vdupq_n_u32(1);
+    const uint32x4_t v255 = vdupq_n_u32(255);
+    const uint32x4_t v_narrow_flag = vdupq_n_u32(HLINE_NARROW << 16);
+    const uint32x4_t v_default_tags = vdupq_n_u32((1u << 24) | (HLINE_NARROW << 16));
+    if ((head & 15) == 0) {
+        for (; i + 16 <= stop && (head & mask) + 16 <= mask + 1; i += 16, head += 16) {
+            struct hline *dst = ring + (head & mask);
+            uint16x8_t s01 = vld1q_u16(ends + i);
+            uint16x8_t e01 = vld1q_u16(ends + i + 1);
+            uint16x8_t s23 = vld1q_u16(ends + i + 8);
+            uint16x8_t e23 = vld1q_u16(ends + i + 9);
+            uint16x8_t l01 = vsubq_u16(vsubq_u16(e01, s01), vterm16);
+            uint16x8_t l23 = vsubq_u16(vsubq_u16(e23, s23), vterm16);
+
+            if (WSAP_VTCORE_LIKELY(vmaxvq_u16(vmaxq_u16(l01, l23)) <= cols)) {
+                uint32x4_t st0 = vmovl_u16(vget_low_u16(s01));
+                uint32x4_t ln0 = vmovl_u16(vget_low_u16(l01));
+                uint32x4_t st1 = vmovl_u16(vget_high_u16(s01));
+                uint32x4_t ln1 = vmovl_u16(vget_high_u16(l01));
+                uint32x4_t st2 = vmovl_u16(vget_low_u16(s23));
+                uint32x4_t ln2 = vmovl_u16(vget_low_u16(l23));
+                uint32x4_t st3 = vmovl_u16(vget_high_u16(s23));
+                uint32x4_t ln3 = vmovl_u16(vget_high_u16(l23));
+                uint32x4_t e0 = vceqq_u32(ln0, vzero);
+                uint32x4_t e1 = vceqq_u32(ln1, vzero);
+                uint32x4_t e2 = vceqq_u32(ln2, vzero);
+                uint32x4_t e3 = vceqq_u32(ln3, vzero);
+                uint32x4x4_t p0 = {{ vorrq_u32(vaddq_u32(st0, vbase), e0), ln0, ln0, v_default_tags }};
+                uint32x4x4_t p1 = {{ vorrq_u32(vaddq_u32(st1, vbase), e1), ln1, ln1, v_default_tags }};
+                uint32x4x4_t p2 = {{ vorrq_u32(vaddq_u32(st2, vbase), e2), ln2, ln2, v_default_tags }};
+                uint32x4x4_t p3 = {{ vorrq_u32(vaddq_u32(st3, vbase), e3), ln3, ln3, v_default_tags }};
+                vst4q_u32((uint32_t *)(void *)(dst + 0), p0);
+                vst4q_u32((uint32_t *)(void *)(dst + 4), p1);
+                vst4q_u32((uint32_t *)(void *)(dst + 8), p2);
+                vst4q_u32((uint32_t *)(void *)(dst + 12), p3);
+                uint32x4_t esum = vaddq_u32(vaddq_u32(e0, e1), vaddq_u32(e2, e3));
+                uint32_t blk_refs = 16u + (uint32_t)vaddvq_s32(vreinterpretq_s32_u32(esum));
+                text_count += blk_refs;
+                blocks[(head & mask) / 16] = (struct hist_block){
+                    .seq = head + 1, .epoch = epoch,
+                    .page = pg, .refs = blk_refs, .rows = 16, .cols = wrap_cols,
+                };
+                continue;
+            }
+
+            uint32x4_t sts[4] = {
+                vmovl_u16(vget_low_u16(s01)), vmovl_u16(vget_high_u16(s01)),
+                vmovl_u16(vget_low_u16(s23)), vmovl_u16(vget_high_u16(s23)),
             };
-            block_rows = block_refs = 0;
+            uint32x4_t lns[4] = {
+                vmovl_u16(vget_low_u16(l01)), vmovl_u16(vget_high_u16(l01)),
+                vmovl_u16(vget_low_u16(l23)), vmovl_u16(vget_high_u16(l23)),
+            };
+            uint32_t blk_refs = 0, blk_rows = 0;
+            for (int q = 0; q < 4; q++) {
+                uint32x4_t empty = vceqq_u32(lns[q], vzero);
+                blk_refs += 4u - vaddvq_u32(vshrq_n_u32(empty, 31));
+                uint32x4_t offsets = vorrq_u32(vaddq_u32(sts[q], vbase), empty);
+                uint32x4_t rs = vone;
+                if (cols == 1) {
+                    rs = vmaxq_u32(lns[q], vone);
+                } else if (vmaxvq_u32(lns[q]) > cols) {
+                    uint32x4_t num = vqsubq_u32(lns[q], vone);
+                    uint32x2_t lo = vshrn_n_u64(vmull_n_u32(vget_low_u32(num), recip), 32);
+                    uint32x2_t hi = vshrn_n_u64(vmull_n_u32(vget_high_u32(num), recip), 32);
+                    rs = vaddq_u32(vcombine_u32(lo, hi), vone);
+                }
+                blk_rows += vaddvq_u32(rs);
+                uint32x4_t tags = vorrq_u32(vshlq_n_u32(vminq_u32(rs, v255), 24), v_narrow_flag);
+                uint32x4x4_t parts = {{ offsets, lns[q], lns[q], tags }};
+                vst4q_u32((uint32_t *)(void *)(dst + q * 4), parts);
+            }
+            text_count += blk_refs;
+            rows += blk_rows - 16;
+            blocks[(head & mask) / 16] = (struct hist_block){
+                .seq = head + 1, .epoch = epoch,
+                .page = pg, .refs = blk_refs, .rows = blk_rows, .cols = wrap_cols,
+            };
         }
     }
     state->head = head;
@@ -2163,6 +2908,291 @@ void wsap_vtcore_hist_push_ascii_lf(struct hist *restrict h, const char *restric
         if (count_rows) {
             h->counted_rows += state.rows;
             h->rows_id += n;
+        }
+    }
+}
+
+WSAP_VTCORE_NOINLINE
+void wsap_vtcore_hist_push_utf8_lines(struct hist *restrict h, const uint8_t *restrict data,
+                                      const struct hist_utf8_line *restrict lines, int count,
+                                      int cols)
+{
+    if (!h->line_limit || count <= 0)
+        return;
+    int i = 0;
+    if (hist_is_open(h)) {
+        const struct hist_utf8_line *l0 = &lines[0];
+        struct text_row tr = {
+            .text = (uint8_t *)(uintptr_t)(data + l0->off),
+            .text_len = l0->text_len,
+            .cells = l0->cells,
+            .wide = l0->wide,
+            .start = pen_attr_default(),
+            .flags = l0->flags,
+            .runs = {
+                .count = (uint32_t)(l0->cells - l0->wide),
+                .base = pen_attr_default(),
+                .pen = pen_attr_default(),
+            },
+        };
+        wsap_vtcore_hist_push_text(h, &tr, false);
+        i++;
+    }
+    bool single_row = !h->wrap_cols || h->wrap_cols >= (uint16_t)cols;
+    while (i < count) {
+        int stop = count - i > (int)h->line_limit ? i + (int)h->line_limit : count;
+        if (page_for(h, lines[i].text_len) < 0)
+            return;
+        uint32_t pg = h->cur_page;
+        uint32_t room = HIST_PAGE_USABLE - h->page_used[pg];
+        uint32_t base_src = lines[i].off;
+        uint32_t total_span = (lines[stop - 1].off + lines[stop - 1].text_len) - base_src;
+        if (total_span > room) {
+            int lo = i + 1, hi = stop;
+            while (lo < hi) {
+                int mid = lo + (hi - lo + 1) / 2;
+                uint32_t sp = (lines[mid - 1].off + lines[mid - 1].text_len) - base_src;
+                if (sp <= room)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            stop = lo;
+            total_span = (lines[stop - 1].off + lines[stop - 1].text_len) - base_src;
+        }
+        uint32_t n = (uint32_t)(stop - i);
+        evict_for(h, n);
+        if (!ring_fit(h, n))
+            return;
+        bool count_rows = h->wrap_cols && h->rows_id == hist_end_id(h);
+        uint32_t off = h->page_used[pg];
+        uint32_t base = (pg << 16) + off - base_src;
+        if (total_span)
+            memcpy(h->pages[pg] + off, data + base_src, total_span);
+        struct hline *restrict ring = h->ring;
+        uint32_t mask = h->ring_mask;
+        uint64_t head = h->head;
+        uint32_t text_count = 0;
+        uint64_t epoch = h->index_epoch;
+        uint16_t wrap_cols = h->wrap_cols;
+
+        if (WSAP_VTCORE_LIKELY(single_row)) {
+            while (i < stop) {
+                uint64_t head0 = head;
+                int chunk_end = i + (int)(16 - (head0 & 15));
+                if (chunk_end > stop)
+                    chunk_end = stop;
+                uint32_t blk_refs = 0;
+                uint32_t blk_n = (uint32_t)(chunk_end - i);
+                for (; i < chunk_end; i++, head++) {
+                    const struct hist_utf8_line *l = &lines[i];
+                    struct hline *dst = ring + (head & mask);
+                    if (WSAP_VTCORE_EXPECT(l->text_len == 0, 0)) {
+                        *dst = HLINE_BLANK;
+                    } else {
+                        uint64_t v[2] = {
+                            (uint64_t)(base + l->off) | ((uint64_t)l->text_len << 32),
+                            (uint64_t)l->cells | ((uint64_t)l->wide << 16) |
+                                ((uint64_t)l->flags << 48) | (UINT64_C(1) << 56),
+                        };
+                        memcpy(dst, v, sizeof(v));
+                        blk_refs++;
+                    }
+                }
+                text_count += blk_refs;
+                uint64_t next_seq = (head & 15) == 0 ? head - 15 : head | (UINT64_C(1) << 63);
+                struct hist_block *b = &h->blocks[(head0 & mask) / 16];
+                if ((head0 & 15) == 0) {
+                    *b = (struct hist_block){
+                        .seq = next_seq,
+                        .epoch = epoch,
+                        .page = pg,
+                        .refs = blk_refs,
+                        .rows = blk_n,
+                        .cols = wrap_cols,
+                    };
+                } else if (b->seq == (head0 | (UINT64_C(1) << 63)) &&
+                           b->epoch == epoch && b->page == pg && b->cols == wrap_cols) {
+                    b->refs += blk_refs;
+                    b->rows += blk_n;
+                    b->seq = next_seq;
+                }
+            }
+            h->head = head;
+            h->page_used[pg] = off + (text_count ? total_span : 0);
+            h->page_parts[pg] += text_count;
+            h->lines += n;
+            if (text_count)
+                h->all_blank = false;
+            if (count_rows) {
+                h->counted_rows += n;
+                h->rows_id += n;
+            }
+        } else {
+            uint64_t head_start = head;
+            for (; i < stop; i++, head++) {
+                const struct hist_utf8_line *l = &lines[i];
+                struct hline *dst = ring + (head & mask);
+                if (l->text_len == 0) {
+                    *dst = HLINE_BLANK;
+                } else {
+                    *dst = (struct hline){
+                        .off = base + l->off,
+                        .text_len = l->text_len,
+                        .cells = l->cells,
+                        .wide = l->wide,
+                        .attr_len = 0,
+                        .flags = l->flags,
+                        .wrap_rows = ROWS_UNKNOWN,
+                    };
+                    text_count++;
+                }
+            }
+            h->head = head;
+            h->page_used[pg] = off + (text_count ? total_span : 0);
+            h->page_parts[pg] += text_count;
+            h->lines += n;
+            if (text_count)
+                h->all_blank = false;
+            if (count_rows) {
+                for (uint64_t s = head_start; s < head; s++) {
+                    struct hline *q = part(h, s);
+                    count_closed(h, q, cheap_rows(q->cells, q->wide, h->wrap_cols), q->flags);
+                }
+            }
+        }
+    }
+}
+
+WSAP_VTCORE_NOINLINE
+void wsap_vtcore_hist_push_text_batch(struct hist *restrict h,
+                                      const struct text_row *const *restrict rows,
+                                      int count, int cols)
+{
+    if (!h->line_limit || count <= 0)
+        return;
+    int i = 0;
+    if (hist_is_open(h)) {
+        wsap_vtcore_hist_push_text(h, rows[0], false);
+        i++;
+    }
+    bool single_row = !h->wrap_cols || h->wrap_cols >= (uint16_t)cols;
+    while (i < count) {
+        int max_n = count - i > (int)h->line_limit ? (int)h->line_limit : count - i;
+        if (page_for(h, rows[i]->text_len) < 0)
+            return;
+        uint32_t pg = h->cur_page;
+        uint32_t room = HIST_PAGE_USABLE - h->page_used[pg];
+        uint32_t span = 0;
+        int stop = i;
+        while (stop < i + max_n && span + rows[stop]->text_len <= room) {
+            span += rows[stop]->text_len;
+            stop++;
+        }
+        if (stop == i)
+            return;
+        uint32_t n = (uint32_t)(stop - i);
+        evict_for(h, n);
+        if (!ring_fit(h, n))
+            return;
+        bool count_rows = h->wrap_cols && h->rows_id == hist_end_id(h);
+        uint32_t off = h->page_used[pg];
+        uint8_t *page = h->pages[pg];
+        struct hline *restrict ring = h->ring;
+        uint32_t mask = h->ring_mask;
+        uint64_t head = h->head;
+        uint32_t text_count = 0;
+        uint64_t epoch = h->index_epoch;
+        uint16_t wrap_cols = h->wrap_cols;
+
+        if (WSAP_VTCORE_LIKELY(single_row)) {
+            while (i < stop) {
+                uint64_t head0 = head;
+                int chunk_end = i + (int)(16 - (head0 & 15));
+                if (chunk_end > stop)
+                    chunk_end = stop;
+                uint32_t blk_refs = 0;
+                uint32_t blk_n = (uint32_t)(chunk_end - i);
+                for (; i < chunk_end; i++, head++) {
+                    const struct text_row *tr = rows[i];
+                    struct hline *dst = ring + (head & mask);
+                    if (WSAP_VTCORE_EXPECT(tr->cells == 0, 0)) {
+                        *dst = HLINE_BLANK;
+                    } else {
+                        bytes_copy_small(page + off, (const char *)tr->text, (int)tr->text_len);
+                        uint64_t v[2] = {
+                            (uint64_t)((pg << 16) | off) | ((uint64_t)tr->text_len << 32),
+                            (uint64_t)tr->cells | ((uint64_t)tr->wide << 16) |
+                                ((uint64_t)tr->flags << 48) | (UINT64_C(1) << 56),
+                        };
+                        memcpy(dst, v, sizeof(v));
+                        off += tr->text_len;
+                        blk_refs++;
+                    }
+                }
+                text_count += blk_refs;
+                uint64_t next_seq = (head & 15) == 0 ? head - 15 : head | (UINT64_C(1) << 63);
+                struct hist_block *b = &h->blocks[(head0 & mask) / 16];
+                if ((head0 & 15) == 0) {
+                    *b = (struct hist_block){
+                        .seq = next_seq,
+                        .epoch = epoch,
+                        .page = pg,
+                        .refs = blk_refs,
+                        .rows = blk_n,
+                        .cols = wrap_cols,
+                    };
+                } else if (b->seq == (head0 | (UINT64_C(1) << 63)) &&
+                           b->epoch == epoch && b->page == pg && b->cols == wrap_cols) {
+                    b->refs += blk_refs;
+                    b->rows += blk_n;
+                    b->seq = next_seq;
+                }
+            }
+            h->head = head;
+            h->page_used[pg] = off;
+            h->page_parts[pg] += text_count;
+            h->lines += n;
+            if (text_count)
+                h->all_blank = false;
+            if (count_rows) {
+                h->counted_rows += n;
+                h->rows_id += n;
+            }
+        } else {
+            uint64_t head_start = head;
+            for (; i < stop; i++, head++) {
+                const struct text_row *tr = rows[i];
+                struct hline *dst = ring + (head & mask);
+                if (tr->cells == 0) {
+                    *dst = HLINE_BLANK;
+                } else {
+                    bytes_copy_small(page + off, (const char *)tr->text, (int)tr->text_len);
+                    *dst = (struct hline){
+                        .off = (pg << 16) | off,
+                        .text_len = tr->text_len,
+                        .cells = tr->cells,
+                        .wide = tr->wide,
+                        .attr_len = 0,
+                        .flags = tr->flags,
+                        .wrap_rows = ROWS_UNKNOWN,
+                    };
+                    off += tr->text_len;
+                    text_count++;
+                }
+            }
+            h->head = head;
+            h->page_used[pg] = off;
+            h->page_parts[pg] += text_count;
+            h->lines += n;
+            if (text_count)
+                h->all_blank = false;
+            if (count_rows) {
+                for (uint64_t s = head_start; s < head; s++) {
+                    struct hline *q = part(h, s);
+                    count_closed(h, q, cheap_rows(q->cells, q->wide, h->wrap_cols), q->flags);
+                }
+            }
         }
     }
 }
@@ -2692,7 +3722,7 @@ uint8_t wsap_vtcore_hist_line_flags(const struct hist *h, uint64_t id)
 /* A UTF-8 lead byte contributes one cell. A wide or emoji prefix supplies
  * the second cell, and a text prefix supplies none. Stop before a cluster,
  * since its encoded length and its display width are independent. */
-#if defined(WSAP_VTCORE_KERNEL_AVX512) || defined(WSAP_VTCORE_KERNEL_AVX2) || defined(__aarch64__)
+#if defined(WSAP_VTCORE_KERNEL_AVX512) || defined(WSAP_VTCORE_KERNEL_AVX2)
 WSAP_VTCORE_TARGET_AVX2
 static inline void walk_cells(uint64_t lead, uint64_t wide, uint64_t stop, uint32_t cols,
                               uint32_t *col, uint32_t *rows)
@@ -2772,20 +3802,109 @@ static const uint8_t *walk_avx2(const uint8_t *s, const uint8_t *end, uint32_t c
 }
 #endif
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+static inline WSAP_VTCORE_ALWAYS_INLINE void
+walk_chunk_neon(uint8x16_t v, uint8x16_t l, uint8x16_t c, uint32_t n, uint32_t cols,
+                uint32_t *colp, uint32_t *rowsp)
+{
+    uint32_t col = *colp;
+    if (WSAP_VTCORE_LIKELY(col + n < cols)) {
+        *colp = col + n;
+        return;
+    }
+    uint8x16_t w = vandq_u8(vcgeq_u8(v, vdupq_n_u8(PREFIX_WIDE)), l);
+    if (vmaxvq_u8(w) == 0) {
+        uint32_t sum = col + n;
+        if (sum > cols) {
+            uint32_t wraps = (sum - 1) / cols;
+            *rowsp += wraps;
+            *colp = sum - wraps * cols;
+        } else {
+            *colp = sum;
+        }
+        return;
+    }
+    uint8x16_t zero = vdupq_n_u8(0);
+    uint8x16_t s = vaddq_u8(c, vextq_u8(zero, c, 15));
+    s = vaddq_u8(s, vextq_u8(zero, s, 14));
+    s = vaddq_u8(s, vextq_u8(zero, s, 12));
+    s = vaddq_u8(s, vextq_u8(zero, s, 8));
+    uint8x16_t exc = vsubq_u8(s, c);
+    uint8x16_t wpos = vbslq_u8(w, exc, vdupq_n_u8(0xFF));
+    uint32_t edge = cols - col;
+    uint32_t rows = *rowsp;
+    while (edge <= n) {
+        if (edge && vmaxvq_u8(vceqq_u8(wpos, vdupq_n_u8((uint8_t)(edge - 1)))))
+            edge--;
+        if (edge == n)
+            break;
+        rows++;
+        edge += cols;
+    }
+    *colp = cols - (edge - n);
+    *rowsp = rows;
+}
+
 static const uint8_t *walk_neon(const uint8_t *s, const uint8_t *end, uint32_t cols,
                                  uint32_t *col, uint32_t *rows)
 {
+    const uint8x16_t v_cluster = vdupq_n_u8(PREFIX_CLUSTER);
+    const uint8x16_t v_text = vdupq_n_u8(PREFIX_TEXT);
+    const int8x16_t v_m65 = vdupq_n_s8(-65);
+
+    for (; end - s >= 64; s += 64) {
+        uint8x16_t v0 = vld1q_u8(s);
+        uint8x16_t v1 = vld1q_u8(s + 16);
+        uint8x16_t v2 = vld1q_u8(s + 32);
+        uint8x16_t v3 = vld1q_u8(s + 48);
+        uint8x16_t cl = vorrq_u8(
+            vorrq_u8(vceqq_u8(v0, v_cluster), vceqq_u8(v1, v_cluster)),
+            vorrq_u8(vceqq_u8(v2, v_cluster), vceqq_u8(v3, v_cluster)));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u8(cl) != 0, 0))
+            break;
+        uint8x16_t l0 = vbicq_u8(vcgtq_s8(vreinterpretq_s8_u8(v0), v_m65), vceqq_u8(v0, v_text));
+        uint8x16_t l1 = vbicq_u8(vcgtq_s8(vreinterpretq_s8_u8(v1), v_m65), vceqq_u8(v1, v_text));
+        uint8x16_t l2 = vbicq_u8(vcgtq_s8(vreinterpretq_s8_u8(v2), v_m65), vceqq_u8(v2, v_text));
+        uint8x16_t l3 = vbicq_u8(vcgtq_s8(vreinterpretq_s8_u8(v3), v_m65), vceqq_u8(v3, v_text));
+        uint8x16_t c0 = vshrq_n_u8(l0, 7), c1 = vshrq_n_u8(l1, 7);
+        uint8x16_t c2 = vshrq_n_u8(l2, 7), c3 = vshrq_n_u8(l3, 7);
+        uint8x16_t q = vpaddq_u8(vpaddq_u8(c0, c1), vpaddq_u8(c2, c3));
+        q = vpaddq_u8(q, q);
+        q = vpaddq_u8(q, q);
+        uint32_t counts = vgetq_lane_u32(vreinterpretq_u32_u8(q), 0);
+        uint32_t n0 = counts & 0xFFu;
+        uint32_t n1 = (counts >> 8) & 0xFFu;
+        uint32_t n2 = (counts >> 16) & 0xFFu;
+        uint32_t n3 = counts >> 24;
+        uint32_t total = n0 + n1 + n2 + n3;
+        if (*col + total < cols) {
+            *col += total;
+            continue;
+        }
+        walk_chunk_neon(v0, l0, c0, n0, cols, col, rows);
+        walk_chunk_neon(v1, l1, c1, n1, cols, col, rows);
+        walk_chunk_neon(v2, l2, c2, n2, cols, col, rows);
+        walk_chunk_neon(v3, l3, c3, n3, cols, col, rows);
+    }
     for (; end - s >= 16; s += 16) {
         uint8x16_t v = vld1q_u8(s);
-        uint32_t stop = wsap_vtcore_lane_bits(vceqq_u8(v, vdupq_n_u8(PREFIX_CLUSTER)));
-        uint32_t lead = wsap_vtcore_lane_bits(vbicq_u8(
-            vcgtq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(-65)),
-            vceqq_u8(v, vdupq_n_u8(PREFIX_TEXT))));
-        uint32_t wide = wsap_vtcore_lane_bits(vcgeq_u8(v, vdupq_n_u8(PREFIX_WIDE)));
-        walk_cells(lead, wide, stop, cols, col, rows);
-        if (stop)
-            return s + wsap_vtcore_ctz32(stop);
+        uint8x16_t cl = vceqq_u8(v, v_cluster);
+        uint8x16_t l = vbicq_u8(vcgtq_s8(vreinterpretq_s8_u8(v), v_m65), vceqq_u8(v, v_text));
+        if (WSAP_VTCORE_EXPECT(vmaxvq_u8(cl) != 0, 0)) {
+            uint32_t pos = (uint32_t)wsap_vtcore_ctz32(wsap_vtcore_lane_bits(cl));
+            if (pos > 0) {
+                static const uint8_t iota_arr[16] = {
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+                };
+                uint8x16_t keep = vcltq_u8(vld1q_u8(iota_arr), vdupq_n_u8((uint8_t)pos));
+                l = vandq_u8(l, keep);
+                uint8x16_t c = vshrq_n_u8(l, 7);
+                walk_chunk_neon(v, l, c, vaddvq_u8(c), cols, col, rows);
+            }
+            return s + pos;
+        }
+        uint8x16_t c = vshrq_n_u8(l, 7);
+        walk_chunk_neon(v, l, c, vaddvq_u8(c), cols, col, rows);
     }
     return s;
 }
@@ -2802,7 +3921,7 @@ static inline const uint8_t *walk_vectors(const uint8_t *s, const uint8_t *end, 
     if (end - s >= 32 && wsap_vtcore_use_avx2())
         return walk_avx2(s, end, cols, col, rows);
 #endif
-#if defined(__aarch64__)
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
     if (end - s >= 16)
         return walk_neon(s, end, cols, col, rows);
 #endif
@@ -2815,8 +3934,9 @@ static inline const uint8_t *walk_vectors(const uint8_t *s, const uint8_t *end, 
 
 /* The column after a glyph can equal cols. Defer the next wrap until
  * another glyph arrives, even across an encoded part boundary. */
-static inline void walk_text(const uint8_t *t, const uint8_t *end, uint32_t cols,
-                             uint32_t *colp, uint32_t *rowsp)
+static inline WSAP_VTCORE_ALWAYS_INLINE void
+walk_text(const uint8_t *t, const uint8_t *end, uint32_t cols,
+          uint32_t *colp, uint32_t *rowsp)
 {
     uint32_t col = *colp, rows = *rowsp;
     while (t < end) {
@@ -2850,9 +3970,41 @@ static inline void walk_text(const uint8_t *t, const uint8_t *end, uint32_t cols
     *rowsp = rows;
 }
 
+static inline WSAP_VTCORE_ALWAYS_INLINE uint32_t
+walk_wmap_one(const uint8_t *wmap, uint32_t total, uint32_t cols)
+{
+    if (WSAP_VTCORE_EXPECT(total <= cols, 0))
+        return 1;
+    uint32_t last = cols - 1;
+    uint32_t limit = total - 1;
+    uint32_t rows = 1;
+#if HIST_PUBLIC_CELL_LE
+    while (last < limit) {
+        uint64_t w;
+        memcpy(&w, wmap + (size_t)(last >> 6) * 8u, sizeof(w));
+        last = (last + cols) - (uint32_t)((w >> (last & 63)) & 1u);
+        rows++;
+    }
+#else
+    while (last < limit) {
+        uint32_t bit = (wmap[last >> 3] >> (last & 7)) & 1u;
+        last = (last + cols) - bit;
+        rows++;
+    }
+#endif
+    return rows;
+}
+
 static uint32_t line_rows_walk(struct hist *h, uint64_t first, uint64_t end, int cols)
 {
     h->walk_calls++;
+    if (cols > 1 && first + 1 == end) {
+        const struct hline *p = part(h, first);
+        if (p->flags & HLINE_WIDE_MAP) {
+            const uint8_t *wmap = part_text(h, p) + p->text_len + p->attr_len;
+            return walk_wmap_one(wmap, p->cells, (uint32_t)cols);
+        }
+    }
     uint32_t rows = 1, col = 0;
     for (uint64_t s = first; s < end; s++) {
         const struct hline *p = part(h, s);
@@ -3204,6 +4356,361 @@ int wsap_vtcore_hist_text_decode(const struct text_row *row, struct cell *out, i
     return n < cap ? n : cap;
 }
 
+int wsap_vtcore_hist_text_decode_public(const struct text_row *row, struct wsap_vtcore_cell *out, int cap)
+{
+    int take = row->text_len < cap ? row->text_len : cap;
+    if (take <= 0)
+        return 0;
+    const struct hist_runs *r = &row->runs;
+    if (r->len == 0 && r->count >= (uint32_t)take) {
+        wsap_vtcore_put_ascii_public(out, (const char *)row->text, take,
+                                     r->pen.fg, r->pen.bg, r->pen.flags);
+        return take;
+    }
+    struct runs_iter it;
+    runs_iter_runs(&it, r, &row->start);
+    for (int x = 0; x < take;) {
+        int k = (int)runs_take(&it, (uint32_t)(take - x));
+        wsap_vtcore_put_ascii_public(out + x, (const char *)row->text + x, k,
+                                     it.pen.fg, it.pen.bg, it.pen.flags);
+        x += k;
+    }
+    return take;
+}
+
+static WSAP_VTCORE_NOINLINE bool pub_arena_grow(uint32_t **buf, uint32_t *cap, uint64_t need)
+{
+    if (need > WSAP_VTCORE_TEXT_CLUSTER)
+        return false;
+    uint32_t next_cap = wsap_vtcore_grow_cap32(32, (uint32_t)need);
+    uint32_t *grown = realloc(*buf, next_cap * sizeof(*grown));
+    if (!grown)
+        return false;
+    *buf = grown;
+    *cap = next_cap;
+    return true;
+}
+
+static inline void pub_store_cell(struct wsap_vtcore_cell *dst, uint32_t text,
+                                  uint32_t fg, uint32_t bg, uint16_t attrs, uint8_t width)
+{
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    uint32x4_t v = { text, fg, bg, (uint32_t)attrs | ((uint32_t)width << 16) };
+    vst1q_u32((uint32_t *)(void *)dst, v);
+#else
+    *dst = (struct wsap_vtcore_cell){ text, fg, bg, attrs, width, 0 };
+#endif
+}
+
+static inline WSAP_VTCORE_ALWAYS_INLINE int
+decode_public_cluster(const uint8_t **tp, const uint8_t *tend,
+                      uint32_t **arena_buf, uint32_t *arena_cap,
+                      uint32_t *arena_len, uint32_t *out_text,
+                      uint16_t *out_shape_attrs, bool *out_wide)
+{
+    const uint8_t *t = *tp;
+    if (WSAP_VTCORE_EXPECT(t + 1 >= tend, 0))
+        return 0;
+    uint8_t k = t[1];
+    t += 2;
+    int cnt = k & 0x1f;
+    uint32_t alen = *arena_len;
+    int max_nc = cnt < WSAP_VTCORE_GRAPHEME_MAX_LEN ? cnt : WSAP_VTCORE_GRAPHEME_MAX_LEN;
+    uint32_t text;
+
+    if (WSAP_VTCORE_LIKELY(cnt > 1 && (uint64_t)alen + (uint32_t)max_nc + 1u <= *arena_cap)) {
+        uint32_t *abuf = *arena_buf + alen;
+        int nc = 0;
+        for (int j = 0; j < cnt && t < tend; j++) {
+            uint8_t b0 = t[0];
+            uint32_t cp;
+            if (b0 < 0x80) {
+                cp = b0;
+                t += 1;
+            } else if (b0 < 0xE0) {
+                if (WSAP_VTCORE_LIKELY(t + 2 <= tend)) {
+                    cp = ((uint32_t)(b0 & 0x1fu) << 6) | (t[1] & 0x3fu);
+                    t += 2;
+                } else {
+                    cp = 0xFFFD;
+                    t = tend;
+                }
+            } else if (b0 < 0xF0) {
+                if (WSAP_VTCORE_LIKELY(t + 3 <= tend)) {
+                    cp = ((uint32_t)(b0 & 0x0fu) << 12) | ((uint32_t)(t[1] & 0x3fu) << 6) |
+                         (t[2] & 0x3fu);
+                    t += 3;
+                } else {
+                    cp = 0xFFFD;
+                    t = tend;
+                }
+            } else {
+                if (WSAP_VTCORE_LIKELY(t + 4 <= tend)) {
+                    cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(t[1] & 0x3fu) << 12) |
+                         ((uint32_t)(t[2] & 0x3fu) << 6) | (t[3] & 0x3fu);
+                    t += 4;
+                } else {
+                    cp = 0xFFFD;
+                    t = tend;
+                }
+            }
+            if (WSAP_VTCORE_LIKELY(nc < WSAP_VTCORE_GRAPHEME_MAX_LEN))
+                abuf[1 + nc++] = cp;
+        }
+        if (WSAP_VTCORE_LIKELY(nc > 1)) {
+            abuf[0] = (uint32_t)nc;
+            *arena_len = alen + (uint32_t)nc + 1u;
+            text = WSAP_VTCORE_TEXT_CLUSTER | alen;
+        } else if (nc == 1) {
+            uint32_t cp0 = abuf[1];
+            text = cp0 < 0x20 ? (cp0 ? ' ' : 0) : cp0;
+        } else {
+            text = ' ';
+        }
+    } else {
+        uint32_t cps[WSAP_VTCORE_GRAPHEME_MAX_LEN];
+        int nc = 0;
+        for (int j = 0; j < cnt && t < tend; j++) {
+            uint32_t cp;
+            t += get_utf8(t, tend, &cp);
+            if (nc < WSAP_VTCORE_GRAPHEME_MAX_LEN)
+                cps[nc++] = cp;
+        }
+        if (WSAP_VTCORE_LIKELY(nc > 1)) {
+            uint64_t need = (uint64_t)alen + (uint32_t)nc + 1u;
+            if (WSAP_VTCORE_EXPECT(need > *arena_cap, 0) &&
+                !pub_arena_grow(arena_buf, arena_cap, need))
+                return -1;
+            uint32_t *abuf = *arena_buf + alen;
+            abuf[0] = (uint32_t)nc;
+            for (int j = 0; j < nc; j++)
+                abuf[1 + j] = cps[j];
+            *arena_len = (uint32_t)need;
+            text = WSAP_VTCORE_TEXT_CLUSTER | alen;
+        } else if (nc == 1) {
+            text = cps[0] < 0x20 ? (cps[0] ? ' ' : 0) : cps[0];
+        } else {
+            text = ' ';
+        }
+    }
+    *tp = t;
+    *out_text = text;
+    *out_shape_attrs = (uint16_t)(((k & 0x40) ? CELL_EMOJI : 0) | ((k & 0x20) ? CELL_TEXT : 0));
+    *out_wide = (k & 0x80) != 0;
+    return 1;
+}
+
+int wsap_vtcore_hist_text_decode_public_ex(const struct text_row *row,
+                                           struct wsap_vtcore_cell *out, int cap,
+                                           uint32_t **arena_buf, uint32_t *arena_cap,
+                                           uint32_t *arena_len)
+{
+    if (cap <= 0 || row->text_len == 0)
+        return 0;
+    if (row->flags & HLINE_NARROW)
+        return wsap_vtcore_hist_text_decode_public(row, out, cap);
+
+    const struct hist_runs *r = &row->runs;
+    const uint8_t *t = row->text, *tend = t + row->text_len;
+    int n = 0;
+
+    if (WSAP_VTCORE_LIKELY(r->len == 0 &&
+                           (r->count == 0 ||
+                            r->count >= (uint32_t)(row->cells - row->wide) ||
+                            pen_attr_is_default(&r->pen)))) {
+        struct pen_attr pen = r->count ? r->pen : pen_attr_default();
+        uint32_t fg = pen.fg, bg = pen.bg;
+        uint16_t base_attrs = pen.flags;
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+        uint32x4_t cell_base = { 0, fg, bg, (uint32_t)base_attrs | (1u << 16) };
+#endif
+        while (t < tend && n < cap) {
+            uint8_t b = *t;
+            if (WSAP_VTCORE_LIKELY(b < 0x80)) {
+                int rem = (int)(tend - t);
+                int room = cap - n;
+                if (rem > room) rem = room;
+                if (rem == 1 || (uint8_t)(t[1] - 0x20u) >= 0x60u) {
+                    uint32_t cp = b >= 0x20 ? b : (b ? ' ' : 0);
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+                    vst1q_u32((uint32_t *)(void *)(out + n), vsetq_lane_u32(cp, cell_base, 0));
+#else
+                    out[n] = (struct wsap_vtcore_cell){ cp, fg, bg, base_attrs, 1, 0 };
+#endif
+                    t++;
+                    n++;
+                    continue;
+                }
+                int k = 0;
+                while (k < rem && (uint8_t)(t[k] - 0x20u) < 0x60u)
+                    k++;
+                if (WSAP_VTCORE_LIKELY(k >= 4)) {
+                    wsap_vtcore_put_ascii_public(out + n, (const char *)t, k, fg, bg, base_attrs);
+                    t += k;
+                    n += k;
+                } else if (WSAP_VTCORE_LIKELY(k > 0)) {
+                    for (int j = 0; j < k; j++) {
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+                        vst1q_u32((uint32_t *)(void *)(out + n + j), vsetq_lane_u32(t[j], cell_base, 0));
+#else
+                        out[n + j] = (struct wsap_vtcore_cell){ t[j], fg, bg, base_attrs, 1, 0 };
+#endif
+                    }
+                    t += k;
+                    n += k;
+                } else {
+                    uint32_t cp = b ? ' ' : 0;
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+                    vst1q_u32((uint32_t *)(void *)(out + n), vsetq_lane_u32(cp, cell_base, 0));
+#else
+                    out[n] = (struct wsap_vtcore_cell){ cp, fg, bg, base_attrs, 1, 0 };
+#endif
+                    n++;
+                    t++;
+                }
+                continue;
+            }
+            if (b < PREFIX_WIDE) {
+                uint32_t cp;
+                t += get_utf8(t, tend, &cp);
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+                vst1q_u32((uint32_t *)(void *)(out + n), vsetq_lane_u32(cp, cell_base, 0));
+#else
+                out[n] = (struct wsap_vtcore_cell){ cp, fg, bg, base_attrs, 1, 0 };
+#endif
+                n++;
+                continue;
+            }
+            if (b != PREFIX_CLUSTER) {
+                if (WSAP_VTCORE_EXPECT(t + 1 >= tend, 0))
+                    break;
+                uint32_t cp;
+                t += 1 + get_utf8(t + 1, tend, &cp);
+                if (WSAP_VTCORE_EXPECT(cp < 0x20, 0))
+                    cp = cp ? ' ' : 0;
+                if (b == PREFIX_TEXT) {
+                    pub_store_cell(out + n, cp, fg, bg, (uint16_t)(base_attrs | CELL_TEXT), 1);
+                    n++;
+                } else {
+                    uint16_t a = (uint16_t)(base_attrs | (b == PREFIX_EMOJI ? CELL_EMOJI : 0));
+                    pub_store_cell(out + n, cp, fg, bg, a, 2);
+                    if (WSAP_VTCORE_LIKELY(n + 1 < cap)) {
+                        pub_store_cell(out + n + 1, 0, fg, bg, a, 0);
+                        n += 2;
+                    } else {
+                        n = cap;
+                    }
+                }
+                continue;
+            }
+            uint32_t text;
+            uint16_t shape_attrs;
+            bool is_wide;
+            int rc = decode_public_cluster(&t, tend, arena_buf, arena_cap, arena_len,
+                                           &text, &shape_attrs, &is_wide);
+            if (rc <= 0)
+                return rc < 0 ? -1 : n;
+            uint16_t a = (uint16_t)(base_attrs | shape_attrs);
+            if (is_wide) {
+                pub_store_cell(out + n, text, fg, bg, a, 2);
+                if (WSAP_VTCORE_LIKELY(n + 1 < cap)) {
+                    pub_store_cell(out + n + 1, 0, fg, bg, a, 0);
+                    n += 2;
+                } else {
+                    n = cap;
+                }
+            } else {
+                pub_store_cell(out + n, text, fg, bg, a, 1);
+                n++;
+            }
+        }
+        return n;
+    }
+
+    struct runs_iter it;
+    runs_iter_runs(&it, r, &row->start);
+    while (t < tend && n < cap) {
+        uint8_t b = *t;
+        if (b < 0x80) {
+            int rem = (int)(tend - t);
+            int room = cap - n;
+            if (rem > room) rem = room;
+            int k = 0;
+            while (k < rem && (uint8_t)(t[k] - 0x20u) < 0x60u)
+                k++;
+            if (k > 0) {
+                for (int x = 0; x < k;) {
+                    int take = (int)runs_take(&it, (uint32_t)(k - x));
+                    wsap_vtcore_put_ascii_public(out + n, (const char *)(t + x), take,
+                                                 it.pen.fg, it.pen.bg, it.pen.flags);
+                    n += take;
+                    x += take;
+                }
+                t += k;
+            } else {
+                runs_take(&it, 1);
+                out[n++] = (struct wsap_vtcore_cell){
+                    b ? ' ' : 0, it.pen.fg, it.pen.bg, it.pen.flags, 1, 0,
+                };
+                t++;
+            }
+            continue;
+        }
+        runs_take(&it, 1);
+        uint32_t fg = it.pen.fg, bg = it.pen.bg;
+        uint16_t base_attrs = it.pen.flags;
+        if (b < PREFIX_WIDE) {
+            uint32_t cp;
+            t += get_utf8(t, tend, &cp);
+            out[n++] = (struct wsap_vtcore_cell){ cp, fg, bg, base_attrs, 1, 0 };
+            continue;
+        }
+        if (b != PREFIX_CLUSTER) {
+            if (WSAP_VTCORE_EXPECT(t + 1 >= tend, 0))
+                break;
+            uint32_t cp;
+            t += 1 + get_utf8(t + 1, tend, &cp);
+            if (WSAP_VTCORE_EXPECT(cp < 0x20, 0))
+                cp = cp ? ' ' : 0;
+            if (b == PREFIX_TEXT) {
+                out[n++] = (struct wsap_vtcore_cell){
+                    cp, fg, bg, (uint16_t)(base_attrs | CELL_TEXT), 1, 0,
+                };
+            } else {
+                uint16_t a = (uint16_t)(base_attrs | (b == PREFIX_EMOJI ? CELL_EMOJI : 0));
+                out[n] = (struct wsap_vtcore_cell){ cp, fg, bg, a, 2, 0 };
+                if (WSAP_VTCORE_LIKELY(n + 1 < cap)) {
+                    out[n + 1] = (struct wsap_vtcore_cell){ 0, fg, bg, a, 0, 0 };
+                    n += 2;
+                } else {
+                    n = cap;
+                }
+            }
+            continue;
+        }
+        uint32_t text;
+        uint16_t shape_attrs;
+        bool is_wide;
+        int rc = decode_public_cluster(&t, tend, arena_buf, arena_cap, arena_len,
+                                       &text, &shape_attrs, &is_wide);
+        if (rc <= 0)
+            return rc < 0 ? -1 : n;
+        uint16_t a = (uint16_t)(base_attrs | shape_attrs);
+        if (is_wide) {
+            out[n] = (struct wsap_vtcore_cell){ text, fg, bg, a, 2, 0 };
+            if (WSAP_VTCORE_LIKELY(n + 1 < cap)) {
+                out[n + 1] = (struct wsap_vtcore_cell){ 0, fg, bg, a, 0, 0 };
+                n += 2;
+            } else {
+                n = cap;
+            }
+        } else {
+            out[n++] = (struct wsap_vtcore_cell){ text, fg, bg, a, 1, 0 };
+        }
+    }
+    return n;
+}
+
 static void mark_run_styles(struct runs_iter *it, uint64_t *used)
 {
     struct pen_attr pen = it->pen;
@@ -3280,7 +4787,9 @@ static void drop_head_part(struct hist *h)
     if (p->off != NO_TEXT) {
         uint32_t pg = p->off >> 16;
         uint32_t start = p->off & 0xffff;
-        uint32_t stop = start + p->text_len + ((p->flags & HLINE_OPEN) ? 0 : p->attr_len);
+        uint32_t wbytes = (!(p->flags & HLINE_OPEN) && (p->flags & HLINE_WIDE_MAP))
+                          ? ((uint32_t)p->cells + 7u) >> 3 : 0;
+        uint32_t stop = start + p->text_len + ((p->flags & HLINE_OPEN) ? 0 : p->attr_len) + wbytes;
         if (pg == h->cur_page && h->page_used[pg] == stop)
             h->page_used[pg] = start;
         page_drop_ref(h, pg);
@@ -3437,7 +4946,7 @@ uint64_t wsap_vtcore_hist_pop_tail_cells(struct hist *h, uint64_t n, struct cell
     p->cells = (uint16_t)keep;
     p->wide = (uint16_t)kept_wide;
     p->attr_len = 0;
-    p->flags |= HLINE_OPEN;
+    p->flags = (uint8_t)((p->flags | HLINE_OPEN) & ~HLINE_WIDE_MAP);
     if (!kept_wide)
         p->flags &= (uint8_t)~HLINE_HAS_WIDE;
 
@@ -3494,11 +5003,303 @@ static void rows_store_exact(struct hist *h, uint64_t id, uint64_t rows)
     first->flags |= HLINE_ROWS_EXACT;
 }
 
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+struct wmap_job {
+    const uint8_t *wmap;
+    struct hline *hp;
+    uint64_t id;
+    uint32_t limit;
+};
+
+static WSAP_VTCORE_NOINLINE uint64_t
+flush_wmap_jobs_8(struct hist *h, const struct wmap_job jobs[8], uint32_t cols)
+{
+    const uint8_t *m0 = jobs[0].wmap, *m1 = jobs[1].wmap;
+    const uint8_t *m2 = jobs[2].wmap, *m3 = jobs[3].wmap;
+    const uint8_t *m4 = jobs[4].wmap, *m5 = jobs[5].wmap;
+    const uint8_t *m6 = jobs[6].wmap, *m7 = jobs[7].wmap;
+
+    uint32_t min_lim = jobs[0].limit;
+    for (int k = 1; k < 8; k++) {
+        if (jobs[k].limit < min_lim)
+            min_lim = jobs[k].limit;
+    }
+
+    uint32_t c1 = cols - 1;
+    uint32_t l0 = c1, l1 = c1, l2 = c1, l3 = c1;
+    uint32_t l4 = c1, l5 = c1, l6 = c1, l7 = c1;
+    uint32_t steps = min_lim / cols;
+    uint32_t base_rows = 1u + steps;
+
+#define WMAP_STEP_8() do { \
+        uint64_t w0, w1, w2, w3, w4, w5, w6, w7; \
+        memcpy(&w0, m0 + (size_t)(l0 >> 6) * 8u, 8); \
+        memcpy(&w1, m1 + (size_t)(l1 >> 6) * 8u, 8); \
+        memcpy(&w2, m2 + (size_t)(l2 >> 6) * 8u, 8); \
+        memcpy(&w3, m3 + (size_t)(l3 >> 6) * 8u, 8); \
+        l0 = (l0 + cols) - (uint32_t)((w0 >> (l0 & 63)) & 1u); \
+        l1 = (l1 + cols) - (uint32_t)((w1 >> (l1 & 63)) & 1u); \
+        l2 = (l2 + cols) - (uint32_t)((w2 >> (l2 & 63)) & 1u); \
+        l3 = (l3 + cols) - (uint32_t)((w3 >> (l3 & 63)) & 1u); \
+        memcpy(&w4, m4 + (size_t)(l4 >> 6) * 8u, 8); \
+        memcpy(&w5, m5 + (size_t)(l5 >> 6) * 8u, 8); \
+        memcpy(&w6, m6 + (size_t)(l6 >> 6) * 8u, 8); \
+        memcpy(&w7, m7 + (size_t)(l7 >> 6) * 8u, 8); \
+        l4 = (l4 + cols) - (uint32_t)((w4 >> (l4 & 63)) & 1u); \
+        l5 = (l5 + cols) - (uint32_t)((w5 >> (l5 & 63)) & 1u); \
+        l6 = (l6 + cols) - (uint32_t)((w6 >> (l6 & 63)) & 1u); \
+        l7 = (l7 + cols) - (uint32_t)((w7 >> (l7 & 63)) & 1u); \
+    } while (0)
+
+    for (uint32_t s = 0; s < steps; s++)
+        WMAP_STEP_8();
+
+    for (;;) {
+        uint32_t m01 = l0 > l1 ? l0 : l1;
+        uint32_t m23 = l2 > l3 ? l2 : l3;
+        uint32_t m45 = l4 > l5 ? l4 : l5;
+        uint32_t m67 = l6 > l7 ? l6 : l7;
+        uint32_t m03 = m01 > m23 ? m01 : m23;
+        uint32_t m47 = m45 > m67 ? m45 : m67;
+        if ((m03 > m47 ? m03 : m47) >= min_lim)
+            break;
+        WMAP_STEP_8();
+        base_rows++;
+    }
+#undef WMAP_STEP_8
+
+    uint32_t ls[8] = { l0, l1, l2, l3, l4, l5, l6, l7 };
+    uint64_t added = 0;
+    for (int k = 0; k < 8; k++) {
+        uint32_t lk = ls[k], lim = jobs[k].limit, r = base_rows;
+        if (WSAP_VTCORE_EXPECT(lk < lim, 0)) {
+            const uint8_t *mk = jobs[k].wmap;
+            do {
+                uint64_t w;
+                memcpy(&w, mk + (size_t)(lk >> 6) * 8u, 8);
+                lk = (lk + cols) - (uint32_t)((w >> (lk & 63)) & 1u);
+                r++;
+            } while (lk < lim);
+        }
+        if (WSAP_VTCORE_LIKELY(r < ROWS_UNKNOWN)) {
+            jobs[k].hp->wrap_rows = (uint8_t)r;
+            jobs[k].hp->flags |= HLINE_ROWS_EXACT;
+        } else {
+            rows_store_exact(h, jobs[k].id, r);
+        }
+        added += r;
+    }
+    h->walk_calls += 8;
+    return added;
+}
+
+static WSAP_VTCORE_NOINLINE uint64_t
+flush_wmap_jobs_rem(struct hist *h, const struct wmap_job *jobs, int njobs, uint32_t cols)
+{
+    uint64_t added = 0;
+    for (int k = 0; k < njobs; k++) {
+        uint32_t r = walk_wmap_one(jobs[k].wmap, jobs[k].limit + 1u, cols);
+        if (WSAP_VTCORE_LIKELY(r < ROWS_UNKNOWN)) {
+            jobs[k].hp->wrap_rows = (uint8_t)r;
+            jobs[k].hp->flags |= HLINE_ROWS_EXACT;
+        } else {
+            rows_store_exact(h, jobs[k].id, r);
+        }
+        added += r;
+    }
+    h->walk_calls += (uint64_t)njobs;
+    return added;
+}
+#endif
+
 void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols)
 {
     if (cols != h->wrap_cols)
         wsap_vtcore_hist_set_width(h, cols);
+    if (h->rows_id < h->base_id) {
+        h->rows_id = h->base_id;
+        h->counted_rows = 0;
+    }
     uint64_t stop = hist_end_id(h) - (hist_is_open(h) ? 1 : 0);
+#if defined(__aarch64__) && HIST_PUBLIC_CELL_LE
+    if (!h->cont_count && cols > 1 && h->rows_id + 4 <= stop) {
+        struct hline *restrict ring = h->ring;
+        uint32_t mask = h->ring_mask;
+        uint64_t id = h->rows_id;
+        uint64_t seq = h->tail + (id - h->base_id);
+        uint64_t counted = h->counted_rows;
+        uint32_t ucols = (uint32_t)cols;
+        uint32_t half_cols = ucols >> 1;
+        uint32_t recip = (uint32_t)(UINT64_C(0x100000000) / ucols + 1);
+        uint32_t recip_half = half_cols > 1 ? (uint32_t)(UINT64_C(0x100000000) / half_cols + 1) : 0;
+        const uint32x4_t v_u16 = vdupq_n_u32(0xFFFFu);
+        const uint32x4_t v_one = vdupq_n_u32(1u);
+        const uint32x4_t v_cols = vdupq_n_u32(ucols);
+        const uint32x4_t v_tag_keep = vdupq_n_u32(0x00FFFFFFu);
+        const uint32x4_t v_flag_exact = vdupq_n_u32((uint32_t)HLINE_ROWS_EXACT << 16);
+        const uint32x4_t v_tag_one = vdupq_n_u32((1u << 24) | ((uint32_t)HLINE_ROWS_EXACT << 16));
+        struct wmap_job jobs[8];
+        int njobs = 0;
+
+        while (id + 4 <= stop) {
+            uint32_t idx = (uint32_t)(seq & mask);
+            if (WSAP_VTCORE_EXPECT(idx + 4 > mask + 1, 0)) {
+                if (njobs > 0) {
+                    counted += flush_wmap_jobs_rem(h, jobs, njobs, ucols);
+                    njobs = 0;
+                }
+                h->rows_id = id;
+                h->counted_rows = counted;
+                do {
+                    uint64_t rows = wsap_vtcore_hist_line_estimate(h, id, cols);
+                    rows_store_exact(h, id, rows);
+                    counted += rows;
+                    id++;
+                    seq++;
+                } while (id < stop && (seq & mask) != 0);
+                h->rows_id = id;
+                h->counted_rows = counted;
+                continue;
+            }
+            __builtin_prefetch(&ring[(seq + 16) & mask], 0, 0);
+            struct hline *p = ring + idx;
+            uint32x4x4_t v = vld4q_u32((const uint32_t *)(const void *)p);
+            uint32x4_t cw = v.val[2];
+            uint32x4_t cells = vandq_u32(cw, v_u16);
+            uint32x4_t wide = vshrq_n_u32(cw, 16);
+
+            if (vmaxvq_u32(cells) <= ucols) {
+                v.val[3] = vorrq_u32(vandq_u32(v.val[3], v_tag_keep), v_tag_one);
+                vst4q_u32((uint32_t *)(void *)p, v);
+                counted += 4;
+                id += 4;
+                seq += 4;
+                continue;
+            }
+
+            uint32x4_t rs;
+            if (vmaxvq_u32(wide) == 0) {
+                uint32x4_t num = vqsubq_u32(cells, v_one);
+                uint32x2_t lo = vshrn_n_u64(vmull_n_u32(vget_low_u32(num), recip), 32);
+                uint32x2_t hi = vshrn_n_u64(vmull_n_u32(vget_high_u32(num), recip), 32);
+                rs = vaddq_u32(vcombine_u32(lo, hi), v_one);
+                if (WSAP_VTCORE_LIKELY(vmaxvq_u32(rs) < ROWS_UNKNOWN)) {
+                    v.val[3] = vorrq_u32(vandq_u32(v.val[3], v_tag_keep),
+                                         vorrq_u32(vshlq_n_u32(rs, 24), v_flag_exact));
+                    vst4q_u32((uint32_t *)(void *)p, v);
+                    counted += vaddvq_u32(rs);
+                    id += 4;
+                    seq += 4;
+                    continue;
+                }
+                uint32_t lanes[4];
+                vst1q_u32(lanes, rs);
+                for (int j = 0; j < 4; j++) {
+                    rows_store_exact(h, id + (uint64_t)j, lanes[j]);
+                    counted += lanes[j];
+                }
+                id += 4;
+                seq += 4;
+                continue;
+            }
+
+            if (vminvq_u32(vceqq_u32(cells, vshlq_n_u32(wide, 1))) != 0) {
+                if (half_cols == 1) {
+                    rs = vmaxq_u32(wide, v_one);
+                } else {
+                    uint32x4_t num = vqsubq_u32(wide, v_one);
+                    uint32x2_t lo = vshrn_n_u64(vmull_n_u32(vget_low_u32(num), recip_half), 32);
+                    uint32x2_t hi = vshrn_n_u64(vmull_n_u32(vget_high_u32(num), recip_half), 32);
+                    rs = vaddq_u32(vcombine_u32(lo, hi), v_one);
+                }
+                if (WSAP_VTCORE_LIKELY(vmaxvq_u32(rs) < ROWS_UNKNOWN)) {
+                    v.val[3] = vorrq_u32(vandq_u32(v.val[3], v_tag_keep),
+                                         vorrq_u32(vshlq_n_u32(rs, 24), v_flag_exact));
+                    vst4q_u32((uint32_t *)(void *)p, v);
+                    counted += vaddvq_u32(rs);
+                    id += 4;
+                    seq += 4;
+                    continue;
+                }
+                uint32_t lanes[4];
+                vst1q_u32(lanes, rs);
+                for (int j = 0; j < 4; j++) {
+                    rows_store_exact(h, id + (uint64_t)j, lanes[j]);
+                    counted += lanes[j];
+                }
+                id += 4;
+                seq += 4;
+                continue;
+            }
+
+            uint32x4_t num = vqsubq_u32(cells, v_one);
+            uint32x2_t lo = vshrn_n_u64(vmull_n_u32(vget_low_u32(num), recip), 32);
+            uint32x2_t hi = vshrn_n_u64(vmull_n_u32(vget_high_u32(num), recip), 32);
+            rs = vaddq_u32(vcombine_u32(lo, hi), v_one);
+            uint32x4_t gaps = vminq_u32(wide, vsubq_u32(rs, v_one));
+            uint32x4_t unambig = vcleq_u32(vaddq_u32(cells, gaps), vmulq_u32(rs, v_cols));
+            if (vminvq_u32(unambig) != 0 && vmaxvq_u32(rs) < ROWS_UNKNOWN) {
+                v.val[3] = vorrq_u32(vandq_u32(v.val[3], v_tag_keep),
+                                     vorrq_u32(vshlq_n_u32(rs, 24), v_flag_exact));
+                vst4q_u32((uint32_t *)(void *)p, v);
+                counted += vaddvq_u32(rs);
+                id += 4;
+                seq += 4;
+                continue;
+            }
+            if (id + 28 <= stop) {
+                for (int j = 0; j < 4; j++) {
+                    const struct hline *nxt = &ring[(seq + 24 + (uint64_t)j) & mask];
+                    if (nxt->off != NO_TEXT) {
+                        const uint8_t *wm = part_text(h, nxt) + nxt->text_len + nxt->attr_len;
+                        __builtin_prefetch(wm, 0, 0);
+                        if (nxt->cells > 64)
+                            __builtin_prefetch(wm + ((nxt->cells - 1u) >> 3), 0, 0);
+                    }
+                }
+            }
+            uint32_t lanes[4], ok_lanes[4];
+            vst1q_u32(lanes, rs);
+            vst1q_u32(ok_lanes, unambig);
+            for (int j = 0; j < 4; j++) {
+                uint64_t r;
+                if (ok_lanes[j]) {
+                    r = lanes[j];
+                } else if (p[j].cells == 2u * p[j].wide) {
+                    r = rows_narrow(p[j].wide, (int)half_cols);
+                } else if (WSAP_VTCORE_LIKELY((p[j].flags & HLINE_WIDE_MAP) && p[j].cells > ucols)) {
+                    const uint8_t *wmap = part_text(h, &p[j]) + p[j].text_len + p[j].attr_len;
+                    jobs[njobs++] = (struct wmap_job){
+                        .wmap = wmap,
+                        .hp = &p[j],
+                        .id = id + (uint64_t)j,
+                        .limit = (uint32_t)p[j].cells - 1u,
+                    };
+                    if (njobs == 8) {
+                        counted += flush_wmap_jobs_8(h, jobs, ucols);
+                        njobs = 0;
+                    }
+                    continue;
+                } else {
+                    r = line_rows_walk(h, seq + (uint64_t)j, seq + (uint64_t)j + 1, cols);
+                }
+                if (WSAP_VTCORE_LIKELY(r < ROWS_UNKNOWN)) {
+                    p[j].wrap_rows = (uint8_t)r;
+                    p[j].flags |= HLINE_ROWS_EXACT;
+                } else {
+                    rows_store_exact(h, id + (uint64_t)j, r);
+                }
+                counted += r;
+            }
+            id += 4;
+            seq += 4;
+        }
+        if (njobs > 0)
+            counted += flush_wmap_jobs_rem(h, jobs, njobs, ucols);
+        h->rows_id = id;
+        h->counted_rows = counted;
+    }
+#endif
     for (; h->rows_id < stop; h->rows_id++) {
         uint64_t rows = wsap_vtcore_hist_line_estimate(h, h->rows_id, cols);
         rows_store_exact(h, h->rows_id, rows);
@@ -3543,6 +5344,21 @@ uint64_t wsap_vtcore_hist_segment_cell(const struct hist *h, uint64_t id, int se
     if (!(wsap_vtcore_hist_line_flags(h, id) & (HLINE_HAS_WIDE | HLINE_HAS_CLUSTER)))
         return base + (uint64_t)seg * cols;
     uint64_t first = line_first(h, id), end = line_end(h, first), cells = 0;
+    if (cols > 1 && first + 1 == end) {
+        const struct hline *p = part(h, first);
+        if (p->flags & HLINE_WIDE_MAP) {
+            const uint8_t *wmap = part_text(h, p) + p->text_len + p->attr_len;
+            uint32_t total = p->cells, pos = 0;
+            for (int r = 0; r < seg; r++) {
+                uint32_t next = pos + (uint32_t)cols;
+                if (next >= total)
+                    return base + total;
+                uint32_t last = next - 1;
+                pos = next - ((wmap[last >> 3] >> (last & 7)) & 1u);
+            }
+            return base + pos;
+        }
+    }
     int row = 0, col = 0;
     for (uint64_t seq = first; seq < end; seq++) {
         const struct hline *p = part(h, seq);
@@ -3578,6 +5394,24 @@ int wsap_vtcore_hist_cell_segment(const struct hist *h, uint64_t id, uint64_t ce
         return (int)(cell / cols);
     }
     uint64_t first = line_first(h, id), end = line_end(h, first), cells = 0;
+    if (cols > 1 && first + 1 == end) {
+        const struct hline *p = part(h, first);
+        if (p->flags & HLINE_WIDE_MAP) {
+            const uint8_t *wmap = part_text(h, p) + p->text_len + p->attr_len;
+            uint32_t total = p->cells, pos = 0;
+            int row = 0;
+            while (pos + (uint32_t)cols < total) {
+                uint32_t next = pos + (uint32_t)cols;
+                uint32_t last = next - 1;
+                next -= (wmap[last >> 3] >> (last & 7)) & 1u;
+                if (cell < next)
+                    return row;
+                pos = next;
+                row++;
+            }
+            return row;
+        }
+    }
     int row = 0, col = 0;
     for (uint64_t seq = first; seq < end; seq++) {
         const struct hline *p = part(h, seq);
