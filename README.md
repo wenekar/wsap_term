@@ -18,6 +18,8 @@ meson compile -C build
 ./build/bin/wsap_term
 ```
 
+Add `-Denabled_renderers=cpu` for a CPU-only build. The [build and installation guide](docs/build.md) covers renderer choices.
+
 **Local installation.** Set the Meson prefix to `~/.local` for a per-user installation. Follow the [build and installation guide](docs/build.md).
 
 ## Using the terminal

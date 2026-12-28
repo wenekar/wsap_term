@@ -197,18 +197,18 @@ endif
 
 # Shared toolkit (`wenekar/wui_tk`) providing base, platform, input, scene,
 # font, render, UI, theme, and the YASL window host.
+# wui_tk declares the same enabled_renderers option with yield: true, so the
+# toolkit inherits this project's value and follows reconfiguration.
 wui_tk_options = [
     'tests=false',
     'host_sdl3=disabled',
     'host_yasl=enabled',
     'font_backend=' + font_backend,
-    'vulkan_render=' + get_option('vulkan_render'),
     'json=enabled',
     'accessibility=enabled',
     # Linux loads AccessKit at run time by default, but no package ships it.
     'accessibility_static=true',
     'cell_grid=enabled',
-    'cpu_render=enabled',
     'yasl:default_library=static',
     'yasl:install=false',
     'yasl:tests=false',
@@ -217,6 +217,9 @@ if window_system == 'x11'
     wui_tk_options += ['yasl:wayland=disabled', 'yasl:x11=enabled']
 endif
 wui_tk_sub = subproject('wui_tk', default_options: wui_tk_options)
+if wui_tk_sub.get_variable('enabled_renderers', ['']) != get_option('enabled_renderers')
+    error('wui_tk enabled_renderers does not match enabled_renderers=' + ','.join(get_option('enabled_renderers')) + '. Refresh the downloaded wui_tk subproject, or remove an explicit conflicting -Dwui_tk:enabled_renderers override.')
+endif
 wui_tk_base_dep = dependency('wui_tk-base')
 wui_tk_scene_dep = dependency('wui_tk-scene')
 wui_tk_font_dep = dependency('wui_tk-font')
@@ -241,6 +244,8 @@ term_test_dep = dependency('wsap_vtcore-test')
 # wui_tk decides whether to build its Vulkan renderer. yasl builds its Vulkan
 # surface code only when the loader package exists, so a build with Vulkan
 # requires that package here instead of failing at link time.
+has_cpu_render = wui_tk_sub.get_variable('has_cpu_render')
+has_metal = wui_tk_sub.get_variable('has_metal')
 has_vulkan = wui_tk_sub.get_variable('has_vulkan')
 if has_vulkan
     vulkan_dep = dependency('vulkan', version: '>=1.3.0')
@@ -420,6 +425,8 @@ summary(
         'Platform': system,
         'Window system': window_system,
         'Toolkit': 'subproject (wui_tk)',
+        'CPU render': has_cpu_render,
+        'Metal': has_metal,
         'Vulkan': has_vulkan,
         'ISA': isa,
         'Hardening': get_option('hardening'),

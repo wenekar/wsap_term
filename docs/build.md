@@ -30,7 +30,7 @@ For Vulkan GPU rendering, Linux builds also require:
 - The `glslc` shader compiler
 
 The headers of some distributions are older, such as those of Ubuntu 24.04. Install [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) from source there.
-If the headers or `glslc` are missing, the build falls back to the CPU renderer. At run time, the GPU renderer requires a Vulkan 1.3 driver.
+In `auto` mode, the build falls back to the CPU renderer when the headers or `glslc` are missing. At run time, the GPU renderer requires a Vulkan 1.3 driver.
 
 ### macOS prerequisites
 
@@ -125,6 +125,8 @@ make BUILD_DIR=build-portable MESON_SETUP_FLAGS="--prefix=$HOME/.local --buildty
 
 Pass Meson options to `meson setup` when creating a build directory, or update an existing build directory with `meson configure BUILD_DIR`.
 
+`enabled_renderers` is an array option and the only renderer selector. `auto` must stand alone and uses Metal on macOS and optional Vulkan on Linux, always including the CPU renderer. An explicit GPU choice, such as `-Denabled_renderers=metal` or `-Denabled_renderers=metal,cpu`, also includes the CPU renderer; use `-Denabled_renderers=cpu` for a CPU-only build. `metal` is available only on macOS and `vulkan` only on Linux.
+
 | Meson option | Effect |
 |---|---|
 | `-Disa=` | Use the compiler default CPU target |
@@ -132,9 +134,11 @@ Pass Meson options to `meson setup` when creating a build directory, or update a
 | `-Db_lto=false` | Disable LTO |
 | `-Dtests=false` | Exclude tests |
 | `-Dbenchmarks=false` | Exclude benchmarks |
-| `-Dvulkan_render=auto` | Enable Vulkan on Linux when the Vulkan headers and `glslc` are available; fall back to CPU rendering if either is missing |
-| `-Dvulkan_render=enabled` | Require the Vulkan headers and `glslc` on Linux; fail the build if either is missing |
-| `-Dvulkan_render=disabled` | Disable Vulkan rendering and use the CPU renderer |
+| `-Denabled_renderers=auto` | Default; use Metal on macOS, try Vulkan on Linux when the Vulkan headers and `glslc` are available, and always include the CPU renderer |
+| `-Denabled_renderers=cpu` | Build the CPU renderer only |
+| `-Denabled_renderers=metal` | Build Metal and the CPU fallback on macOS |
+| `-Denabled_renderers=vulkan` | Build Vulkan and the CPU fallback on Linux; fail if the Vulkan build dependencies are missing |
+| `-Denabled_renderers=metal,cpu` | Build a comma-separated list of renderer choices |
 | `-Dmacos_app_dir=DIR` | Set the macOS application directory |
 | `-Dpackage_format=FORMAT` | Set the binary package format of `meson dist`: `arch`, `deb`, `rpm`, `app`, or `tar`; `auto` selects `app` on macOS and `tar` on Linux |
 

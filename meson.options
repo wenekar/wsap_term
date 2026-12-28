@@ -6,11 +6,11 @@ option(
     description: 'Window system: Wayland or X11 on Linux, Cocoa on macOS',
 )
 option(
-    'vulkan_render',
-    type: 'combo',
-    choices: ['auto', 'enabled', 'disabled'],
-    value: 'auto',
-    description: 'Vulkan GPU rendering backend (Linux default when the Vulkan headers and glslc are available)',
+    'enabled_renderers',
+    type: 'array',
+    choices: ['auto', 'cpu', 'metal', 'vulkan'],
+    value: ['auto'],
+    description: 'Rendering backends for wui_tk: auto, cpu, metal, or vulkan. CPU is always included; auto includes Metal on macOS and optional Vulkan on Linux',
 )
 option(
     'font_backend',

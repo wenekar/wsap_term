@@ -23,7 +23,7 @@ The script checks the include graph, builds the app, and runs regular tests.
 The Linux run includes the Kitty parser tests.
 CI does not run benchmarks, but the Linux job runs `bash tools/ci/matrix.sh` after `tools/ci/build.sh`.
 The script compiles a `benchmarks=true` configuration in `build/ci-bench`.
-The script also compiles the X11 configuration in `build/ci-x11` and the CPU-only configuration in `build/ci-cpu`.
+The script also compiles the X11 configuration in `build/ci-x11` and the CPU-only configuration in `build/ci-cpu`, both with `-Denabled_renderers=cpu`.
 Both scripts load the compiler selection and the shared `ci_build` function from `tools/ci/toolchain.sh`.
 A compile error does not stop the remaining compile steps, so one run reports every compile error.
 CI does not run display integration tests.
