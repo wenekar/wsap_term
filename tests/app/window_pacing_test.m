@@ -2,8 +2,7 @@
  * Tests of the window display cadence on macOS.
  *
  * A paced window draws once for each display tick. The tearing option reaches
- * the layer. A frame that did not submit is asked for again, and that retry
- * waits for the display too, even when the window draws unpaced.
+ * the layer. A dropped frame retries without another redraw request.
  *
  * The test drives the display link itself, so it does not wait for the screen.
  */
@@ -274,15 +273,20 @@ static void test_unpaced_draw(void *device)
     assert(frames_reach(&p, base + 1));
     steps(&p, 4);
     assert(p.frames == base + 1);
-    /* A retry of an unpaced window still waits for the display. */
+    /* A retry can run on a short loop timer instead of a display tick.
+     * Polling with a zero timeout can finish before the timer is due. */
     base = p.frames;
     p.fail_next = true;
     wui_tk_yasl_window_redraw(p.w);
     assert(frames_reach(&p, base + 1));
     assert(!p.presented);
     tick(&p);
-    assert(frames_reach(&p, base + 2));
-    assert(p.presented);
+    for (int i = 0; i < 20 && p.frames < base + 2; i++)
+        assert(yasl_loop_step(p.loop, 2) >= 0);
+    assert(p.frames == base + 2 && p.presented);
+    tick(&p);
+    steps(&p, 4);
+    assert(p.frames == base + 2);
     close_window(&p);
 }
 
