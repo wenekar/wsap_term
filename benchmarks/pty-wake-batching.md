@@ -9,6 +9,9 @@ per read, so a flood woke the loop thread for almost every 2 KiB.
 The worker now parses 32 KiB before it wakes the loop thread. A burst that
 stops sooner wakes the loop thread at once, when the source runs dry.
 
+The [wake limit](#wake-limit-on-linux) of 2026-12-29 replaces the wake at each
+dry source. The sections before it describe the earlier 32 KiB batch.
+
 ## What changed
 
 - `src/pty/ring.c`: `pump()` counts the bytes of the reads that it parsed. It
@@ -71,3 +74,33 @@ so the change stays close to one signal per read there.
 meson test -C build-homebrew pty-ring-wake-test session-drain-flood-test
 python3 tools/dev/dirgraph.py build-homebrew
 ```
+
+## Wake limit on Linux
+
+Recorded: 2026-12-29, Ryzen 7 9700X, Linux 7.4, GCC, `-O3 -march=native -flto`
+
+The Linux pty runs dry after less than 1 KiB in a flood of short lines, so the
+32 KiB batch never filled and each dry source woke the loop thread. The worker
+now sends at most four output wakes (`PTY_WAKE_BURST`) in 1 ms. It holds later
+wakes and releases them through a 1 ms poll timeout. It checks the limit after
+each 32 KiB and when a source runs dry. An accepted sync connection releases a
+held wake, because the peer can delay its request by 100 ms.
+
+The table compares commit `350642a` with the wake limit. Throughput values are
+medians of four interleaved rounds of `run-termbench.sh` under headless Sway.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Loop thread sleeps, 64 MiB PTY ManyLine | 70 190 | 3 614 |
+| PTY ManyLine (`WSAP_FAST_PIPE=0`, `small`) | 0.062 GiB/s | 0.064 GiB/s |
+| PTY total (`small`) | 0.208 GiB/s | 0.213 GiB/s |
+| Fast pipe ManyLine (`normal`) | 10.46 GiB/s | 10.93 GiB/s |
+| Fast pipe total (`normal`) | 4.87 GiB/s | 4.94 GiB/s |
+| Input to submission, p50 / p99, 800 samples | 0.38 / 0.58 ms | 0.41 / 0.57 ms |
+
+A limit of one wake per 1 ms was rejected. It delayed the second write of an
+echo by 1.07 ms, because the first write used the only wake. With a limit of
+four, the first four writes of an echo wake the loop thread in about 7 µs, as
+before, and a fifth write within the same 1 ms waits about 1.06 ms.
+
+macOS uses the same limit and is not measured.

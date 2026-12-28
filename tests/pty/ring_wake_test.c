@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
 #include <assert.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -13,10 +15,11 @@
 /*
  * A test of the wake that the ring worker gives the loop thread.
  *
- * The worker parses a burst of short reads before it signals the loop thread,
- * so that a flood does not wake it for each read. It signals the content that
- * it holds when the pty runs dry, so a small burst still wakes the loop thread
- * at once. A signal that was already pending must not swallow the next one.
+ * The worker limits how often output wakes the loop thread, so a flood of short
+ * bursts does not wake it for each burst. It holds a wake that follows another
+ * one too closely and releases it after a short timeout, so the last burst of a
+ * flood still wakes the loop thread. A signal that was already pending must not
+ * swallow the next one.
  *
  * The test reads a pipe as the pty transport of a `struct pty`, so it controls
  * every byte and every boundary without a child process. Each step of the loop
@@ -30,6 +33,11 @@
 /* A burst of the size that the kernel pty hands over in one read. */
 #define CHUNK_BYTES 8192u
 #define CHUNKS 8u
+/* The number of short bursts in the flood. Each one leaves the pipe dry. */
+#define FLOOD_BURSTS 4000u
+/* The maximum number of output wakes of the worker in one interval. */
+#define WAKE_BURST 4u
+#define WAKE_INTERVAL_NS 1000000u
 /* The bytes that the test keeps for each wake, by the number of the wake. It
  * reads the last wake only, so a wake beyond this count replaces the first. */
 #define MAX_WAKES 32u
@@ -95,6 +103,48 @@ static int burst(struct yasl_loop *loop, int fd, const char *buf, size_t len,
     return 0;
 }
 
+/* Writes bursts that each leave the pipe dry, and runs the loop after each one
+ * so that a pending signal cannot merge the wakes. The number of wakes must
+ * follow the elapsed time instead of the number of bursts, and a wake must
+ * cover the last byte. */
+static int flood(struct yasl_loop *loop, int fd, const char *buf, size_t len,
+                 const struct watch *w, size_t *total)
+{
+    unsigned before = watch_wakes(w);
+    uint64_t start = yasl_time_ns();
+    for (unsigned i = 0; i < FLOOD_BURSTS; i++) {
+        if (write(fd, buf, len) != (ssize_t)len) {
+            fprintf(stderr, "FAIL: the flood stopped at burst %u\n", i);
+            return 1;
+        }
+        *total += len;
+        while (watch_bytes(w) != *total) {
+            if (yasl_time_ns() - start > STEP_TIMEOUT_MS * 1000000ull) {
+                fprintf(stderr, "FAIL: burst %u was not parsed\n", i);
+                return 1;
+            }
+            sched_yield();
+        }
+        yasl_loop_step(loop, 0);
+    }
+    while (watch_wakes(w) == before ||
+           wake_bytes(w, watch_wakes(w) - 1) != *total) {
+        if (yasl_loop_step(loop, STEP_TIMEOUT_MS) <= 0) {
+            fprintf(stderr, "FAIL: no wake for the end of the flood\n");
+            return 1;
+        }
+    }
+    unsigned wakes = watch_wakes(w) - before;
+    /* An interval that began before the flood and the last one both count. */
+    uint64_t limit = ((yasl_time_ns() - start) / WAKE_INTERVAL_NS + 2) * WAKE_BURST;
+    if (wakes > limit) {
+        fprintf(stderr, "FAIL: %u wakes for %u bursts, expected at most %llu\n",
+                wakes, FLOOD_BURSTS, (unsigned long long)limit);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     int fds[2];
@@ -134,8 +184,11 @@ int main(void)
             status = 1;
     }
 
-    /* A small burst at the end of the stream wakes the loop thread, so the
-     * worker did not hold its signal back for the batch that never fills. */
+    if (!status && flood(loop, fds[1], small, sizeof small, &w, &total))
+        status = 1;
+
+    /* A small burst after the flood wakes the loop thread, so the worker left
+     * no wake held. */
     if (!status && burst(loop, fds[1], small, sizeof small, &w,
                          total += sizeof small))
         status = 1;

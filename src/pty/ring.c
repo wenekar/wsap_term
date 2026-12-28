@@ -24,11 +24,19 @@
 #define PTY_SPIN_MIN_TOTAL 4096u
 #define PTY_SPIN_MIN_READ 512u
 #define PTY_SYNC_REQUEST_MS 100
-/* The bytes that the worker parses before it wakes the loop thread. The kernel
- * pty returns a short read, so a signal for each read wakes the loop thread
- * hundreds of times a second in a flood. A burst that stops sooner wakes the
- * loop thread at once. */
+/* The number of bytes that the worker parses between wake checks while a source
+ * still has data. */
 #define PTY_WAKE_BYTES (32u * 1024u)
+/* The maximum number of output wakes in one interval. The Linux pty runs dry
+ * after less than 1 KiB in a flood, so a wake at each dry source would wake the
+ * loop thread tens of thousands of times a second. The limit exceeds one
+ * because a shell can answer a key with several writes, and each of them must
+ * wake the loop thread immediately. */
+#define PTY_WAKE_BURST 4u
+#define PTY_WAKE_INTERVAL_NS 1000000u
+/* The poll timeout for a held wake. It must be at least PTY_WAKE_INTERVAL_NS,
+ * so that the interval has ended when the worker requests the wake again. */
+#define PTY_WAKE_HOLD_MS 1
 /* Per-pass byte budget for one source before polling the other source and
  * control requests. Exceeding the kernel pipe buffer guarantees a single pass
  * drains everything an exited child wrote while preventing a flooding source
@@ -42,6 +50,11 @@ enum pump_result { PUMP_EMPTY, PUMP_EOF };
 struct worker {
     struct pty_ring *r;
     struct pollfd pfd[PFD_COUNT];
+    /* The number of parsed bytes that no wake covers. */
+    size_t unsignaled;
+    /* The start of the current wake interval and its number of wakes. */
+    uint64_t interval_ns;
+    unsigned interval_wakes;
     bool end_done;
 };
 
@@ -82,6 +95,32 @@ void pty_ring_wake(struct pty_ring *r)
         wake_consumer(r);
 }
 
+/* Wakes the loop thread for parsed output that no wake covers. */
+static void release_output_wake(struct worker *w)
+{
+    if (!w->unsignaled)
+        return;
+    w->unsignaled = 0;
+    w->interval_wakes++;
+    wake_consumer(w->r);
+}
+
+/* Wakes the loop thread for parsed output, or holds the wake if the current
+ * interval already has PTY_WAKE_BURST wakes. The caller must return to the
+ * worker's poll loop, which requests a held wake again after a timeout. */
+static void request_output_wake(struct worker *w)
+{
+    if (!w->unsignaled)
+        return;
+    uint64_t now = yasl_time_ns();
+    if (now - w->interval_ns >= PTY_WAKE_INTERVAL_NS) {
+        w->interval_ns = now;
+        w->interval_wakes = 0;
+    }
+    if (w->interval_wakes < PTY_WAKE_BURST)
+        release_output_wake(w);
+}
+
 static void publish_end(struct pty_ring *r)
 {
     atomic_store_explicit(&r->end_published, 1, memory_order_release);
@@ -102,7 +141,7 @@ static enum pump_result pump(struct worker *w, unsigned i)
     struct pty_ring *r = w->r;
     int fd = r->src_fd[i];
     enum pump_result result = PUMP_EMPTY;
-    size_t unsignaled = 0;
+    size_t unchecked = 0;
 #if defined(__APPLE__)
     size_t last_read = 0;
     int spin = 0;
@@ -112,13 +151,10 @@ static enum pump_result pump(struct worker *w, unsigned i)
         ssize_t n = read(fd, r->buf, PTY_READ_SIZE);
         if (n <= 0) {
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                /* Flush pending bytes before any spin so small bursts wake the
-                 * loop thread with zero spin delay. */
-                if (unsignaled) {
-                    wake_consumer(r);
-                    unsignaled = 0;
-                }
 #if defined(__APPLE__)
+                /* Request the wake before any spin so a small burst does not
+                 * wait for the spin to end. */
+                request_output_wake(w);
                 /* The pty returns short reads during a flood. Spin only after
                  * a large read or sustained burst so small echoes return to
                  * poll() immediately. */
@@ -141,16 +177,14 @@ static enum pump_result pump(struct worker *w, unsigned i)
 #endif
         r->cbs.data(r->ud, fd, r->buf, (size_t)n);
         total += (size_t)n;
-        unsignaled += (size_t)n;
-        if (unsignaled >= PTY_WAKE_BYTES) {
-            wake_consumer(r);
-            unsignaled = 0;
+        w->unsignaled += (size_t)n;
+        unchecked += (size_t)n;
+        if (unchecked >= PTY_WAKE_BYTES) {
+            request_output_wake(w);
+            unchecked = 0;
         }
     }
-    /* The source runs dry. The loop thread draws the content that waits, so
-     * the pending batch gets its signal now. */
-    if (unsignaled)
-        wake_consumer(r);
+    request_output_wake(w);
     return result;
 }
 
@@ -207,6 +241,9 @@ static void serve_sync(struct worker *w)
 #endif
         if (c < 0)
             return;
+        /* The peer can delay its request by up to PTY_SYNC_REQUEST_MS, which
+         * is too long to hold a wake. */
+        release_output_wake(w);
         char req = 0;
         struct pollfd pfd = { .fd = c, .events = POLLIN };
         if (sync_peer_trusted(c) &&
@@ -240,9 +277,11 @@ static void *pty_ring_worker(void *arg)
             serve_end(&w);
             break;
         }
-        int pr = poll(w.pfd, PFD_COUNT, -1);
+        int pr = poll(w.pfd, PFD_COUNT, w.unsignaled ? PTY_WAKE_HOLD_MS : -1);
         if (pr < 0 && errno != EINTR)
             break;
+        if (pr == 0)
+            request_output_wake(&w);
         if (pr <= 0)
             continue;
         if (w.pfd[PFD_REQUEST].revents & POLLIN)
@@ -261,6 +300,7 @@ static void *pty_ring_worker(void *arg)
         if (w.pfd[PFD_SYNC].revents & POLLIN)
             serve_sync(&w);
     }
+    release_output_wake(&w);
     atomic_store(&r->worker_done, 1);
     if (!atomic_load_explicit(&r->stop, memory_order_relaxed) &&
         atomic_load_explicit(&r->end_requested, memory_order_acquire) &&
