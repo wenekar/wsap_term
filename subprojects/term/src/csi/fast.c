@@ -807,12 +807,295 @@ static const char *try_color_run_text(struct wsap_vtcore *t, struct srow *row,
 }
 
 /* Streams extended-color SGR + printable ASCII runs into a ROW_CELLS row. */
+#if defined(WSAP_VTCORE_KERNEL_AVX2)
+#define RGB_SHUF_ROW(l0, l1, l2) { \
+    (uint8_t)((l0) >= 3 ? 0 : 0x80), \
+    (uint8_t)((l0) >= 2 ? (l0) - 2 : 0x80), \
+    (uint8_t)((l0) - 1), \
+    0x80, \
+    (uint8_t)((l1) >= 3 ? (l0) + 1 : 0x80), \
+    (uint8_t)((l1) >= 2 ? (l0) + (l1) - 1 : 0x80), \
+    (uint8_t)((l0) + (l1)), \
+    0x80, \
+    (uint8_t)((l2) >= 3 ? (l0) + (l1) + 2 : 0x80), \
+    (uint8_t)((l2) >= 2 ? (l0) + (l1) + (l2) : 0x80), \
+    (uint8_t)((l0) + (l1) + (l2) + 1), \
+    0x80, 0x80, 0x80, 0x80, 0x80 \
+}
+
+static const alignas(16) uint8_t rgb_shuf_lut[27][16] = {
+    RGB_SHUF_ROW(1, 1, 1), RGB_SHUF_ROW(1, 1, 2), RGB_SHUF_ROW(1, 1, 3),
+    RGB_SHUF_ROW(1, 2, 1), RGB_SHUF_ROW(1, 2, 2), RGB_SHUF_ROW(1, 2, 3),
+    RGB_SHUF_ROW(1, 3, 1), RGB_SHUF_ROW(1, 3, 2), RGB_SHUF_ROW(1, 3, 3),
+    RGB_SHUF_ROW(2, 1, 1), RGB_SHUF_ROW(2, 1, 2), RGB_SHUF_ROW(2, 1, 3),
+    RGB_SHUF_ROW(2, 2, 1), RGB_SHUF_ROW(2, 2, 2), RGB_SHUF_ROW(2, 2, 3),
+    RGB_SHUF_ROW(2, 3, 1), RGB_SHUF_ROW(2, 3, 2), RGB_SHUF_ROW(2, 3, 3),
+    RGB_SHUF_ROW(3, 1, 1), RGB_SHUF_ROW(3, 1, 2), RGB_SHUF_ROW(3, 1, 3),
+    RGB_SHUF_ROW(3, 2, 1), RGB_SHUF_ROW(3, 2, 2), RGB_SHUF_ROW(3, 2, 3),
+    RGB_SHUF_ROW(3, 3, 1), RGB_SHUF_ROW(3, 3, 2), RGB_SHUF_ROW(3, 3, 3),
+};
+#undef RGB_SHUF_ROW
+
+#define RGB_CSI_FG_MAGIC UINT64_C(0x003B323B38335B1B) /* "\033[38;2;" */
+#define RGB_CSI_BG_MAGIC UINT64_C(0x003B323B38345B1B) /* "\033[48;2;" */
+#define RGB_CSI_MASK     UINT64_C(0x00FFFFFFFFFFFFFF)
+
+/* Parses "R;G;Bm" or "R;G;B;" at s (requires s + 16 <= end) using SSSE3/BMI1
+ * branchless digit packing. Returns NULL if malformed, out of range, or short. */
+WSAP_VTCORE_TARGET_AVX2
+WSAP_VTCORE_ALWAYS_INLINE
+static inline const char *parse_rgb_avx2(
+    const char *s, const char *end, uint32_t *out_color, bool *out_semi,
+    __m128i v_p50, __m128i v_m119, __m128i v_0, __m128i v_semi, __m128i v_m,
+    __m128i v_w, __m128i v_one, __m128i v_over, __m128i v_pack)
+{
+    if (WSAP_VTCORE_EXPECT(s + 16 > end, 0))
+        return NULL;
+    __m128i v = _mm_loadu_si128((const __m128i *)s);
+    unsigned nd = (unsigned)_mm_movemask_epi8(
+        _mm_cmpgt_epi8(_mm_sub_epi8(v, v_p50), v_m119));
+    unsigned d1 = _blsr_u32(nd);
+    unsigned d2 = _blsr_u32(d1);
+    if (WSAP_VTCORE_EXPECT(d2 == 0u, 0))
+        return NULL;
+    unsigned d3 = _blsr_u32(d2);
+    unsigned b0 = nd ^ d1;
+    unsigned b1 = d1 ^ d2;
+    unsigned b2 = d2 ^ d3;
+    unsigned semi_m = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_semi));
+    unsigned m_m = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, v_m));
+    if (WSAP_VTCORE_EXPECT((semi_m & (b0 | b1)) != (b0 | b1) ||
+                           ((semi_m | m_m) & b2) == 0u, 0))
+        return NULL;
+    unsigned p0 = _tzcnt_u32(nd);
+    unsigned p1 = _tzcnt_u32(d1);
+    unsigned p2 = _tzcnt_u32(d2);
+    unsigned l0m1 = p0 - 1u;
+    unsigned l1m1 = p1 - p0 - 2u;
+    unsigned l2m1 = p2 - p1 - 2u;
+    if (WSAP_VTCORE_EXPECT((l0m1 > 2u) | (l1m1 > 2u) | (l2m1 > 2u), 0))
+        return NULL;
+    uint32_t idx = l0m1 * 9u + l1m1 * 3u + l2m1;
+    __m128i x = _mm_shuffle_epi8(_mm_sub_epi8(v, v_0),
+                                 _mm_load_si128((const __m128i *)rgb_shuf_lut[idx]));
+    __m128i rgb = _mm_madd_epi16(_mm_maddubs_epi16(x, v_w), v_one);
+    if (WSAP_VTCORE_EXPECT(!_mm_testz_si128(rgb, v_over), 0))
+        return NULL;
+    *out_color = (uint32_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(rgb, v_pack)) | 0xFF000000u;
+    *out_semi = (m_m & b2) == 0u;
+    return s + p2 + 1u;
+}
+
+WSAP_VTCORE_TARGET_AVX2
+WSAP_VTCORE_NOINLINE
+static const char *parse_rgb_pair_semi_avx2(
+    const char *next, const char *end, bool is_fg, uint32_t c1,
+    uint32_t *fg_out, uint32_t *bg_out)
+{
+    char opp = is_fg ? '4' : '3';
+    if (next + 21 > end || next[0] != opp || next[1] != '8' ||
+        next[2] != ';' || next[3] != '2' || next[4] != ';')
+        return NULL;
+    const __m128i v_p50 = _mm_set1_epi8((char)('0' + 0x80));
+    const __m128i v_m119 = _mm_set1_epi8((char)(9 - 0x80));
+    const __m128i v_0 = _mm_set1_epi8('0');
+    const __m128i v_semi = _mm_set1_epi8(';');
+    const __m128i v_m = _mm_set1_epi8('m');
+    const __m128i v_w = _mm_setr_epi8(100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 0, 0, 0, 0);
+    const __m128i v_one = _mm_set1_epi16(1);
+    const __m128i v_over = _mm_set1_epi32(~255);
+    const __m128i v_pack = _mm_setr_epi8(
+        8, 4, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    uint32_t c2 = 0u;
+    bool is_semi2 = false;
+    const char *next2 = parse_rgb_avx2(
+        next + 5, end, &c2, &is_semi2,
+        v_p50, v_m119, v_0, v_semi, v_m, v_w, v_one, v_over, v_pack);
+    if (!next2 || is_semi2)
+        return NULL;
+    if (is_fg) { *fg_out = c1; *bg_out = c2; } else { *bg_out = c1; *fg_out = c2; }
+    return next2;
+}
+
+WSAP_VTCORE_TARGET_AVX2
+WSAP_VTCORE_NOINLINE
+static const char *try_color_run_cells_avx2(
+    struct wsap_vtcore *t, struct srow *row, const char *p, const char *end,
+    const char **esc_io, uint32_t *fg_io, uint32_t *bg_io, uint32_t flags_pad,
+    bool *cont_slow_out)
+{
+    static const alignas(16) uint8_t k_w[16] = {
+        100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 0, 0, 0, 0
+    };
+    static const alignas(16) uint8_t k_pack[16] = {
+        8, 4, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+    };
+    const __m128i v_p50 = _mm_set1_epi8((char)('0' + 0x80));
+    const __m128i v_m119 = _mm_set1_epi8((char)(9 - 0x80));
+    const __m128i v_0 = _mm_set1_epi8('0');
+    const __m128i v_semi = _mm_set1_epi8(';');
+    const __m128i v_m = _mm_set1_epi8('m');
+    const __m128i v_w = _mm_load_si128((const __m128i *)k_w);
+    const __m128i v_one = _mm_set1_epi16(1);
+    const __m128i v_over = _mm_set1_epi32(~255);
+    const __m128i v_pack = _mm_load_si128((const __m128i *)k_pack);
+
+    const int cols = t->cols;
+    struct cell *const cells = row->cells;
+    const int orig_row_len = row->len;
+    struct cell *out = cells + t->cursor_x;
+    struct cell *const col_end = cells + cols;
+    struct cell *const orig_end = cells + orig_row_len;
+    const struct cell *const start_out = out;
+    uint32_t fg = *fg_io;
+    uint32_t bg = *bg_io;
+    uint32_t last_char = t->last_char;
+    const char *esc = *esc_io;
+    bool row_dirty = false;
+    bool cont_slow = false;
+    bool is_fg = p[0] == '3';
+    const char *seq_start = p;
+
+    for (;;) {
+        uint32_t c1 = 0u;
+        bool is_semi = false;
+        const char *next = parse_rgb_avx2(
+            p + 5, end, &c1, &is_semi, v_p50, v_m119, v_0, v_semi, v_m, v_w, v_one, v_over, v_pack);
+        if (WSAP_VTCORE_EXPECT(!next, 0)) {
+            p = seq_start;
+            cont_slow = true;
+            break;
+        }
+        uint32_t nfg = fg;
+        uint32_t nbg = bg;
+        if (WSAP_VTCORE_EXPECT(is_semi, 0)) {
+            const char *next2 = parse_rgb_pair_semi_avx2(next, end, is_fg, c1, &nfg, &nbg);
+            if (WSAP_VTCORE_EXPECT(!next2, 0)) {
+                p = seq_start;
+                cont_slow = true;
+                break;
+            }
+            p = next2;
+        } else {
+            if (is_fg) nfg = c1; else nbg = c1;
+            p = next;
+            if (p + 23 <= end) {
+                uint64_t w2;
+                memcpy(&w2, p, 8);
+                uint64_t opp_magic = is_fg ? RGB_CSI_BG_MAGIC : RGB_CSI_FG_MAGIC;
+                if ((w2 & RGB_CSI_MASK) == opp_magic) {
+                    uint32_t c2 = 0u;
+                    bool is_semi2 = false;
+                    const char *next2 = parse_rgb_avx2(
+                        p + 7, end, &c2, &is_semi2,
+                        v_p50, v_m119, v_0, v_semi, v_m, v_w, v_one, v_over, v_pack);
+                    if (WSAP_VTCORE_LIKELY(next2 && !is_semi2)) {
+                        if (is_fg) nbg = c2; else nfg = c2;
+                        p = next2;
+                    }
+                }
+            }
+        }
+        fg = nfg;
+        bg = nbg;
+
+        if (WSAP_VTCORE_EXPECT(p >= end, 0))
+            break;
+        unsigned char ch = (unsigned char)*p;
+        if (WSAP_VTCORE_EXPECT((unsigned char)(ch - 0x20u) >= 0x5fu, 0))
+            break;
+        if (WSAP_VTCORE_LIKELY(p + 1 >= end || (unsigned char)((unsigned char)p[1] - 0x20u) >= 0x5fu)) {
+            if (WSAP_VTCORE_EXPECT(out < orig_end &&
+                                   ((out[0].flags & CELL_TRAIL) ||
+                                    (out + 1 < orig_end && (out[1].flags & CELL_TRAIL))), 0))
+                break;
+            p++;
+            __m128i cell_v = _mm_set_epi32((int)flags_pad, (int)bg, (int)fg, (int)ch);
+            _mm_storeu_si128((__m128i *)(void *)out, cell_v);
+            out++;
+            last_char = ch;
+        } else {
+            int avail = (int)(col_end - out);
+            int lim = end - p < (ptrdiff_t)avail ? (int)(end - p) : avail;
+            int run = tail_ascii_run(p, lim);
+            if (WSAP_VTCORE_EXPECT((out < orig_end && (out[0].flags & CELL_TRAIL)) ||
+                                   (out + run < orig_end && (out[run].flags & CELL_TRAIL)), 0))
+                break;
+            put_ascii_chunk(out, p, run, fg, bg, flags_pad);
+            out += run;
+            p += run;
+            last_char = (unsigned char)p[-1];
+        }
+        row_dirty = true;
+
+        if (WSAP_VTCORE_LIKELY(out < col_end)) {
+            if (WSAP_VTCORE_LIKELY(p + 23 <= end)) {
+                uint64_t wn;
+                memcpy(&wn, p, 8);
+                wn &= RGB_CSI_MASK;
+                if (wn == RGB_CSI_FG_MAGIC) {
+                    esc = p;
+                    seq_start = p + 2;
+                    p = seq_start;
+                    is_fg = true;
+                    continue;
+                }
+                if (wn == RGB_CSI_BG_MAGIC) {
+                    esc = p;
+                    seq_start = p + 2;
+                    p = seq_start;
+                    is_fg = false;
+                    continue;
+                }
+            }
+            if (is_ext_color_csi(p, end, 0)) {
+                esc = p;
+                p += 2;
+                cont_slow = true;
+            }
+        }
+        break;
+    }
+
+    if (row_dirty) {
+        int cx = (int)(out - cells);
+        int start_cx = (int)(start_out - cells);
+        row->len = (uint16_t)(cx > orig_row_len ? cx : orig_row_len);
+        row->version++;
+        sc_graphics_overwrite(t, row, start_cx, t->cursor_y, cx - start_cx);
+        t->last_char = last_char;
+        if (cx < cols) {
+            t->cursor_x = cx;
+            t->edge = EDGE_NONE;
+        } else {
+            t->cursor_x = cols - 1;
+            sc_reach_margin(t);
+        }
+    }
+    *fg_io = fg;
+    *bg_io = bg;
+    *esc_io = esc;
+    *cont_slow_out = cont_slow;
+    return p;
+}
+#endif
+
 WSAP_VTCORE_NOINLINE
 static const char *try_color_run_cells(struct wsap_vtcore *t, struct srow *row,
                                        const char *p, const char *end, const char **esc_io,
                                        uint32_t *fg_io, uint32_t *bg_io, uint32_t flags_pad,
                                        bool *bad_seq_out)
 {
+#if defined(WSAP_VTCORE_KERNEL_AVX2)
+    if (WSAP_VTCORE_LIKELY(p[3] == '2' && wsap_vtcore_use_avx2())) {
+        bool cont_slow = false;
+        p = try_color_run_cells_avx2(t, row, p, end, esc_io, fg_io, bg_io, flags_pad, &cont_slow);
+        if (!cont_slow) {
+            *bad_seq_out = false;
+            return p;
+        }
+    }
+#endif
     const int cols = t->cols;
     struct cell *cells = row->cells;
     int row_len = row->len;
