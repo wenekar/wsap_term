@@ -296,8 +296,8 @@ void terminal_set_window(struct terminal *t, wui_tk_yasl_window *window)
         if (fonts)
             t->fonts = fonts;
     }
-    /* The caret position belongs to the old window. */
-    t->ime_caret = (wui_tk_rect2i){0};
+    /* The new window needs the caret even if its scale and grid match. */
+    t->ime_scale = 0.0f;
     /* A detached content leaves no text input target behind. */
     if (!window && old && wui_tk_yasl_window_surface(old))
         yasl_surface_set_text_input(wui_tk_yasl_window_surface(old),

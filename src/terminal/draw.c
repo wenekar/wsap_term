@@ -3,6 +3,7 @@
 
 #include "terminal/internal.h"
 #include "terminal/render/term_render.h"
+#include <wui_tk/dpi.h>
 
 wui_tk_scroll_metrics terminal_scroll_metrics(struct wsap_vtcore *term)
 {
@@ -58,16 +59,18 @@ void terminal_update_ime(struct terminal *t)
     int begin = -1, end = -1;
     struct yasl_surface *s = wui_tk_yasl_window_surface(w);
     if (s) {
-        if (!wui_tk_rect2i_eq(t->ime_caret, caret)) {
+        float scale = wui_tk_yasl_ui_display_scale(w, NULL);
+        if (t->ime_scale != scale || !wui_tk_rect2i_eq(t->ime_caret, caret)) {
+            t->ime_scale = scale;
             t->ime_caret = caret;
-            double scale = wui_tk_yasl_window_scale(w);
+            wui_tk_rect2f logical = wui_tk_rect_from_px(scale, caret);
             yasl_surface_set_text_input(s, &(struct yasl_text_input){
                 .purpose = YASL_TEXT_NORMAL,
                 .text = "",
-                .caret_x = caret.x / scale,
-                .caret_y = caret.y / scale,
-                .caret_width = caret.width / scale,
-                .caret_height = caret.height / scale,
+                .caret_x = logical.x,
+                .caret_y = logical.y,
+                .caret_width = logical.width,
+                .caret_height = logical.height,
             });
         }
         begin = wui_tk_yasl_window_ime_preedit_begin(w);

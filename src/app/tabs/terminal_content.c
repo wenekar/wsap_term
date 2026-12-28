@@ -4,10 +4,9 @@
 
 #include "app/tabs/internal.h"
 #include "app/tabs/terminal_content.h"
-#include <wui_tk/css.h>
+#include <wui_tk/dpi.h>
 #include <wui_tk/font.h>
 #include <wui_tk/host_yasl.h>
-#include <wui_tk/view.h>
 #include "session/session.h"
 #include "terminal/drop.h"
 #include "terminal/terminal.h"
@@ -225,18 +224,10 @@ static bool content_cwd(void *content, char *out, size_t size)
 static int fit_width(wui_tk_yasl_window *w, wui_tk_grid_font font,
                      const struct wsap_vtcore *term, int width, int max_height)
 {
-    const wui_tk_surface *surface = wui_tk_yasl_ui_surface(w);
-    float dpi = (!wui_tk_yasl_window_surface(w) && surface)
-        ? wui_tk_surface_scale(surface).dpi_scale
-        : wui_tk_yasl_ui_scale(w).dpi_scale;
-    int min_px = wui_tk_px(dpi, THUMB_MIN_DP);
-    if (min_px < 1)
-        min_px = 1;
-    int available = wui_tk_yasl_window_size(w).x;
-    if (available <= 0 && !wui_tk_yasl_window_surface(w) && surface)
-        available = wui_tk_surface_viewport(surface).x;
-    if (width > available)
-        width = available;
+    wui_tk_vec2i viewport;
+    float scale = wui_tk_yasl_ui_display_scale(w, &viewport);
+    int min_px = wui_tk_max_i32(1, wui_tk_snap_px(scale, THUMB_MIN_DP));
+    width = wui_tk_min_i32(width, viewport.x);
     if (width < min_px || max_height < min_px)
         return 0;
     struct wsap_vtcore_vector2i cells = wsap_vtcore_size(term);

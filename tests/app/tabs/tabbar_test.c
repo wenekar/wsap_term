@@ -67,8 +67,8 @@ static void root_layout(wui_tk_widget *widget, wui_tk_rect2i bounds)
 
 static const wui_tk_widget_ops ROOT_OPS = {
     .name = "tabbar-test-root",
-    .measure = root_measure,
-    .layout = root_layout,
+    .measure_px = root_measure,
+    .layout_px = root_layout,
 };
 
 static bool on_action(wui_tk_widget *source, const wui_tk_action *action,

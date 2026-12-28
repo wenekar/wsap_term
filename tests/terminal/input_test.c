@@ -171,6 +171,27 @@ static wui_tk_rect2i preedit_box(wui_tk_yasl_window *w, struct terminal *t)
     return (wui_tk_rect2i){0};
 }
 
+static void fractional_scale_preedit_test(wui_tk_yasl_window *w, struct terminal *t)
+{
+    wui_tk_yasl_window_test_apply_geometry(w, &(wui_tk_yasl_geometry_info){
+        .width = 800, .height = 480, .pixel_width = 1200, .pixel_height = 720,
+        .scale = 1.5,
+    });
+    wui_tk_yasl_window_native_input(w, &(struct yasl_event){
+        .type = YASL_EVENT_COMPOSITION, .text = "preedit", .length = 7,
+    });
+    struct session *session = terminal_session(t);
+    assert(wsap_vtcore_feed(session->term, "\033[H", 3, 0));
+    wui_tk_rect2i first = preedit_box(w, t);
+    assert(wsap_vtcore_feed(session->term, "\033[2;3H", 6, 0));
+    wui_tk_rect2i next = preedit_box(w, t);
+    wui_tk_font_session *fonts = wui_tk_yasl_host_fonts(wui_tk_yasl_window_host(w));
+    wui_tk_grid_cell_metrics cell;
+    assert(wui_tk_grid_get_cell_metrics(fonts, terminal_font(t), &cell) == WUI_TK_OK);
+    assert(next.x - first.x == 2 * cell.cell_w && next.y - first.y == cell.cell_h);
+    assert(next.width == 7 * cell.cell_w && next.height == cell.cell_h);
+}
+
 /* input-18: a paste above WUI_TK_TEXT_LIMIT_INPUT notifies the user and writes nothing.
  * Checks wui_tk_platform_notify() via a PATH-prepended notify-send stub because
  * struct terminal_host has no notification callback field on HEAD. */
@@ -795,6 +816,7 @@ int main(void)
 
     bool paste_notify_ok = paste_over_limit_notifies_test(content, fds[0]);
     bool link_scheme_ok = link_scheme_filter_test(w, content);
+    fractional_scale_preedit_test(w, content);
 
     wui_tk_yasl_window_close(other);
     wui_tk_yasl_window_close(w);

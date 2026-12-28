@@ -247,14 +247,15 @@ static uint64_t root_tick(wui_tk_widget *widget, uint64_t now_ms)
 static const wui_tk_widget_ops TABS_ROOT_OPS = {
     .name = "app-tabs-root",
     .prepare = root_prepare,
-    .measure = root_measure,
-    .layout = root_layout,
+    .measure_px = root_measure,
+    .layout_px = root_layout,
     .tick = root_tick,
-    .event = root_event,
+    .event_px = root_event,
 };
 
 static bool widgets_init(struct app_tabs *tabs)
 {
+    /* The tab strip and terminal share the native title bar's device pixels. */
     wui_tk_widget_init(&tabs->root, &TABS_ROOT_OPS, NULL);
     tabs->tabbar = wui_tk_tabbar_new(&tabs->root);
     tabs->preview = wui_tk_tab_preview_new(NULL);

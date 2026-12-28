@@ -204,6 +204,28 @@ static void zero_width_window_shows_no_preview_test(struct app *app)
     teardown_fixture(&f);
 }
 
+static void thumbnail_minimum_tracks_surface_scale_test(struct app *app)
+{
+    struct preview_fixture f;
+    setup_fixture(&f, app, (wui_tk_vec2i){ .x = 800, .y = 480 }, 1);
+    void *content = app_tabs_active(f.w);
+    void *state = NULL;
+    wui_tk_image_ref image = {0};
+    wui_tk_vec2i budget = { .x = 256, .y = 35 };
+    assert(app_terminal_content_ops.thumbnail(content, budget, &state, &image));
+    assert(image.pixels && image.size.y <= budget.y);
+
+    /* At 1.5x, the same budget is one pixel short of the 24 dp minimum. */
+    wui_tk_surface_set_scale(wui_tk_yasl_ui_surface(f.w), (wui_tk_css_scale_ctx){
+        .dpi_scale = 1.5f, .cell_w = 12.0f, .cell_h = 24.0f,
+    });
+    image = (wui_tk_image_ref){0};
+    assert(app_terminal_content_ops.thumbnail(content, budget, &state, &image));
+    assert(!image.pixels);
+    app_thumbnail_release(state);
+    teardown_fixture(&f);
+}
+
 static void height_budget_and_anchor_refresh_test(struct app *app)
 {
     struct preview_fixture f;
@@ -403,6 +425,7 @@ int main(void)
     struct test_app a;
     test_app_init(&a, "/bin/cat", (wui_tk_vec2i){ .x = 800, .y = 480 });
     zero_width_window_shows_no_preview_test(a.app);
+    thumbnail_minimum_tracks_surface_scale_test(a.app);
     height_budget_and_anchor_refresh_test(a.app);
     click_suppress_survives_resize_and_restyle_test(a.app);
     close_and_reorder_clear_stale_hover_test(a.app);

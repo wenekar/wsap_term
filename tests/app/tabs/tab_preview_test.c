@@ -667,8 +667,8 @@ static void sync_root_layout(wui_tk_widget *widget, wui_tk_rect2i bounds)
 
 static const wui_tk_widget_ops SYNC_ROOT_OPS = {
     .name = "preview-sync-root",
-    .measure = sync_root_measure,
-    .layout = sync_root_layout,
+    .measure_px = sync_root_measure,
+    .layout_px = sync_root_layout,
 };
 
 static void managed_anchor_sync_test(void)

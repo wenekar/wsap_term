@@ -2,6 +2,7 @@
 #include "terminal/graphics.h"
 
 #include <wui_tk/css.h>
+#include <wui_tk/dpi.h>
 #include <wui_tk/input.h>
 #include <wui_tk/platform.h>
 #include "terminal/drop.h"
@@ -587,7 +588,8 @@ static void paint_drop_hover(const struct wui_tk_widget *widget,
         (st.has_flags & WUI_TK_CSS_HAS_BORDER_COLOR) ? st.border_color
                                                      : wui_tk_color_from_argb32(0xFF89B4FAu),
         opacity);
-    box.border_width = wui_tk_css_resolve_int(st.border_width, 0, 2,
+    box.border_width = wui_tk_css_resolve_int(st.border_width, 0,
+                                              wui_tk_widget_px(widget, 2),
                                               &widget->style_scale, true);
     wui_tk_paint_box(paint, wui_tk_paint_bounds(paint), &box, NULL);
 }
@@ -1731,10 +1733,10 @@ static bool view_drop_event(struct wui_tk_widget *widget,
 static const wui_tk_widget_ops VIEW_OPS = {
     .name = "terminal-view",
     .prepare = view_prepare,
-    .event = view_event,
-    .cursor = view_cursor,
+    .event_px = view_event,
+    .cursor_px = view_cursor,
     .tick = view_tick,
-    .paint = view_paint,
+    .paint_px = view_paint,
     .accessibility = view_accessibility,
     .key_release = true,
 };
@@ -1757,6 +1759,7 @@ bool terminal_view_init(struct terminal *t)
     t->view = (struct terminal_view){0};
     t->view.pointer_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
     t->view.hover_cell = (wui_tk_vec2i){ .x = -1, .y = -1 };
+    /* Grid metrics, hit tests, and preedit painting share device pixels. */
     wui_tk_widget_init(&t->view.widget, &VIEW_OPS, NULL);
     wui_tk_widget_set_accessible_name(&t->view.widget, "Terminal");
     wui_tk_widget_set_style_identity(&t->view.widget, "terminal-view", NULL,

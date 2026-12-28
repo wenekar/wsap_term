@@ -210,6 +210,7 @@ struct terminal {
     uint64_t snapshot_frame;
     const struct wsap_vtcore *snapshot_term;
     wui_tk_rect2i ime_caret;
+    float ime_scale;
 
     wui_tk_scrollview *scrollview;
     struct terminal_view view;
