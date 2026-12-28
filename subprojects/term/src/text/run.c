@@ -7,7 +7,7 @@
 #include "simd.h"
 #include "unicode/utf8.h"
 
-uint8_t wsap_vtcore_unicode_fast_class[65536];
+uint8_t wsap_vtcore_unicode_fast_class[65536] = {0};
 uint8_t wsap_vtcore_unicode_fast_class_1f[4096];
 #define unicode_fast_class wsap_vtcore_unicode_fast_class
 #define unicode_fast_class_1f wsap_vtcore_unicode_fast_class_1f
