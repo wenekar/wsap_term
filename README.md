@@ -28,6 +28,7 @@ Add `-Denabled_renderers=cpu` for a CPU-only build. The [build and installation 
 |---|---|
 | Open Settings | Linux: `Ctrl+Shift+,`; macOS: `Cmd+,` |
 | Change fonts, colors, or themes | [Settings guide](docs/settings.md) |
+| Scroll history | A wheel notch moves three rows. Touchpad distances accumulate until they reach a full row. Horizontal motion goes to programs that request mouse reports and never moves history. |
 | Select text beyond the visible lines | Drag the selection above or below the terminal. The text scrolls faster as the pointer moves farther away. |
 | Select the scrollback and the screen | Select All in the context menu or command palette |
 | Use the macOS menu bar | The menus show the shortcuts of the active keymap |

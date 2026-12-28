@@ -1,7 +1,7 @@
 project(
     'wsap_term',
     'c',
-    version: '0.1.0',
+    version: '0.2.0',
     license: 'MIT',
     license_files: 'LICENSE',
     meson_version: '>=1.12.0',
@@ -216,7 +216,7 @@ wui_tk_options = [
 if window_system == 'x11'
     wui_tk_options += ['yasl:wayland=disabled', 'yasl:x11=enabled']
 endif
-wui_tk_sub = subproject('wui_tk', default_options: wui_tk_options)
+wui_tk_sub = subproject('wui_tk', version: '>=0.6.0', default_options: wui_tk_options)
 if wui_tk_sub.get_variable('enabled_renderers', ['']) != get_option('enabled_renderers')
     error('wui_tk enabled_renderers does not match enabled_renderers=' + ','.join(get_option('enabled_renderers')) + '. Refresh the downloaded wui_tk subproject, or remove an explicit conflicting -Dwui_tk:enabled_renderers override.')
 endif

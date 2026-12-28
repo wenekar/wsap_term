@@ -236,7 +236,8 @@ The `box` field shows the area that the renderer paints.
 | `type TEXT…` | One key press per character |
 | `text TEXT…` | Text as an input method commits it |
 | `move`, `down`, `up`, `click X Y [BUTTON]` | Pointer events. `BUTTON` is `left`, `middle`, or `right`. |
-| `scroll X Y LINES` | A wheel event |
+| `scroll X Y LINES` | A wheel event in whole lines (positive up) |
+| `pan X Y DX DY` | A precise scroll at `(X, Y)` by fractional device pixels (positive right and down) |
 | `leave` | The pointer leaves the surface |
 | `shortcut ACTION` | A keybind action, for example `new_tab` or `command_palette` |
 

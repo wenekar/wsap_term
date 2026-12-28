@@ -145,6 +145,21 @@ static void scroll_at_notches(int x, int y, uint32_t button, int lines,
     assert(wui_tk_surface_dispatch(surface, &event));
 }
 
+static bool scroll_px(float x, float y)
+{
+    wui_tk_rect2i view = terminal_view_rect(app_tabs_active(test_window));
+    struct wui_tk_surface *surface = wui_tk_yasl_ui_surface(test_window);
+    wui_tk_surface_prepare(surface);
+    wui_tk_ui_event event = wui_tk_ui_event_pointer((wui_tk_pointer_event){
+        .kind = WUI_TK_POINTER_SCROLL,
+        .pos = { .x = view.x + 3, .y = view.y + 4 },
+        .scroll_x = x,
+        .scroll_y = y,
+        .scroll_is_distance = true,
+    }, wui_tk_yasl_window_frame_time_ms(test_window));
+    return wui_tk_surface_dispatch(surface, &event);
+}
+
 static void scroll_at(int x, int y, uint32_t button, int lines, float delta)
 {
     scroll_at_notches(x, y, button, lines, delta, false);
@@ -391,6 +406,44 @@ static void scroll_wheel_accumulates_and_expands_test(struct session *session)
     drain_pipe();
 }
 
+static void scroll_distance_test(struct session *session)
+{
+    const wui_tk_grid_cell_metrics *met = terminal_font_metrics(app_tabs_active(test_window));
+    float cw = met->cell_w, ch = met->cell_h;
+    wsap_vtcore_scroll_to(session->term, 0);
+    assert(scroll_px(0, -ch / 2));
+    assert(scroll_px(2 * ch, ch / 2));
+    assert(view_offset(session) == 0);
+    assert(scroll_px(0, ch / 2));
+    assert(view_offset(session) == 1);
+    assert(!scroll_px(2 * cw, 0));
+    assert(view_offset(session) == 1);
+    assert(scroll_px(0, -ch));
+    assert(view_offset(session) == 0);
+
+    for (int i = 0; i < met->cell_h; i++)
+        assert(scroll_px(0, 1.0f));
+    assert(view_offset(session) == 1);
+    assert(scroll_px(0, -ch));
+
+    /* A partial history row cannot complete a cursor key on the alternate screen. */
+    assert(scroll_px(0, ch / 2));
+    feed(session->term, "\033[?1049h\033[?1007h");
+    drain_pipe();
+    assert(scroll_px(2 * cw, ch / 2));
+    expect_no_bytes();
+    assert(scroll_px(0, ch / 2));
+    expect_arrows('A', 1);
+
+    feed(session->term, "\033[?1000h\033[?1016h");
+    assert(scroll_px(-cw / 2, -ch / 2));
+    expect_no_bytes();
+    assert(scroll_px(-cw / 2, -ch / 2));
+    static const char diagonal[] = "\033[<66;4;5M\033[<65;4;5M";
+    expect_bytes(diagonal, sizeof(diagonal) - 1);
+    feed(session->term, "\033[?1000l\033[?1016l\033[?1049l");
+}
+
 /* input-10: Shift + right click opens the context menu while mode 1000 is enabled. */
 static void shift_right_click_opens_menu_test(struct session *session)
 {
@@ -510,6 +563,7 @@ int main(void)
     drag_outside_reports_clamped_test(session);
     motion_coalesced_per_cell_test(session);
     scroll_wheel_accumulates_and_expands_test(session);
+    scroll_distance_test(session);
     shift_right_click_opens_menu_test(session);
 
     feed(session->term, "\033[?1049h\033[?1007h");

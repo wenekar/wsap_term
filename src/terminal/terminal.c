@@ -144,6 +144,8 @@ static bool fit_font(struct terminal *t, int size_pt)
     t->font = want;
     t->font_size = size_pt;
     t->font_epoch = epoch;
+    if (m.cell_w != t->metrics.cell_w || m.cell_h != t->metrics.cell_h)
+        t->view.scroll_remainder = (wui_tk_vec2f){0};
     t->metrics = m;
     sync_cell_pixels(t);
     return true;

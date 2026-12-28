@@ -55,8 +55,11 @@ struct terminal_view {
      * pointer above or below the view, and the lines of its next step. */
     uint64_t autoscroll_timer;
     int autoscroll_lines;
-    /* Fractional lines accumulated per axis: [0] vertical, [1] horizontal. */
-    float scroll_remainder[2];
+    /* A partial history row must not become a mouse report or a cursor key. */
+    enum terminal_scroll_target {
+        SCROLL_HISTORY, SCROLL_MOUSE, SCROLL_ALTERNATE,
+    } scroll_target;
+    wui_tk_vec2f scroll_remainder; /* Device pixels toward the next cell. */
     /* Last cell reported to the program, or (-1, -1) after reset. */
     wui_tk_vec2i pointer_cell;
     /* Last hovered cell and snapshot version for link-hover caching. */
