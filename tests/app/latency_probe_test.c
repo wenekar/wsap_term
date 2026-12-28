@@ -4,6 +4,10 @@
 #ifndef _DEFAULT_SOURCE
 #  define _DEFAULT_SOURCE
 #endif
+/* macOS hides mkdtemp() when _POSIX_C_SOURCE is defined alone. */
+#ifndef _DARWIN_C_SOURCE
+#  define _DARWIN_C_SOURCE
+#endif
 #ifdef NDEBUG
 #  undef NDEBUG
 #endif
