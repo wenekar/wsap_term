@@ -1526,10 +1526,10 @@ static void scene_text_row_test(void)
 
 static void uninitialized_srgb_luts_test(void)
 {
-    unsigned blended = wui_tk_blend_channel_u8(255, 0, 128);
-    assert(blended > 180 && blended < 195);
     uint32_t px = wui_tk_blend_px_u32(0xFFFFFFFFu, 0xFF000000u, 128);
     assert((px & 0xFF) == 128);
+    unsigned blended = wui_tk_blend_channel_lut(255, 0, 128);
+    assert(blended > 180 && blended < 195);
 }
 
 static void pill_rounded_rect_symmetry_test(void)

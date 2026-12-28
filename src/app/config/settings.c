@@ -210,7 +210,7 @@ static void update_status(struct settings_form *form)
     else
         snprintf(status, sizeof(status), "No unsaved changes.");
     wui_tk_label_set_text(form->status, status);
-    wui_tk_button_set_disabled(form->save, !changed || invalid);
+    wui_tk_widget_set_disabled(wui_tk_button_widget(form->save), !changed || invalid);
 }
 
 static void filter_rows(struct settings_form *form)
@@ -497,7 +497,8 @@ static bool handle_root_event(struct settings_form *form,
             return true;
         }
         if (event->data.key.text == 's') {
-            if (!wui_tk_button_is_disabled(form->save)) save_form(form);
+            if (!wui_tk_widget_is_disabled(wui_tk_button_widget(form->save)))
+                save_form(form);
             return true;
         }
     }

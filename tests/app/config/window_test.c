@@ -317,7 +317,7 @@ int main(void)
     assert(app.app->config.window.font_size == 18);
     assert(app.app->config.terminal.scrollback == 2500);
     assert(painted(window, "Saved."));
-    assert(wui_tk_button_is_disabled((wui_tk_button *)find(window, "#settings-save")));
+    assert(wui_tk_widget_is_disabled(find(window, "#settings-save")));
     click(window, "#settings-cancel");
     window = reopen_settings(app.app, 980, 740);
 
