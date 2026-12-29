@@ -8,6 +8,8 @@ This guide describes the GitHub Actions workflows that build and test `wsap_term
 | Triggers | Pushes to `main`, pull requests, and manual runs |
 | Terminal core workflow | [`.github/workflows/term.yml`](../.github/workflows/term.yml) |
 | Terminal core triggers | Pushes and pull requests that change `subprojects/term/**`, and manual runs |
+| Rerun workflow | [`.github/workflows/rerun.yml`](../.github/workflows/rerun.yml) |
+| Rerun trigger | First attempt of a CI or Terminal core run that fails |
 | Manual run | “Actions” → “CI” → “Run workflow” |
 | Runners | GitHub-hosted |
 | Checkout credentials | Not retained |
@@ -32,6 +34,13 @@ The macOS job also uploads crash reports.
 
 `.github/workflows/term.yml` builds and tests the standalone terminal core in `subprojects/term` on Linux and macOS runners.
 The workflow also runs a ten-minute `libFuzzer` run on Linux.
+
+## Jobs without a runner
+
+GitHub fails a run if it finds no runner for a job within 15 minutes.
+The job then has no steps, and its annotation reads “The job was not acquired by Runner of type hosted”.
+`.github/workflows/rerun.yml` runs `tools/ci/rerun-unassigned.sh`, which reruns such a job up to three times.
+The script does not rerun a job that started, and it stops if a newer run exists for the branch.
 
 ## macOS runner
 
