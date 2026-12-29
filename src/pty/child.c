@@ -34,6 +34,14 @@ void pty_exec_child(int master_fd, int slave_fd, const int pipe_fds[2],
         _exit(126);
     ioctl(slave_fd, TIOCSCTTY, 0);
     tcsetpgrp(slave_fd, getpgrp());
+#if defined(__APPLE__)
+    /* macOS discards unread output when the last slave descriptor closes. If
+     * the session has opened /dev/tty, exit waits until the master reads the
+     * output or closes. */
+    int tty = open("/dev/tty", O_WRONLY);
+    if (tty >= 0)
+        close(tty);
+#endif
 
     route_fds(slave_fd, pipe_fds[1] >= 0 ? pipe_fds[1] : slave_fd);
 

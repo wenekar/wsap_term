@@ -116,6 +116,21 @@ static void test_child_output_is_byte_exact(void)
     assert(!memcmp(got, want, PAYLOAD));
 }
 
+/* Reads only after the child has had time to exit: macOS discards the unread
+ * output of an exited child unless its session has opened /dev/tty. */
+static void test_output_survives_child_exit(void)
+{
+    struct pty p = {0};
+    assert(spawn(&p, "echo last words") == 0);
+    usleep(200 * 1000);
+
+    unsigned char buf[64];
+    size_t n = drain_child(&p, buf, sizeof(buf) - 1);
+    pty_destroy(&p);
+    buf[n] = '\0';
+    assert(strstr((char *)buf, "last words") != NULL);
+}
+
 static void expect_env(const char *cmd, const char *needle, const char *alt)
 {
     struct pty p = {0};
@@ -697,6 +712,7 @@ int main(int argc, char **argv)
     test_output_mode_changes(argv[0]);
     test_empty_and_fd_zero();
     test_child_output_is_byte_exact();
+    test_output_survives_child_exit();
     test_spawn_locale_env();
     failures += test_spawn_term_env();
     failures += test_stale_home_terminfo();
