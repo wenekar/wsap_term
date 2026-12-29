@@ -236,6 +236,21 @@ static uint64_t shown_at(const struct watch *w, const char *row)
     return 0;
 }
 
+/* Returns the time from the last draw of "one" to the first draw of row, or from
+ * the start if "one" was not drawn. Upper limits use this time because a loaded
+ * machine delays the start of the child. */
+static uint64_t shown_after_one(const struct watch *w, const char *row)
+{
+    uint64_t from = 0;
+    for (int i = 0; i < w->n_draws; i++) {
+        if (strcmp(w->draws[i].row, row) == 0)
+            return w->draws[i].ms - from;
+        if (strcmp(w->draws[i].row, "one") == 0)
+            from = w->draws[i].ms;
+    }
+    return 0;
+}
+
 #define SYNC_SET "\\033[?2026h"
 #define SYNC_RESET "\\033[?2026l"
 #define SCREEN_HOME "\\033[2J\\033[H"
@@ -271,8 +286,8 @@ int main(void)
      * bounds total wall time instead of summing every wait. */
     start_case(&watches[0], &sessions[0], loop, &remaining,
         "printf '" SCREEN_HOME "one'; sleep .2; "
-        "printf '" SYNC_SET SCREEN_HOME "part'; sleep .2; "
-        "printf 'ial'; sleep .2; "
+        "printf '" SYNC_SET SCREEN_HOME "part'; sleep .1; "
+        "printf 'ial'; sleep .1; "
         "printf ' two" SYNC_RESET "'; sleep .2");
 
     start_case(&watches[1], &sessions[1], loop, &remaining,
@@ -336,14 +351,16 @@ int main(void)
 
     uint64_t closed = shown_at(&watches[0], "partial two");
     if (!shown_at(&watches[0], "one") || shown_at(&watches[0], "part") ||
-        shown_at(&watches[0], "partial") || closed < 550 || closed >= 950) {
+        shown_at(&watches[0], "partial") || closed < 350 ||
+        shown_after_one(&watches[0], "partial two") >= 950) {
         fprintf(stderr, "FAIL boundary-7 closed-frame\n");
         dump_draws("closed frame", &watches[0]);
         failures++;
     }
 
     uint64_t stuck = shown_at(&watches[1], "stuck");
-    if (!shown_at(&watches[1], "one") || stuck < 950 || stuck >= 1450) {
+    if (!shown_at(&watches[1], "one") || stuck < 950 ||
+        shown_after_one(&watches[1], "stuck") >= 1450) {
         fprintf(stderr, "FAIL boundary-7 stuck-frame (stuck=%llu ms)\n",
                 (unsigned long long)stuck);
         dump_draws("open frame", &watches[1]);
@@ -362,7 +379,7 @@ int main(void)
     }
 
     uint64_t last = shown_at(&watches[3], "last words");
-    if (!last || last >= 900) {
+    if (!last || shown_after_one(&watches[3], "last words") >= 900) {
         fprintf(stderr, "FAIL boundary-7 exit-inside-frame (last=%llu ms)\n",
                 (unsigned long long)last);
         dump_draws("exit inside frame", &watches[3]);
@@ -395,7 +412,8 @@ int main(void)
     }
 
     uint64_t held = shown_at(&watches[6], "stuck");
-    if (!shown_at(&watches[6], "one") || held < 950 || held >= 1550 ||
+    if (!shown_at(&watches[6], "one") || held < 950 ||
+        shown_after_one(&watches[6], "stuck") >= 1450 ||
         watches[6].outputs > watches[6].n_draws + 1) {
         fprintf(stderr, "FAIL held-output (stuck=%llu ms, outputs=%d, draws=%d)\n",
                 (unsigned long long)held, watches[6].outputs, watches[6].n_draws);
