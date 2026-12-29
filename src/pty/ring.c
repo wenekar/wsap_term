@@ -95,12 +95,25 @@ void pty_ring_wake(struct pty_ring *r)
         wake_consumer(r);
 }
 
-/* Wakes the loop thread for parsed output that no wake covers. */
+void pty_ring_hold_output(struct pty_ring *r)
+{
+    atomic_store_explicit(&r->output_held, 1, memory_order_seq_cst);
+}
+
+void pty_ring_resume_output(struct pty_ring *r)
+{
+    atomic_store_explicit(&r->output_held, 0, memory_order_seq_cst);
+}
+
+/* Wakes the loop thread for parsed output that no wake covers. While the
+ * output is held, the loop thread reads it without a wake. */
 static void release_output_wake(struct worker *w)
 {
     if (!w->unsignaled)
         return;
     w->unsignaled = 0;
+    if (atomic_load_explicit(&w->r->output_held, memory_order_seq_cst))
+        return;
     w->interval_wakes++;
     wake_consumer(w->r);
 }

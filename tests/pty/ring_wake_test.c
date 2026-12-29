@@ -19,7 +19,8 @@
  * bursts does not wake it for each burst. It holds a wake that follows another
  * one too closely and releases it after a short timeout, so the last burst of a
  * flood still wakes the loop thread. A signal that was already pending must not
- * swallow the next one.
+ * swallow the next one. Output causes no wake while the loop thread holds it,
+ * and wakes the loop thread again after that.
  *
  * The test reads a pipe as the pty transport of a `struct pty`, so it controls
  * every byte and every boundary without a child process. Each step of the loop
@@ -28,6 +29,8 @@
  */
 
 #define STEP_TIMEOUT_MS 2000
+/* The wait for a wake that must not arrive. */
+#define HELD_WAIT_MS 50
 /* A burst that stays below the batch of the worker. */
 #define SMALL_BYTES 64u
 /* A burst of the size that the kernel pty hands over in one read. */
@@ -145,6 +148,36 @@ static int flood(struct yasl_loop *loop, int fd, const char *buf, size_t len,
     return 0;
 }
 
+/* Holds the output, and checks that a parsed burst causes no wake while a
+ * wake for another reason still arrives. */
+static int held(struct yasl_loop *loop, struct pty_ring *r, int fd,
+                const char *buf, size_t len, const struct watch *w,
+                size_t *total)
+{
+    pty_ring_hold_output(r);
+    unsigned before = watch_wakes(w);
+    if (write(fd, buf, len) != (ssize_t)len) {
+        fprintf(stderr, "FAIL: the held burst was not written\n");
+        return 1;
+    }
+    *total += len;
+    if (yasl_loop_step(loop, HELD_WAIT_MS) > 0 || watch_wakes(w) != before) {
+        fprintf(stderr, "FAIL: held output woke the loop thread\n");
+        return 1;
+    }
+    if (watch_bytes(w) != *total) {
+        fprintf(stderr, "FAIL: the held burst was not parsed\n");
+        return 1;
+    }
+    pty_ring_wake(r);
+    if (yasl_loop_step(loop, STEP_TIMEOUT_MS) <= 0 || watch_wakes(w) != before + 1) {
+        fprintf(stderr, "FAIL: no requested wake while the output is held\n");
+        return 1;
+    }
+    pty_ring_resume_output(r);
+    return 0;
+}
+
 int main(void)
 {
     int fds[2];
@@ -189,6 +222,12 @@ int main(void)
 
     /* A small burst after the flood wakes the loop thread, so the worker left
      * no wake held. */
+    if (!status && burst(loop, fds[1], small, sizeof small, &w,
+                         total += sizeof small))
+        status = 1;
+
+    if (!status && held(loop, &ring, fds[1], small, sizeof small, &w, &total))
+        status = 1;
     if (!status && burst(loop, fds[1], small, sizeof small, &w,
                          total += sizeof small))
         status = 1;

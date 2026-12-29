@@ -202,6 +202,20 @@ void session_on_keystroke(struct session *s, uint64_t time_ms);
 uint64_t session_last_keystroke_ms(const struct session *s);
 
 /*
+ * Stops the host output callback for new output until session_begin_read().
+ * Call it on the loop thread when a later read of the terminal is certain, for
+ * example by a requested frame. The other host callbacks continue.
+ */
+void session_hold_output(struct session *s);
+
+/*
+ * Permits the host output callback again. Call it on the loop thread before
+ * each read of the terminal for a frame, so output that the read misses calls
+ * the callback.
+ */
+void session_begin_read(struct session *s);
+
+/*
  * Reaps the exited child of each live session and ends its output. The host
  * exit callback follows the last byte of that session's output. Call it on the
  * loop thread.

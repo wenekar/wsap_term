@@ -141,10 +141,12 @@ The session uses this source to select the newline policy for each data span.
 The worker starts before the session returns.
 If the worker cannot start, the session does not open.
 
-The worker wakes the loop thread once for each 32 KiB of parsed data.
-It also wakes the loop thread when an input source runs dry.
+The worker checks for a wake after each 32 KiB of parsed data and when an input source runs dry.
 Short output wakes the loop thread immediately.
-A high-volume stream does not signal the loop thread for each small read.
+A wake that would exceed four output wakes in 1 ms waits for up to about 1 ms.
+After the first wake, the terminal holds further output wakes until a frame reads the terminal, because that frame shows all output parsed before the read.
+Continuous output therefore wakes the loop thread about once per frame, and output in a hidden window or an inactive tab does not wake the loop thread.
+Titles, clipboard requests, notifications, the bell, and the end of the output still wake the loop thread.
 `benchmarks/pty-wake-batching.md` records benchmark measurements.
 
 Output from independent processes has no guaranteed order across the two transports.

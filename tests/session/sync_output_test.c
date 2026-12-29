@@ -17,7 +17,7 @@
 #include "yasl/yasl.h"
 #include <wui_tk/types.h>
 
-enum { DRAWS_MAX = 64, CASE_COUNT = 6 };
+enum { DRAWS_MAX = 64, CASE_COUNT = 7, FRAME_DELAY_MS = 100 };
 
 struct draw {
     uint64_t ms;
@@ -41,6 +41,10 @@ struct watch {
     bool timer_armed;
     bool closed_seen;
     bool hold_done;
+    /* Reads the terminal in a later frame and holds the output until then. */
+    bool deferred_frames;
+    uint64_t frame_timer;
+    int outputs;
     uint64_t hold_timer;
     uint64_t timer_after_close;
     uint64_t timer_after_exit;
@@ -79,13 +83,39 @@ static void read_row(struct watch *w, char *out, size_t size)
     out[n] = '\0';
 }
 
+static void draw(struct watch *w);
+
+static uint64_t on_frame(void *ud, uint64_t id, uint64_t interval_ns)
+{
+    (void)id;
+    (void)interval_ns;
+    struct watch *w = ud;
+    w->frame_timer = 0;
+    session_begin_read(w->session);
+    draw(w);
+    return 0;
+}
+
 static void on_output(void *ud)
 {
     struct watch *w = ud;
+    w->outputs++;
     if (w->exited) {
         w->spurious_after_exit++;
         return;
     }
+    if (!w->deferred_frames) {
+        draw(w);
+        return;
+    }
+    session_hold_output(w->session);
+    if (!w->frame_timer)
+        w->frame_timer = yasl_loop_add_timer(
+            w->loop, WUI_TK_MS_TO_NS(FRAME_DELAY_MS), on_frame, w);
+}
+
+static void draw(struct watch *w)
+{
     if (w->check_close_cancels_timer && w->closed_seen && !w->hold_done)
         w->spurious_after_close++;
     if (w->n_draws >= DRAWS_MAX - 1)
@@ -177,6 +207,10 @@ static void finish_case(struct watch *w)
     if (w->hold_timer) {
         yasl_loop_del_timer(w->loop, w->hold_timer);
         w->hold_timer = 0;
+    }
+    if (w->frame_timer) {
+        yasl_loop_del_timer(w->loop, w->frame_timer);
+        w->frame_timer = 0;
     }
     unlink(w->script);
     assert(w->exited);
@@ -272,6 +306,14 @@ int main(void)
         "read _; printf ' words'");
     watches[5].check_exit_cancels_timer = true;
 
+    /* A mode 2026 frame that opens while the host holds the output causes no
+     * wake. The next read must start the timeout, because no output follows. */
+    start_case(&watches[6], &sessions[6], loop, &remaining,
+        "for i in 1 2 3 4; do printf '" SCREEN_HOME "one'; sleep .01; done; "
+        "printf '" SYNC_SET SCREEN_HOME "stuck'; sleep 3");
+    watches[6].stop_on_stuck = true;
+    watches[6].deferred_frames = true;
+
     struct loop_timeout timeout = { .loop = loop };
     assert(yasl_loop_add_timer(loop, WUI_TK_MS_TO_NS(5000),
                                on_all_timeout, &timeout));
@@ -349,6 +391,15 @@ int main(void)
                 watches[5].spurious_after_exit,
                 (unsigned long long)shown_at(&watches[5], "last words"));
         dump_draws("exit cancels timer", &watches[5]);
+        failures++;
+    }
+
+    uint64_t held = shown_at(&watches[6], "stuck");
+    if (!shown_at(&watches[6], "one") || held < 950 || held >= 1550 ||
+        watches[6].outputs > watches[6].n_draws + 1) {
+        fprintf(stderr, "FAIL held-output (stuck=%llu ms, outputs=%d, draws=%d)\n",
+                (unsigned long long)held, watches[6].outputs, watches[6].n_draws);
+        dump_draws("held output", &watches[6]);
         failures++;
     }
 

@@ -94,6 +94,19 @@ static void notify_output(struct session *s)
         s->host->output(s->host_ud);
 }
 
+void session_hold_output(struct session *s)
+{
+    pty_ring_hold_output(&s->ring);
+}
+
+void session_begin_read(struct session *s)
+{
+    pty_ring_resume_output(&s->ring);
+    /* A synchronized frame can begin while the output is held. Track it here,
+     * because no wake starts its time limit. */
+    (void)sync_frame_poll(s);
+}
+
 static uint64_t on_sync_timer(void *ud, uint64_t id, uint64_t delay_ns)
 {
     struct session *s = ud;

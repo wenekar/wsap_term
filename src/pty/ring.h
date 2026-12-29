@@ -45,6 +45,8 @@ struct pty_ring {
      * thread when it drains the signal. A zero value permits the next
      * signal. */
     _Atomic int wake_pending;
+    /* Set while the consumer has output to collect, so output needs no wake. */
+    _Atomic int output_held;
     /* The loop thread asks for the end of the output. The worker drains the
      * sources and then publishes the end. */
     _Atomic int end_requested;
@@ -73,5 +75,19 @@ void pty_ring_end(struct pty_ring *r);
  * Safe to call from any thread.
  */
 void pty_ring_wake(struct pty_ring *r);
+
+/*
+ * Stops the wakes for output until pty_ring_resume_output(). Call it on the
+ * loop thread when a later read of the parsed content is certain, for example
+ * by a requested frame. pty_ring_wake() and the end of the output still wake
+ * the loop thread.
+ */
+void pty_ring_hold_output(struct pty_ring *r);
+
+/*
+ * Permits wakes for output again. Call it on the loop thread before it reads
+ * the parsed content, so output that the read misses causes a wake.
+ */
+void pty_ring_resume_output(struct pty_ring *r);
 
 #endif

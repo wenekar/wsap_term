@@ -104,3 +104,13 @@ four, the first four writes of an echo wake the loop thread in about 7 µs, as
 before, and a fifth write within the same 1 ms waits about 1.06 ms.
 
 macOS uses the same limit and is not measured.
+
+## Held output
+
+Recorded: 2026-12-29
+
+After an output wake, the worker sends no further output wake until a frame
+reads the terminal. That frame shows all output parsed before the read, so an
+earlier wake has no effect. In a flood, this change reduces the thread wakes of
+the process from 4096 to 403 per second. `redraw-cost.md` lists the other
+workloads and the input latency.

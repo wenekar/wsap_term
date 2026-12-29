@@ -71,6 +71,7 @@ meson test -C build --benchmark transport-bench --verbose
 | --- | --- |
 | [transport-bench.md](transport-bench.md) | PTY master-slave roundtrip bandwidth. |
 | [pty-wake-batching.md](pty-wake-batching.md) | Reader worker wakeup batching. |
+| [redraw-cost.md](redraw-cost.md) | CPU time and thread wakes of visible and hidden windows. |
 
 ### UI and renderer
 

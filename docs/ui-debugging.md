@@ -205,7 +205,7 @@ Widget bounds and event positions use surface space, while a widget paints in it
 
 `scripts/wsap-damage-probe [OUTDIR]` runs a private instance on headless Weston.
 It prints the Wayland damage of each commit during an idle period and during tab title changes.
-An idle frame commits no damage or only the cursor row.
+An idle frame commits a single pixel or only the cursor row.
 A tab title change damages only its own tab.
 
 ### Text boxes

@@ -36,6 +36,7 @@ Color fields store ARGB values or palette indices directly without color convers
 `src/pty/ring.h` defines `struct pty_ring`.
 The worker thread reads PTY data into `buf` and parses the bytes directly. The ring stores no duplicate copy of terminal output.
 The worker thread sets `wake_pending` before writing to `event_wr`. The event loop thread reads `event_fd` and clears `wake_pending`.
+The event loop thread sets `output_held` when a frame is due and clears it before that frame reads the terminal. The worker sends no output wake while `output_held` is set.
 The atomic flags `end_requested` and `end_published` synchronize the stream termination state between threads.
 These atomic variables do not require separate cache line alignment because event signaling occurs infrequently relative to PTY read parsing.
 

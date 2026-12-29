@@ -417,6 +417,8 @@ if get_option('integration_tests')
         ['exit-test', python, files('app/integration/exit_test.py'), [], {}, 60],
         ['debug-half-close-test', python, files('app/integration/debug_half_close_test.py'), [], {}, 60],
         ['display-lost-test', python, files('app/integration/display_lost_test.py'), [], {}, 60],
+        ['redraw-cost-test', python,
+            [files('app/integration/redraw_cost_test.py')] + (has_vulkan ? ['vulkan'] : []), [], {}, 60],
     ]
     if has_vulkan
         integration_cases += [

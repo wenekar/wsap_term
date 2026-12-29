@@ -12,7 +12,7 @@ yasl owns native windows, the event loop, input, and frame pacing. `subprojects/
 
 `wui_tk_yasl_window_native_draw()` prepares the render target of a native surface for the app composer. For a CPU surface, `wui_tk_yasl_window_native_draw()` acquires a borrowed framebuffer with `yasl_cpu_acquire()`. When `yasl_cpu_acquire()` returns `-EAGAIN`, the window schedules a retry on the next frame; when the acquired buffer has invalid dimensions or a row stride that does not match tightly packed 32-bit pixels, `wui_tk_yasl_window_native_draw()` cancels the acquisition with `yasl_cpu_discard()`. Otherwise, `wui_tk_yasl_window_native_draw()` passes the borrowed buffer to the app composer as a fresh `wui_tk_framebuffer` because the acquired display buffer does not retain pixels from prior frames.
 
-The app composer renders the frame and calls `wui_tk_yasl_window_present()` with the frame, the damage list, and the presentation state. For a GPU target, `wui_tk_yasl_window_present()` records whether the GPU submitted the frame. For a CPU target, `wui_tk_yasl_window_present()` submits the acquired framebuffer with `yasl_cpu_commit()`, passing the damage rectangle list for partial updates or `NULL` and `0` when the full surface changes. If the composer returns without committing an acquired CPU frame, `wui_tk_yasl_window_native_draw()` cancels the active acquisition with `yasl_cpu_discard()`.
+The app composer renders the frame and calls `wui_tk_yasl_window_present()` with the frame, the damage list, and the presentation state. For a GPU target, `wui_tk_yasl_window_present()` records whether the GPU submitted the frame. For a CPU target, `wui_tk_yasl_window_present()` submits the acquired framebuffer with `yasl_cpu_commit()`, passing the damage rectangle list for partial updates or `NULL` and `0` when the full surface changes. On Wayland, the acquired buffer contains the previous frame, except after a resize or during continuous full repaints, so the renderer paints only the damaged rows (`yasl_cpu_frame.preserved`). If the composer returns without committing an acquired CPU frame, `wui_tk_yasl_window_native_draw()` cancels the active acquisition with `yasl_cpu_discard()`.
 
 ## Shortcut input
 
@@ -57,7 +57,7 @@ The input queue owns copied paste and drop payloads, and a successful pop transf
 
 ## Event loop
 
-The app owns a single `yasl_loop` that runs the sessions, the signal watch, the inspector socket, the host timers, and the yasl display. Each session runs one worker thread that reads its PTY and parses the output into the terminal, signaling the loop thread when the terminal has new content or host events so the loop thread dispatches those events and draws the next frame. `app_run()` runs the loop with `yasl_loop_run()`.
+The app owns a single `yasl_loop` that runs the sessions, the signal watch, the inspector socket, the host timers, and the yasl display. Each session runs one worker thread that reads its PTY and parses the output into the terminal, signaling the loop thread when the terminal has new content or host events so the loop thread dispatches those events and draws the next frame. Output that arrives before that frame reads the terminal causes no further signal. `app_run()` runs the loop with `yasl_loop_run()`.
 
 At the first `wui_tk_yasl_window_open()`, the window host gives yasl the loop and an event callback. Each loop step then runs in this order:
 

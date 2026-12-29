@@ -28,9 +28,14 @@ static void report_title(struct terminal *t)
         t->host.title_changed(t->host.ud, t);
 }
 
+/* Every path that drops this redraw request, such as a hidden window or an
+ * inactive tab, requests a redraw when the terminal shows again. That frame
+ * reads the terminal, so the output needs no further reports until then. */
 static void session_output(void *ud)
 {
-    report_output(ud);
+    struct terminal *t = ud;
+    session_hold_output(&t->session);
+    report_output(t);
 }
 
 static void session_title_changed(void *ud)
@@ -453,6 +458,7 @@ void terminal_adjust_font_size(struct terminal *t, int delta_pt)
 
 static bool capture_frame(struct terminal *t, struct wsap_vtcore *term, uint64_t now_ms)
 {
+    session_begin_read(&t->session);
     wsap_vtcore_lock(term);
     bool ok = wsap_vtcore_snapshot_update_frame(t->snapshot, term);
     if (ok) {
