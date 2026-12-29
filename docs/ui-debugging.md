@@ -195,7 +195,7 @@ Some widgets lay out sub-rectangles without child widgets, such as tabs, close b
 
 Every scene records which widget emitted each operation. Each widget paints inside a scope and can split operations into parts, such as a single tab or a single row. `wui_tk` assigns each child widget its own scope, widget paint callbacks draw only their own content, and the inspector does not dereference a scope owner removed from the tree.
 
-Scopes also control redraw damage. Each scope hashes its own operations and records the pixels that those operations touch. `wui_tk_damage_track()` compares scopes between two frames and marks the old and new pixels of each changed scope as damaged.
+Scopes also control redraw damage. The scene hashes each operation and records the pixels that it touches. `wui_tk_damage_track()` compares two frames and damages the old and new pixels of the operations that changed inside a scope, so a blinking caret damages only the caret. When the set or order of scopes changes, it damages all pixels of the scopes that changed.
 
 ### Coordinates
 
@@ -206,7 +206,7 @@ Widget bounds and event positions use surface space, while a widget paints in it
 `scripts/wsap-damage-probe [OUTDIR]` runs a private instance on headless Weston.
 It prints the Wayland damage of each commit during an idle period and during tab title changes.
 An idle frame commits a single pixel or only the cursor row.
-A tab title change damages only its own tab.
+A tab title change damages only the title of its own tab.
 
 ### Text boxes
 
