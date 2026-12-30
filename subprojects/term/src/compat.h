@@ -39,6 +39,18 @@
 #define WSAP_VTCORE_MAYBE_UNUSED
 #endif
 
+/* Prefetch streaming history data without displacing frequently used rows. */
+static inline void wsap_vtcore_prefetch_stream(const void *address)
+{
+#if defined(WSAP_VTCORE_HAVE_BUILTINS)
+    __builtin_prefetch(address, 0, 0);
+#elif defined(WSAP_VTCORE_HAVE_MSVC_BITOPS) && (defined(_M_X64) || defined(_M_IX86))
+    _mm_prefetch((const char *)address, _MM_HINT_NTA);
+#else
+    (void)address;
+#endif
+}
+
 #if defined(WSAP_VTCORE_HAVE_BUILTINS)
 #define WSAP_VTCORE_EXPECT(x, v) __builtin_expect((x), (v))
 #define WSAP_VTCORE_LIKELY(x) __builtin_expect(!!(x), 1)

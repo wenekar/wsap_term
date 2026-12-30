@@ -14,6 +14,9 @@ project('wsap_vtcore', 'c',
 )
 
 cc = meson.get_compiler('c')
+if cc.get_id() == 'msvc'
+  add_project_arguments('/experimental:c11atomics', '/utf-8', '-D_CRT_SECURE_NO_WARNINGS', language: 'c')
+endif
 m_dep = cc.find_library('m', required: false)
 thread_dep = dependency('threads')
 if get_option('arch_flag') != ''

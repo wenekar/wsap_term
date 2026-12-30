@@ -531,7 +531,7 @@ static uint64_t evict_simple_run(struct hist *h, uint64_t k)
     }
 
     while (n + 16 <= k && tail + 16 <= head) {
-        __builtin_prefetch(&ring[(tail + 32) & rmask], 0, 0);
+        wsap_vtcore_prefetch_stream(&ring[(tail + 32) & rmask]);
         if ((tail & 15) == 0) {
             const struct hist_block *b = &h->blocks[(tail & rmask) / 16];
             if (b->seq == tail + 1 && b->epoch == h->index_epoch && b->cols == h->wrap_cols &&
@@ -5168,7 +5168,7 @@ void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols)
                 h->counted_rows = counted;
                 continue;
             }
-            __builtin_prefetch(&ring[(seq + 16) & mask], 0, 0);
+            wsap_vtcore_prefetch_stream(&ring[(seq + 16) & mask]);
             struct hline *p = ring + idx;
             uint32x4x4_t v = vld4q_u32((const uint32_t *)(const void *)p);
             uint32x4_t cw = v.val[2];
@@ -5259,9 +5259,9 @@ void wsap_vtcore_hist_prepare_rows(struct hist *h, int cols)
                     const struct hline *nxt = &ring[(seq + 24 + (uint64_t)j) & mask];
                     if (nxt->off != NO_TEXT) {
                         const uint8_t *wm = part_text(h, nxt) + nxt->text_len + nxt->attr_len;
-                        __builtin_prefetch(wm, 0, 0);
+                        wsap_vtcore_prefetch_stream(wm);
                         if (nxt->cells > 64)
-                            __builtin_prefetch(wm + ((nxt->cells - 1u) >> 3), 0, 0);
+                            wsap_vtcore_prefetch_stream(wm + ((nxt->cells - 1u) >> 3));
                     }
                 }
             }
