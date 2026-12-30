@@ -1307,7 +1307,7 @@ static bool name_valid(const char *s)
 struct wsap_vtcore *wsap_vtcore_new(const struct wsap_vtcore_options *opt)
 {
     tables_init();
-    static const struct wsap_vtcore_options defaults;
+    static const struct wsap_vtcore_options defaults = {0};
     if (!opt)
         opt = &defaults;
     for (size_t i = 0; i < sizeof(opt->reserved) / sizeof(opt->reserved[0]); i++)

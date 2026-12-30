@@ -68,21 +68,19 @@ static bool kitty_parse(struct kitty_control *k, const char *p, const char *end,
         seen |= bit;
         const char *v = p;
         while (p < end && *p != ',') p++;
-        if (key == 'a' || key == 't' || key == 'd' || key == 'o') {
+        if (key == 'a' || key == 't' || key == 'd' || key == 'o' || key == 'e') {
             if (p - v != 1) return false;
             if (key == 'a') k->action = *v;
             else if (key == 't') k->medium = *v;
             else if (key == 'd') g->delete_mode = *v;
+            else if (key == 'e') k->feature = *v;
             else if (*v == 'z') g->zlib = true;
             else k->unsupported = true;
         } else {
             uint32_t n;
             int *field = NULL;
             bool negative = key == 'z' && v < p && *v == '-';
-            if (key == 'e') {
-                if (p - v != 1) return false;
-                k->feature = *v;
-            } else if (!kitty_uint(v + negative, p, &n)) {
+            if (!kitty_uint(v + negative, p, &n)) {
                 return false;
             } else switch (key) {
             case 'f': k->format = n; break;
