@@ -16,11 +16,11 @@ meson compile -C build
 ./build/bin/wsap_term
 ```
 
-Pass `-Denabled_renderers=cpu` for a CPU-only build, and run `meson test -C build --print-errorlogs` for the test suite.
+Pass `-Denabled_renderers=cpu` for a CPU-only build. Run `meson test -C build --print-errorlogs` to execute the test suite.
 
 ## Documentation
 
-Browse the [documentation index](docs/README.md) for [build and installation](docs/build.md), [usage](docs/usage.md), [settings](docs/settings.md), [inline graphics](docs/graphics.md), [SSH](docs/ssh.md), and [development](docs/development.md).
+[docs/README.md](docs/README.md) indexes the full reference set, including [build and install](docs/build.md), [usage](docs/usage.md), [settings](docs/settings.md), [inline graphics](docs/graphics.md), [SSH](docs/ssh.md), and [development](docs/development.md).
 
 ## License
 

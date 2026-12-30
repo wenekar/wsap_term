@@ -1,7 +1,5 @@
 # Documentation
 
-This index links to the embedding, API, architecture, and verification guides for `wsap_vtcore`.
-
 | Guide | Contents |
 |---|---|
 | [Embedding](embedding.md) | Headers, build integration, core interfaces, and public API rules |

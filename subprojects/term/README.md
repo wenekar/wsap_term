@@ -19,4 +19,4 @@ meson setup build && meson test -C build
 
 ## Documentation
 
-Browse the [documentation index](docs/README.md) for [embedding](docs/embedding.md), [SIMD dispatch](docs/simd.md), the [API guide](docs/api.md), [architecture](docs/architecture.md), [security](docs/security.md), [testing](docs/testing.md), [build validation](docs/build-validation.md), and [compatibility](docs/compatibility.md).
+[docs/README.md](docs/README.md) indexes the core reference guides: [embedding](docs/embedding.md), [SIMD dispatch](docs/simd.md), [API](docs/api.md), [architecture](docs/architecture.md), [security](docs/security.md), [testing](docs/testing.md), [build validation](docs/build-validation.md), and [compatibility](docs/compatibility.md).

@@ -13,7 +13,7 @@
 
 ## Terminfo setup and cache
 
-Setup runs once per host when opening a remote terminal. For an uncached host, `wsap-ssh` opens one extra non-interactive setup connection with port forwarding disabled (`ClearAllForwardings=yes`). That setup connection compiles the active terminfo capabilities into `~/.terminfo` on the remote host with `tic` and verifies with `tput` that the remote host resolves the installed entry. If `tic` is unavailable, the remote host ignores `~/.terminfo`, or the setup command fails, `wsap-ssh` falls back to `xterm-256color`. For invocations that do not open a remote terminal — such as tunnels (`ssh -N`), remote commands without `-t`, and configuration queries (`ssh -G`) — `wsap-ssh` skips the setup and runs `ssh` directly with unchanged arguments.
+Setup runs once per host when opening a remote terminal. For an uncached host, `wsap-ssh` opens an extra non-interactive setup connection with port forwarding disabled (`ClearAllForwardings=yes`). That setup connection compiles the active terminfo capabilities into `~/.terminfo` on the remote host with `tic` and verifies with `tput` that the remote host resolves the installed entry. If `tic` is unavailable, the remote host ignores `~/.terminfo`, or the setup command fails, `wsap-ssh` falls back to `xterm-256color`. For invocations that do not open a remote terminal — such as tunnels (`ssh -N`), remote commands without `-t`, and configuration queries (`ssh -G`) — `wsap-ssh` skips setup and runs `ssh` directly with unchanged arguments.
 
 On first contact with a password-only host that does not use an SSH agent or connection sharing (`ControlMaster`), the extra setup connection triggers a second password prompt. Set `WSAP_SSH_TERM=xterm-256color` to skip the setup connection and avoid the second prompt.
 
@@ -39,11 +39,11 @@ For Fish:
 source ~/.local/share/wsap_term/shell/wsap-ssh.fish
 ```
 
-Replace `~/.local` with your installation prefix. You can also run `wsap-ssh host` directly in any shell. If `wsap-ssh` is not in `PATH`, the shell function runs `ssh` directly. Outside a `wsap_term` session, `wsap-ssh` runs `ssh` with unchanged arguments.
+Replace `~/.local` with the active installation prefix. Invoke `wsap-ssh host` directly in any shell when the shell function is not loaded. If `wsap-ssh` is not in `PATH`, the shell function runs `ssh` directly. Outside a `wsap_term` session, `wsap-ssh` runs `ssh` with unchanged arguments.
 
 ## Remote `sudo` sessions
 
-Because `wsap-ssh` installs the terminfo entry into the remote user's `~/.terminfo` directory, running `sudo` with `env_reset` changes `HOME` to the target account. Programs such as `nano`, `less`, and `htop` then cannot find `xterm-wsap-256color`. Pass `TERM=xterm-256color` to `sudo`, or install `xterm-wsap-256color` into the system terminfo database on the remote host (`/usr/share/terminfo` or `/etc/terminfo`):
+Because `wsap-ssh` installs the terminfo entry into the remote user's `~/.terminfo` directory, running `sudo` with `env_reset` changes `HOME` to the target account. Programs such as `nano`, `less`, and `htop` then cannot locate `xterm-wsap-256color`. Pass `TERM=xterm-256color` to `sudo`, or install `xterm-wsap-256color` into the system terminfo database on the remote host (`/usr/share/terminfo` or `/etc/terminfo`):
 
 ```sh
 sudo TERM=xterm-256color COMMAND
@@ -51,7 +51,7 @@ sudo TERM=xterm-256color COMMAND
 
 ## Remote color support
 
-Remote SSH servers often discard `COLORTERM` and `TERM_PROGRAM`. `wsap-ssh` passes `-o SendEnv=COLORTERM TERM_PROGRAM` on the session connection so `ssh` forwards both variables without overriding `SetEnv` options in your SSH configuration. To accept both variables, add `AcceptEnv` to the remote SSH server configuration (`/etc/ssh/sshd_config`) rather than your local SSH client configuration:
+Remote SSH servers often discard `COLORTERM` and `TERM_PROGRAM`. `wsap-ssh` passes `-o SendEnv=COLORTERM TERM_PROGRAM` on the session connection so `ssh` forwards both variables without overriding `SetEnv` options in the local SSH client configuration. To accept both variables, add `AcceptEnv` to the remote SSH server configuration (`/etc/ssh/sshd_config`) rather than the local SSH client configuration:
 
 ```text
 AcceptEnv COLORTERM TERM_PROGRAM

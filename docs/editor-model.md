@@ -1,85 +1,35 @@
 # Editor document model
 
-This design note describes the editor document model recorded in commit `e4894e0`. The editor and its tests are not part of `wsap_term` at commit `58c9d47`.
+Historical design record for the editor document model at commit `e4894e0`. The editor and its tests were removed from `wsap_term` at commit `58c9d47`.
 
-The design places the document model above the base library and below the UI library. The model does not depend on yasl, the terminal core, or UI headers.
+The design places the document model between the base library and the UI library without depending on YASL, `wsap_vtcore`, or UI headers.
 
 ## Text buffer
 
-`editor_text` is a piece table.
-Two buffers hold the bytes: the original file bytes and the bytes that
-insertions add.
-A piece points into one buffer.
-A weight-balanced tree holds the pieces.
-Each node counts its bytes, line breaks, and CRLF pairs.
-An edit splits the tree at the byte offset and joins a new piece.
-An insert and a delete cost O(log N).
+`editor_text` is a piece table backed by two byte buffers: the original file buffer and an append-only insertion buffer. Each piece references one buffer, and a weight-balanced tree indexes the pieces while tracking byte count, line breaks, and CRLF pairs per node. Each edit splits the tree at the byte offset and joins a new piece in O(log N) time.
 
-A piece holds at most 64 line breaks and 8192 bytes.
-A line lookup therefore scans one short piece.
-`editor_text_line` reads one line of the line index.
-`editor_text_locate` gives the line and the byte column of an offset.
-`editor_text_crlf_count` counts CRLF pairs, also across a piece boundary.
-`editor_text_line_ending` reports CRLF when the text holds one CRLF pair.
+Each piece stores at most 64 line breaks and 8,192 bytes, bounding every line lookup to a short scan. `editor_text_line` reads a single line from the line index, `editor_text_locate` returns the line and byte column of an offset, `editor_text_crlf_count` counts CRLF pairs including pairs spanning piece boundaries, and `editor_text_line_ending` reports CRLF whenever the buffer contains at least one CRLF pair.
 
 ## Positions
 
-`editor/position.h` converts a byte offset to an LSP position and back.
-The column counts UTF-8 bytes, UTF-16 code units, or UTF-32 code points.
-A code point above U+FFFF takes two UTF-16 units.
-An offset inside a UTF-8 sequence is not a position, and a column inside a
-surrogate pair is not an offset.
-An invalid byte counts as one code point.
+`editor/position.h` converts between byte offsets and LSP positions. Columns count UTF-8 bytes, UTF-16 code units, or UTF-32 code points, where any code point greater than `U+FFFF` occupies two UTF-16 code units. A byte offset inside a UTF-8 sequence is not a valid position, a column inside a surrogate pair is not a valid offset, and an invalid byte counts as one code point.
 
 ## Undo and redo
 
-`editor_undo` is the command history.
-One change holds the byte offset, the removed bytes, and the inserted bytes.
-A group holds one or more changes.
-Adjacent typing joins one group, and so does an adjacent delete run.
-`editor_undo_break` ends a group.
-`EDITOR_EDIT_COMMAND` always starts a new group.
-A new edit drops the redo part of the history.
-`editor_undo_modified` compares the applied group count with the save point.
+`editor_undo` manages command history. Each change records its byte offset, removed bytes, and inserted bytes; each group contains one or more changes. Adjacent typing merges into a single group, and adjacent delete runs merge into a single group. `editor_undo_break` closes the active group, and `EDITOR_EDIT_COMMAND` always opens a new group. A new edit discards the redo stack, and `editor_undo_modified` compares the applied group count against the save point.
 
 ## Files
 
-`editor_file_save` writes a temporary file in the target directory.
-It flushes the file, copies the mode of the target, and renames the file.
-It then flushes the directory.
-`editor_file_state_get` records the device, inode, size, and modification
-time of a file.
-`editor_file_check` reports a change, a missing file, or no change.
+`editor_file_save` writes a temporary file in the target directory, flushes the file, copies the target file mode, renames the temporary file over the target, and flushes the directory. `editor_file_state_get` records a file's device, inode, size, and modification time, and `editor_file_check` reports unchanged, modified, or missing state.
 
-`editor_document` joins the text, the history, and the file state.
-It opens, reloads, and saves the file.
-It reports a change on disk.
-It restores a document from a journal.
+`editor_document` binds text storage, undo history, and file state to open, reload, and save files, detect external disk modifications, and restore a document from a recovery journal.
 
 ## Recovery journal
 
-The journal is an append-only file.
-Eight magic bytes start it.
-Each record is a kind, a payload length, a CRC32 of the payload, and the
-payload.
-The record kinds are the session, an edit, and the cursor.
-The session record holds the path, the file state, and the hash of the base
-text.
-An edit record holds the offset, the removed length, and the inserted bytes.
-The cursor record holds the caret and the anchor.
+The recovery journal is an append-only file starting with eight magic bytes. Each record stores a kind, payload length, payload CRC32, and payload across three kinds: session (path, file state, and base buffer hash), edit (offset, removed length, and inserted bytes), and cursor (caret and anchor).
 
-Replay reads the journal and applies the complete records in order, on the
-base text.
-The base text is the file, or the empty text for an untitled document.
-Replay stops at the first incomplete or corrupt record.
-That prefix is the text after the last complete edit.
-A clean commit removes the journal file.
-A save starts a new journal from the new file.
+Replay reads the journal and applies complete records in order onto the base buffer (the file on disk, or an empty buffer for an untitled document), stopping at the first incomplete or corrupt record so the recovered buffer reflects the last complete edit. A clean commit removes the journal file, and saving opens a new journal from the saved file.
 
 ## Scope
 
-This layer holds no huge-file mode, no chunked or `mmap` backing, no
-long-line viewport slicing, no binary detection, and no non-UTF-8 code page.
-It holds no syntax highlighting, diagnostics, folding, bracket matching, or
-multi-cursor editing.
-The design leaves these features to a separate widget layer.
+This layer omits huge-file mode, chunked or `mmap` backing, long-line viewport slicing, binary detection, and non-UTF-8 code pages. It also omits syntax highlighting, diagnostics, folding, bracket matching, and multi-cursor editing, leaving those features to a separate widget layer.

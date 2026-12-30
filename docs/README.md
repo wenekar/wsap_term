@@ -1,7 +1,5 @@
 # Documentation
 
-This index links to the user and developer guides for `wsap_term` and its libraries.
-
 | Guide | Contents |
 |---|---|
 | [Build](build.md) | Prerequisites, targets, options, and installation |
@@ -23,8 +21,7 @@ This index links to the user and developer guides for `wsap_term` and its librar
 | [Editor document model](editor-model.md) (historical) | Superseded design record retained after removing the editor from `wsap_term` |
 | [Terminal core](../subprojects/term/README.md) | Standalone builds, embedding, and core documentation |
 | [VT core audit](vtcore-audit.md) | December 21, 2026 measurements, conformance findings, and regression checks |
-
-The [benchmarks](../benchmarks/README.md) directory contains performance reports.
+| [Benchmarks](../benchmarks/README.md) | Benchmark programs and measurement reports |
 
 ## Repository layout
 
@@ -35,7 +32,7 @@ The [benchmarks](../benchmarks/README.md) directory contains performance reports
 | `tests/` | Tests grouped by source subsystem |
 | `subprojects/term/` | Standalone terminal core and core tests |
 | `subprojects/wui_tk/` | [`wui_tk`](https://github.com/wenekar/wui_tk) UI toolkit, renderer, and window host fetched by Meson from `subprojects/wui_tk.wrap` |
-| `subprojects/yasl/` | Symlink to the native platform library vendored inside `wui_tk` |
+| `subprojects/yasl/` | Symlink to YASL, the native platform library vendored inside `wui_tk` |
 | `benchmarks/` | Benchmark programs and measurement reports |
 | `scripts/` | Inspector and debug clients |
 | `tools/` | Build, install, package, and maintenance tools |

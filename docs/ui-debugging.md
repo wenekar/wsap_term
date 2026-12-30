@@ -1,52 +1,38 @@
 # UI debugging and inspection
 
-The UI inspector shows the widget tree.
-It shows the painted operations.
-It shows differences between the painted result and the widget layout.
-Three front ends share one implementation:
+The UI inspector exposes the widget tree, painted scene operations, and layout-to-paint alignment discrepancies through three front ends sharing one implementation.
 
-| Front end | Use it to | Needs |
-| --- | --- | --- |
-| Overlay (`Ctrl+Shift+F12`) | See bounds, box model, parts, and lint marks on the live window | Any build |
-| Socket and `scripts/wsap-debug` | Script inspection, screenshots, and input, also headless | `--debug-socket PATH` |
-| `scripts/gdb_ui_inspector.py` | Inspect a stopped process or a core file | A build with debug info |
+| Front end | Purpose | Requirement |
+|---|---|---|
+| Overlay (`Ctrl+Shift+F12`) | Display bounds, box model, parts, and lint marks on the live window | Any build |
+| Socket and `scripts/wsap-debug` | Script inspection, screenshots, and input injection (including headless runs) | `--debug-socket PATH` |
+| `scripts/gdb_ui_inspector.py` | Inspect a stopped process or core dump | Build with debug info |
 
-The code has two layers:
+The inspector spans two layers:
 
-- The debug section of `<wui_tk/audit.h>`, implemented in `src/ui/debug.c` in `wui_tk`, is part of the UI library. It reads a widget tree and
-  a built scene with its scopes. It writes JSON. It runs the alignment
-  lint. It draws the overlay. It has no window or platform dependencies.
-- `<wui_tk/host_yasl_inspector.h>` is the window layer with three components in `wui_tk`'s `src/host/yasl/`:
-  `debug.c` stores the last scene of each window surface, the overlay,
-  and injected input. `debug_cmd.c` runs protocol commands.
-  `debug_server.c` serves the socket, answers frame waits, and creates
-  PNG screenshots. A captured scene owns its buffers. Building the next
-  frame does not change what the inspector reports.
+- The debug interface in `<wui_tk/audit.h>` (implemented in `src/ui/debug.c` in `wui_tk`) inspects a widget tree and built scene with its scopes, emits JSON, runs alignment lint, and draws the overlay without window or platform dependencies.
+- `<wui_tk/host_yasl_inspector.h>` implements the window layer across three files in `wui_tk`'s `src/host/yasl/`: `debug.c` retains each surface's last scene, overlay state, and injected input; `debug_cmd.c` executes protocol commands; and `debug_server.c` serves the socket, completes frame waits, and writes PNG screenshots. Each captured scene owns its buffers, so building the next frame does not mutate what the inspector reports.
 
-The build always includes the inspector.
-The inspector stays idle until you start the socket or activate the overlay.
+Every build compiles in the inspector; it remains idle until the socket starts or the overlay activates.
 
-When the app loads a CSS file, it reports an unknown property, invalid value, invalid syntax, or unsupported pseudo-class with the file path and location. The parser preserves the remaining valid declarations. Use `wui_tk_css_parse_with_diagnostics()` to collect these messages in a UI client; the callback receives borrowed strings during the call.
+When `wsap_term` loads a CSS file, it reports unknown properties, invalid values, syntax errors, and unsupported pseudo-classes with file path and location while preserving remaining valid declarations. Use `wui_tk_css_parse_with_diagnostics()` to collect CSS diagnostics in a UI client; the callback receives borrowed strings valid only during the call.
 
 ## Quick start
 
 ```sh
-build/bin/wsap_term --debug-socket /tmp/wsap.sock &
-export WSAP_DEBUG_SOCKET=/tmp/wsap.sock
+build/bin/wsap_term --debug-socket build/wsap.sock &
+export WSAP_DEBUG_SOCKET=build/wsap.sock
 scripts/wsap-debug tree --depth 1
 scripts/wsap-debug lint
 scripts/wsap-debug overlay on
-scripts/wsap-debug screenshot /tmp/window.png
+scripts/wsap-debug screenshot build/window.png
 ```
 
-`scripts/wsap-debug` prints the `result` of each reply as JSON.
-Chain commands with `;`.
-Without a command argument, the script reads commands from standard input.
-Enter one command per line.
+`scripts/wsap-debug` prints each reply's `result` as JSON. Chain commands with `;`. Without a command argument, `scripts/wsap-debug` reads one command per line from standard input.
 
 ### Headless runs
 
-`scripts/wsap-headless-debug` starts a private Wayland compositor and terminal, reads inspector commands from standard input, and stops both processes when the input ends. Run it after building `wsap_term`:
+`scripts/wsap-headless-debug` starts a private Wayland compositor and `wsap_term`, feeds inspector commands from standard input, and stops both processes at EOF:
 
 ```sh
 scripts/wsap-headless-debug --out-dir build/tab-probe -- --renderer cpu <<'EOF'
@@ -59,20 +45,20 @@ EOF
 
 | Option | Behavior |
 |---|---|
-| `--out-dir DIR` | Creates a new directory for logs and screenshots. Relative paths in terminal arguments and inspector commands resolve from this directory. |
-| `--compositor weston\|sway\|wlroots` | Selects the compositor. Defaults to Weston. Use `wlroots` with a custom command. |
-| `--weston-renderer pixman\|gl` | Selects the Weston renderer. Defaults to Pixman. |
-| `--wlroots-command COMMAND` | Supplies the compositor and its arguments in custom `wlroots` mode. The runner splits quoted arguments without invoking a shell. |
-| `--wlroots-renderer pixman\|gles2\|vulkan` | Selects the renderer for Sway or a custom wlroots compositor. Defaults to Pixman. |
-| `--wlroots-socket GLOB` | Selects the Wayland socket inside the private runtime directory. Defaults to `wayland-*`. |
-| `--bin PATH` | Selects the terminal executable. Defaults to `build/bin/wsap_term` in this checkout. |
-| `-- ARGS` | Passes arguments to the terminal. The runner disables the user's terminal configuration unless the arguments select a configuration. |
+| `--out-dir DIR` | Creates a directory for logs and screenshots; relative terminal and command paths resolve from `DIR` |
+| `--compositor weston\|sway\|wlroots` | Selects the compositor (default: `weston`; use `wlroots` with a custom command) |
+| `--weston-renderer pixman\|gl` | Selects the Weston renderer (default: `pixman`) |
+| `--wlroots-command COMMAND` | Supplies the compositor and arguments in custom `wlroots` mode, splitting quoted arguments without invoking a shell |
+| `--wlroots-renderer pixman\|gles2\|vulkan` | Selects the renderer for Sway or a custom wlroots compositor (default: `pixman`) |
+| `--wlroots-socket GLOB` | Selects the Wayland socket inside the private runtime directory (default: `wayland-*`) |
+| `--bin PATH` | Selects the terminal executable (default: `build/bin/wsap_term` in the repository root) |
+| `-- ARGS` | Passes arguments to `wsap_term` and disables the user's configuration unless `ARGS` select a configuration |
 
-Pass one inspector command per line. The runner ignores blank lines and `#` comments. `sleep SECONDS` pauses replay for up to 60 seconds. Other lines go directly to the inspector, without shell evaluation. Successful command results appear as JSON on standard output. If a command fails, the runner exits nonzero and leaves the compositor log, `app.out`, `app.err`, and `debug.log` in the output directory.
+Pass one inspector command per line. The runner ignores blank lines and `#` comments, supports `sleep SECONDS` up to 60 seconds, and forwards all other lines directly to the inspector without shell evaluation. Successful command results print as JSON on standard output. On failure, the runner exits nonzero and retains the compositor log, `app.out`, `app.err`, and `debug.log` in the output directory.
 
-Injected input does not require an input seat. Native popups do: without a seat, menus open inline. Use a desktop session to inspect native popups with `-p LEVEL`.
+Injected input does not require an input seat, whereas native popups do: without a seat, menus open inline. Use a desktop session to inspect native popups with `-p LEVEL`.
 
-Custom wlroots mode supplies the headless backend, renderer, and input-device environment settings. The compositor must support headless startup and create its socket in the private runtime directory. Supply any compositor-specific startup flags or configuration in `--wlroots-command`. For example, Gamescope uses different startup flags and a different socket name:
+Custom `wlroots` mode configures headless backend, renderer, and input-device environment variables; the compositor must support headless startup and place its socket in the private runtime directory. Pass compositor-specific flags in `--wlroots-command` (for example, Gamescope uses custom startup flags and socket names):
 
 ```sh
 printf '%s\n' frame 'screenshot window.png' |
@@ -81,7 +67,7 @@ printf '%s\n' frame 'screenshot window.png' |
     --wlroots-socket 'gamescope-*' -- --renderer cpu
 ```
 
-The optional Meson smoke tests use the same replay to check that the inspector can open a second tab and capture a PNG on Weston and Sway. Each test skips when its compositor is unavailable. In an existing Wayland build, enable and run them with:
+Optional Meson smoke tests run this replay on Weston and Sway to verify opening a second tab and capturing a PNG, skipping when a compositor is unavailable. In a Wayland build, enable and run them with:
 
 ```sh
 meson configure build -Dintegration_tests=true
@@ -90,64 +76,50 @@ meson test -C build headless-debug-test headless-debug-sway-test --print-errorlo
 
 ## Window movement trace
 
-Set `WSAP_TRACE_WINDOW_MOVE=1` before starting the app.
-YASL writes lines that start with `[wsap-move]` to standard error.
-The lines include the backend, time in milliseconds, and surface ID when available.
-Trace output is off by default.
+Set `WSAP_TRACE_WINDOW_MOVE=1` before starting `wsap_term` so YASL writes `[wsap-move]` trace lines to standard error containing backend, timestamp in milliseconds, and surface ID when available. Tracing is disabled by default.
 
-Cocoa reports window and pointer positions in Cocoa points.
-X11 reports the raw pixel coordinates of its configure events.
-Wayland does not expose global window positions.
-Its trace reports move requests and changes in size or scale.
+Cocoa reports window and pointer positions in Cocoa points. X11 reports raw pixel coordinates from configure events. Wayland does not expose global window positions, so Wayland traces report move requests alongside size or scale changes.
 
-On Cocoa, these stages trace a drag from a title bar area:
+On Cocoa, five stages trace a title-bar drag:
 
 | Stage | Meaning |
 |---|---|
-| `titlebar-drag` | A primary press in a title bar area starts a window drag |
-| `adjust` | AppKit fits the window to the screen that it entered, which can move it |
-| `adjust-skipped` | YASL keeps the frame of the move, because the primary button is still down |
-| `screen-change` | The window entered another screen |
-| `backing-change` | The scale of the window changed |
+| `titlebar-drag` | Primary button press in a title bar area starts a window drag |
+| `adjust` | AppKit constrains the window to the entered screen, potentially moving the window |
+| `adjust-skipped` | YASL preserves the move frame because the primary button remains pressed |
+| `screen-change` | Window entered another screen |
+| `backing-change` | Window backing scale changed |
 
-An `adjust` line between `titlebar-drag` and the release means that the window can leave the pointer.
-An `adjust-skipped` line is followed by `screen-change` and, between displays of different scale, by `backing-change`.
-Two system checks help with such a drag:
+An `adjust` line between `titlebar-drag` and button release indicates that the window can detach from the pointer. An `adjust-skipped` line precedes `screen-change` and, across displays with differing scale factors, `backing-change`. Two macOS system checks aid diagnosis:
 
-- Start the app with the arguments `-NSScreenLoggingEnabled YES` to log the AppKit screen layout decisions.
+- Launch `wsap_term` with `-NSScreenLoggingEnabled YES` to log AppKit screen layout decisions.
 - Run `log show --last 10m --predicate 'eventMessage CONTAINS "without beginning"'` to find drags that AppKit started without a move start.
 
 ## Concepts
 
 ### Surfaces
 
-Each window has one main surface.
-Each native menu popup level has its own surface.
-Commands target the main surface by default.
-Add `-p L` to target popup level `L`.
-Add `-w N` to target window `N` from `windows`.
+Each window owns one main surface, and each native menu popup level owns a separate surface. Commands target the main surface by default; pass `-p L` to target popup level `L` and `-w N` to target window `N` from `windows`.
 
 ### Selectors
 
-Commands that take a widget accept these selectors:
+Commands that accept a widget target support these selectors:
 
 | Selector | Meaning |
-| --- | --- |
-| `/` | The root of the surface |
-| `/1/0` | The path of child indexes from the root |
-| `~1/0` | The path below overlay `1`, counted from the bottom up |
-| `tabbar` | The first widget, in paint order, with this type name |
-| `.class`, `#id` | The first widget with this style class or id |
-| `@key` | The first widget with this inspector key. View nodes use their descriptor key. |
-| `0x55d0…` | A widget address. The inspector accepts it only when the widget is in the tree. |
+|---|---|
+| `/` | Root of the target surface |
+| `/1/0` | Child index path from the root |
+| `~1/0` | Child index path under overlay `1`, counted bottom-up |
+| `tabbar` | First widget in paint order with matching type name |
+| `.class`, `#id` | First widget with matching style class or ID |
+| `@key` | First widget with matching inspector key (view nodes use their descriptor key) |
+| `0x55d0…` | Widget pointer address (accepted only while the widget stays in the tree) |
 
-Type names come from `wui_tk_widget_ops.name`. Paths follow paint order, and among sibling widgets the last child paints on top. An overlay widget is not a child of the root, so its path starts with `~<index>`, with overlay 0 at the bottom.
+Type names come from `wui_tk_widget_ops.name`. Paths follow paint order, where the last sibling paints on top. Because an overlay widget is not a child of the root, its path begins with `~<index>`, with overlay `0` at the bottom.
 
-### The window tree
+### Window tree
 
-The window root links the content root and inline menu levels as children.
-The links follow paint order.
-This tree shows a terminal window:
+The window root links the content root and inline menu levels as children in paint order. A terminal window has this tree:
 
 ```text
 /            window-root
@@ -159,159 +131,124 @@ This tree shows a terminal window:
 /1 …         menu-level     (inline levels only)
 ```
 
-The tree of the window also lists the overlays, in an `overlays` array.
-An overlay floats above the root, and the surface places, paints, and
-hit-tests it there.
-An overlay stays listed while it is hidden: a hidden overlay shows the
-`hidden` flag, and `~N` still names it. It is visible while its widget is not
-hidden.
-This window has two overlays:
+The window tree also reports floating overlays in an `overlays` array; the surface lays out, paints, and hit-tests overlays over the root. Hidden overlays stay in `overlays` with the `hidden` flag set and remain addressable via `~N`. A terminal window registers two overlays:
 
 ```text
 overlays[0]  tab-preview    (~0, hidden while no tab is hovered)
 overlays[1]  palette        (~1, hidden while the palette is closed)
 ```
 
-The content paints first.
-The tab bar paints after the content.
-The overlays paint after the tree, from the bottom up.
+Content paints first, followed by the tab bar, followed by overlays bottom-up.
 
-`wui_tk` paints child widgets in tree order.
-It targets pointer input in reverse order.
-Root preparation updates content before style and layout.
-A window with a UI mount places the mounted root (`wui_tk_yasl_ui_spec.root`) at `/0`.
-A native popup places `menu-popup-root` at `/`.
-The menu-level widget of the popup is `/0`.
+`wui_tk` paints child widgets in tree order and hit-tests pointer input in reverse order. Root preparation updates content before styling and layout. A window with a UI mount places `wui_tk_yasl_ui_spec.root` at `/0`; a native popup places `menu-popup-root` at `/` and its `menu-level` widget at `/0`.
 
-The UI surface sends key events and committed text to the focused widget. Committed text uses `WUI_TK_EVENT_TEXT`, and paste uses `WUI_TK_EVENT_PASTE`. An unhandled Tab key moves focus forward, and Shift+Tab moves focus backward. Pointer input targets the topmost visible widget, and unhandled pointer events and actions bubble to widget ancestors.
+The UI surface routes key events and committed text (`WUI_TK_EVENT_TEXT`) to the focused widget and paste events through `WUI_TK_EVENT_PASTE`. Unhandled `Tab` moves focus forward and `Shift+Tab` moves focus backward. Pointer input targets the topmost visible widget, and unhandled pointer events and actions bubble up to ancestors.
 
 ### Parts
 
-Some widgets lay out sub-rectangles without child widgets, such as tabs, close buttons, menu items, list rows, and the scroll bar. These widgets report sub-rectangles through `wui_tk_widget_ops.debug_parts` in the coordinate space used for hit testing. A part with a name other than `content` is a hit region, and a widget with hit regions occupies only those regions for `hit` and for the overlay because the tab bar paints into a canvas of window size.
+Widgets that lay out subrectangles without child widgets—such as tabs, close buttons, menu items, list rows, and scrollbars—report those rectangles through `wui_tk_widget_ops.debug_parts` in hit-test coordinates. Any part named other than `content` acts as a hit region, so a widget reporting hit regions occupies only those regions for `hit` queries and the overlay (necessary because the tab bar paints across a window-sized canvas).
 
-`content` is the box-model content rectangle, which `wui_tk_box` reports.
+`content` identifies the box-model content rectangle reported by `wui_tk_box`.
 
 ### Scene scopes
 
-Every scene records which widget emitted each operation. Each widget paints inside a scope and can split operations into parts, such as a single tab or a single row. `wui_tk` assigns each child widget its own scope, widget paint callbacks draw only their own content, and the inspector does not dereference a scope owner removed from the tree.
+Every scene records which widget emitted each draw operation. Each widget paints inside a scope and can subdivide operations into parts such as a single tab or row. `wui_tk` assigns every child widget its own scope, widget paint callbacks draw only their own content, and the inspector never dereferences a scope owner removed from the tree.
 
-Scopes also control redraw damage. The scene hashes each operation and records the pixels that it touches. `wui_tk_damage_track()` compares two frames and damages the old and new pixels of the operations that changed inside a scope, so a blinking caret damages only the caret. When the set or order of scopes changes, it damages all pixels of the scopes that changed.
+Scopes also drive redraw damage: the scene hashes each operation and records its touched pixels. `wui_tk_damage_track()` compares two frames and marks old and new bounds of modified operations inside a scope, so a blinking caret damages only the caret. When the set or order of scopes changes, `wui_tk_damage_track()` damages all pixels of changed scopes.
 
 ### Coordinates
 
-Widget bounds and event positions use surface space, while a widget paints in its local frame with the local origin at the top left of the widget bounds. Widget APIs use this local frame. Use `wui_tk_widget_to_local()` to convert a position to the local frame and `wui_tk_widget_rect_to_surface()` to convert a rectangle to surface space; do not add `bounds.pos` manually.
+Widget bounds and event coordinates use surface space, while each widget paints in local coordinates whose origin sits at the top left of its bounds. Widget APIs operate in local coordinates; convert with `wui_tk_widget_to_local()` and `wui_tk_widget_rect_to_surface()` instead of adding `bounds.pos` manually.
 
 ### Damage
 
-`scripts/wsap-damage-probe [OUTDIR]` runs a private instance on headless Weston.
-It prints the Wayland damage of each commit during an idle period and during tab title changes.
-An idle frame commits a single pixel or only the cursor row.
-A tab title change damages only the title of its own tab.
+`scripts/wsap-damage-probe [OUTDIR]` runs a private `wsap_term` instance on headless Weston and prints the Wayland damage of each commit during idle ticks and tab title changes. An idle frame commits a single pixel or only the cursor row, and a tab title change damages only that tab's title.
 
 ### Text boxes
 
-The renderer draws a text operation at the origin of the operation rectangle.
-It draws the text in a cell box of size `cells × advance` by `cell_h`.
-It ignores the remaining area of the rectangle.
-The inspector, lint check, and overlay use that cell box.
-In scene dumps, the `rect` field shows the rectangle requested by the widget.
-The `box` field shows the area that the renderer paints.
+The renderer draws each text operation at the operation rectangle's origin within a cell box of `cells × advance` by `cell_h`, ignoring the remainder of the requested rectangle. The inspector, alignment lint, and overlay all inspect that cell box: in scene dumps, `rect` records the widget's requested rectangle and `box` records the painted cell box.
 
 ## Commands
 
 | Command | Result |
-| --- | --- |
-| `help` | The command list |
-| `windows` | Each window: index, size, tabs, and menu and palette state |
-| `state` | Pointer, hover zone, focused and captured widgets, tab titles |
-| `tree [SEL] [--depth N]` | The widget tree: type, path, bounds, measured size, flags, dirty work, op range |
-| `widget SEL` | One widget: resolved style, parts, and the text runs it painted |
-| `hit X Y` | The visible widget and parts at a point, and the topmost ops there |
-| `scene [SEL]` | All ops of the last frame, or the ops of one subtree, each with its owner |
+|---|---|
+| `help` | Command list |
+| `windows` | Window index, size, tabs, and menu and palette state for every window |
+| `state` | Pointer, hover zone, focused and captured widgets, and tab titles |
+| `tree [SEL] [--depth N]` | Widget tree with type, path, bounds, measured size, flags, dirty work, and operation range |
+| `widget SEL` | Resolved style, parts, and painted text runs for a single widget |
+| `hit X Y` | Visible widget, parts, and topmost operations at `(X, Y)` |
+| `scene [SEL]` | All operations from the last frame, or operations for a single subtree, with owners |
 | `lint` | Alignment findings in the last frame |
-| `overlay ARGS` | Turn the overlay on or off, or change it |
-| `frame` | Reply after the next frame of the surface |
-| `screenshot PATH.png` | Reply after the next frame, with the frame written as PNG |
-| `key CHORD…` | Press and release each chord, for example `ctrl+shift+p`, `escape`, `down` |
-| `type TEXT…` | One key press per character |
-| `text TEXT…` | Text as an input method commits it |
-| `move`, `down`, `up`, `click X Y [BUTTON]` | Pointer events. `BUTTON` is `left`, `middle`, or `right`. |
-| `scroll X Y LINES` | A wheel event in whole lines (positive up) |
-| `pan X Y DX DY` | A precise scroll at `(X, Y)` by fractional device pixels (positive right and down) |
-| `leave` | The pointer leaves the surface |
-| `shortcut ACTION` | A keybind action, for example `new_tab` or `command_palette` |
+| `overlay ARGS` | Enable, disable, or configure overlay layers |
+| `frame` | Reply after the target surface renders its next frame |
+| `screenshot PATH.png` | Reply after the next frame and write that frame to `PATH.png` |
+| `key CHORD…` | Press and release each chord (such as `ctrl+shift+p`, `escape`, `down`) |
+| `type TEXT…` | Emit one key press per character |
+| `text TEXT…` | Commit text as an input method |
+| `move`, `down`, `up`, `click X Y [BUTTON]` | Emit pointer events (`BUTTON` is `left`, `middle`, or `right`) |
+| `scroll X Y LINES` | Emit a wheel scroll in whole lines (positive up) |
+| `pan X Y DX DY` | Emit a precise scroll at `(X, Y)` in fractional device pixels (positive right and down) |
+| `leave` | Emit pointer leave on the surface |
+| `shortcut ACTION` | Execute a keybind action (such as `new_tab` or `command_palette`) |
 
-Any command accepts these options:
-- `-w N`: select window `N`.
-- `-p L`: select popup level `L`.
-- `-m MODS`: input modifiers, for example `shift+ctrl`.
+Every command accepts these options:
 
-A command fails immediately if the targeted popup level is not open.
+- `-w N`: select window `N`
+- `-p L`: select popup level `L`
+- `-m MODS`: attach input modifiers (such as `shift+ctrl`)
 
-In a `;` chain, `-w N` applies only to its own command.
-Repeat `-w N` after each `;` to target that window in subsequent commands.
+Targeting a closed popup level fails immediately. Inside a `;` command chain, `-w N` applies only to its own command; repeat `-w N` after each `;` to target that window on subsequent commands.
 
-Each request line produces one reply line:
-`{"ok":true,"result":…}` or `{"ok":false,"error":"…"}`.
-Replies arrive in request order.
-A `frame` or `screenshot` command waits for the next frame.
-Subsequent lines wait for that frame as well.
-A wait times out after three seconds.
+Each request line produces one reply line—`{"ok":true,"result":…}` or `{"ok":false,"error":"…"}`—in request order. `frame` and `screenshot` wait for the next frame, blocking subsequent queued lines until that frame completes or a three-second timeout expires.
 
-Injected input passes through `wui_tk_yasl_window_drain_input()`, which is the same path used by native input. Key chords use the active keymap, so a bound chord executes its configured shortcut. The injection queue expands as needed so a long `type` command loses no input characters. Run `frame` after input before inspecting the result.
+Injected input flows through `wui_tk_yasl_window_drain_input()`, matching native input delivery. Key chords consult the active keymap so bound chords trigger their configured shortcuts. The injection queue grows dynamically so a long `type` command does not drop characters. Issue `frame` after input before inspecting state.
 
-## The overlay
+## Overlay
 
-The `overlay` command accepts these arguments:
+`overlay` arguments:
 
 | Argument | Effect |
-| --- | --- |
-| `on`, `default` | Bounds, box, parts, label, and lint |
-| `all` | Also text boxes |
-| `off`, `toggle` | Turn it off, or switch it |
-| `bounds`, `box`, `text`, `parts`, `label`, `lint` | Set only these flags (several are allowed) |
-| `+FLAG`, `-FLAG` | Add or remove one flag |
-| `select SEL`, `select none` | Show the box model for a fixed widget instead of the widget under the pointer |
+|---|---|
+| `on`, `default` | Enable bounds, box, parts, label, and lint |
+| `all` | Enable default layers plus text boxes |
+| `off`, `toggle` | Disable or toggle the overlay |
+| `bounds`, `box`, `text`, `parts`, `label`, `lint` | Enable only the specified flags (combinable) |
+| `+FLAG`, `-FLAG` | Add or remove a single flag |
+| `select SEL`, `select none` | Pin box-model inspection to a widget instead of tracking the pointer |
 
-Colors:
+Overlay colors:
 
 | Color | Meaning |
-| --- | --- |
-| Blue, orange, green, and violet outlines | Widget bounds, by tree depth |
-| Orange, green, and blue bands | Margin, padding, and content of the focus widget |
-| Yellow outlines | Parts of the focus widget. The part under the pointer is thicker. |
+|---|---|
+| Blue, orange, green, and violet outlines | Widget bounds by tree depth |
+| Orange, green, and blue bands | Margin, padding, and content of the selected widget |
+| Yellow outlines | Parts of the selected widget (hovered part drawn thicker) |
 | Cyan | Text cell boxes (`text`) |
-| Magenta | A text op's requested rect, when it is larger than the cell box |
-| Red | Lint findings, with the surface that the text sits on |
+| Magenta | Requested text rectangle when larger than the painted cell box |
+| Red | Lint findings paired with their supporting surface |
 
-The overlay appends operations after the UI operations.
-It does not modify UI operations.
-If the scene reaches capacity, the overlay stops.
-The scene remains valid.
+The overlay appends operations after UI operations without modifying UI operations; if the scene hits capacity, the overlay stops drawing while keeping the scene valid.
 
-## The alignment lint
+## Alignment lint
 
-The lint examines text operations from the last frame.
-For each text run, it locates the supporting surface in this order:
+Alignment lint inspects text operations from the last frame and locates each text run's supporting surface in priority order:
 
-1. The smallest hit part of the owner that contains the text start.
-2. The nearest earlier fill operation of the owner that contains the text start.
-3. The bounds of the owner.
+1. Smallest hit part of the owning widget containing the text start.
+2. Nearest preceding fill operation of the owning widget containing the text start.
+3. Owning widget bounds.
 
-A surface qualifies only when its height is between one and three cell heights.
-The lint never treats a panel background as a row.
+A surface qualifies only when its height lies between one and three cell heights, excluding panel backgrounds.
 
 | Finding | Meaning |
-| --- | --- |
-| `v-center` | The cell box is more than 1 px off vertical center in its surface. `offset` is positive when the text is too low. |
-| `overflow` | The cell box extends past its surface by `offset` px |
-| `row` | Two text runs of one widget share a row, but their centers differ by more than 1 px |
+|---|---|
+| `v-center` | Cell box sits more than 1 px off vertical center in its surface (`offset` positive when too low) |
+| `overflow` | Cell box extends past its surface by `offset` px |
+| `row` | Two text runs in the same widget share a row with vertical centers differing by more than 1 px |
 
-The lint does not check horizontal alignment.
-Left alignment is normal and correct.
-Use `widget SEL` to compare the text `box` with widget parts.
+Alignment lint ignores horizontal alignment because left alignment is expected. Run `widget SEL` to compare text `box` values against widget parts.
 
-## gdb
+## GDB
 
 ```sh
 gdb -ex "source scripts/gdb_ui_inspector.py" build-debug/bin/wsap_term
@@ -321,45 +258,33 @@ gdb -ex "source scripts/gdb_ui_inspector.py" build-debug/bin/wsap_term
 (gdb) ui-widget &((struct app_tabs *)w->ui.spec.content)->tabbar.widget
 ```
 
-A window embeds its UI state in `w->ui` as a `struct wui_tk_yasl_ui`. The field `spec.content` contains the pointer returned by `wui_tk_yasl_ui_content()`.
+Each window embeds its UI state in `w->ui` (`struct wui_tk_yasl_ui`), where `spec.content` stores the pointer returned by `wui_tk_yasl_ui_content()`.
 
-`ui-cmd` invokes `wui_tk_yasl_debug_eval()` inside the stopped process without requiring the socket server to run. Because a stopped process does not render frames, the server rejects input injection, `frame`, and `screenshot`. `ui-tree` and `ui-widget` read memory only and also work on core dump files, starting from the first host in `wui_tk_yasl_host_registry` and walking `first_child` only, so they omit surface overlays. Use `ui-cmd tree` or `scripts/wsap-debug tree` to inspect the overlay list.
+`ui-cmd` evaluates `wui_tk_yasl_debug_eval()` inside the stopped process without starting the socket server; because a stopped process does not render frames, `ui-cmd` rejects input injection, `frame`, and `screenshot`. `ui-tree` and `ui-widget` read memory directly and work on core dumps, starting at the first host in `wui_tk_yasl_host_registry` and walking `first_child` only (omitting surface overlays). Run `ui-cmd tree` or `scripts/wsap-debug tree` to inspect overlays.
 
-A release build lacks debug information.
-Configure a separate build directory with `--buildtype=debug` or `debugoptimized` for GDB.
+Release builds omit debug symbols; configure a separate directory with `--buildtype=debug` or `debugoptimized` for GDB.
 
 ## Tests
 
-Use the inspector as the oracle for layout regression tests.
-Do not copy pixel positions from the implementation into tests.
-`tests/ui/widgets/list_test.c` in `wui_tk` builds a list and asserts `wui_tk_debug_lint_scene() == 0`.
-`tests/app/debug_server_test.c` covers the protocol.
-`tests/ui/debug_test.c` in `wui_tk` covers selectors, hit testing, operation attribution, the lint, and overlay safety.
+Use the inspector as the oracle for layout regression tests instead of copying pixel coordinates from implementation code. `tests/ui/widgets/list_test.c` in `wui_tk` builds a list and asserts `wui_tk_debug_lint_scene() == 0`. `tests/app/debug_server_test.c` tests the socket protocol, and `tests/ui/debug_test.c` in `wui_tk` tests selectors, hit testing, operation attribution, alignment lint, and overlay capacity safety.
 
 ## Security
 
-The socket accepts input injection.
-A client can execute commands in terminal shells.
-The server enforces these security protections:
+Because the inspector socket accepts input injection, a connected client can run commands in terminal shells. The debug server enforces three controls:
 
-- It creates the socket with file mode `0600`.
-- It accepts only peer processes with the same user ID.
-- It refuses to replace a file path unless that path is a stale socket owned by the same user.
+- Creates the socket with mode `0600`
+- Accepts only peer processes with the same user ID
+- Refuses to replace an existing path unless that path is a stale socket owned by the same user
 
-Do not place the socket in a directory where other users have write access.
+Never place the socket in a directory writable by other users.
 
 ## Limits
 
-- A scene capture holds the last frame of each surface.
-  After input injection, run `frame` before you inspect.
-- A scene records up to 512 scopes.
-  The `scene` command reports `untracked` when a frame exceeds this limit.
-  A frame with more than 512 scopes damages the whole surface.
-- The palette and menu levels compose input and list structures internally.
-  The inspector displays them as parts, not as child widgets.
-- The inspector reads CPU pixels.
+- Each scene capture retains the last frame of each surface; run `frame` after input injection before inspecting state.
+- A scene tracks at most 512 scopes. Exceeding 512 scopes causes `scene` to report `untracked` and forces full-surface redraw damage.
+- The command palette and menu levels compose internal input and list widgets, which the inspector exposes as parts rather than child widgets.
+- Screenshot and pixel inspection read CPU pixels.
 
 ## Other tools
 
-`scripts/gdb_buffer_inspector.py` traces Wayland buffer contents, damage rectangles, and pixel values across frame commits.
-See `AGENTS.md` for usage instructions.
+`scripts/gdb_buffer_inspector.py` traces Wayland buffer contents, damage rectangles, and pixel values across frame commits (usage in [`AGENTS.md`](../AGENTS.md)).

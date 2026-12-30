@@ -1,37 +1,25 @@
 # Tab ownership architecture
 
-This document describes the tab ownership architecture.
-It separates application tabs from terminal content.
+`wsap_term` separates application tab management (`src/app/tabs/`) from terminal content (`src/terminal/`) so each terminal handle stays independent of tab bars, windows, and transfer state.
 
 ## Subsystems
 
 | Subsystem | Responsibility |
-| --- | --- |
-| `src/app/tabs/` | Manages the tab model and tab views. `src/app/tabs/model.c` owns each terminal handle and the native drag. Each window view holds tab order, selection, close state, the tab bar, previews, and the command palette. |
-| `src/terminal/` | Manages one session and its terminal widgets, snapshot, font, zoom, selection, scroll state, and terminal input. |
-| `src/ui/widgets/tabbar/` in `wui_tk` | Keeps tab bar style, geometry, scene drawing, and interaction state in separate files. It sends tab bar actions to the application. |
-| `src/host/yasl/` in `wui_tk` | Manages native windows, surfaces, input routing, scale, and frame scheduling. Each host pass calls the service step of the owner. It contains no tab policy. |
-| `src/session/` | Manages the term core, PTY, input queue, and PTY size notifications. |
-| `src/app/app.c` | Creates windows and composes the main window frames. It owns the tab model. Its host hook runs the tab service step. |
+|---|---|
+| `src/app/tabs/` | Tab model (`model.c`, owning terminal handles and native drag state) and per-window tab views (tab order, selection, close state, tab bar, previews, and command palette) |
+| `src/terminal/` | Single session and its terminal widgets, snapshot, font, zoom, selection, scroll state, and terminal input |
+| `src/ui/widgets/tabbar/` in `wui_tk` | Tab bar styling, geometry, scene drawing, interaction state, and action delivery to the application |
+| `src/host/yasl/` in `wui_tk` | Native windows, surfaces, input routing, scale, frame scheduling, and host service-step invocation (without tab policy) |
+| `src/session/` | `wsap_vtcore` instance, PTY, input queue, and PTY size notifications |
+| `src/app/app.c` | Window creation, main frame composition, tab model ownership, and host service-step dispatch |
 
-A terminal handle has no tab array and no active-tab index.
-It has no tab-bar, palette, preview, or window-transfer state.
-The application uses public terminal headers.
-The terminal library includes no application header.
-The include graph enforces this separation.
+A terminal handle does not contain a tab array, active-tab index, tab-bar state, palette, preview, or window-transfer state. The application includes public terminal headers, while the terminal library includes zero application headers; `tools/dev/dirgraph.py` enforces this boundary.
 
-The tab bar belongs to `wui_tk`. Its public declarations are in `<wui_tk/widgets.h>`; its private declarations are in `src/ui/widgets/tabbar/internal.h` in `wui_tk`.
-Only the tab bar implementation can include that private header.
+The tab bar belongs to `wui_tk`, with public declarations in `<wui_tk/widgets.h>` and private declarations in `src/ui/widgets/tabbar/internal.h` in `wui_tk`. Only the tab bar implementation can include that private header.
 
 ## Terminal-content interface
 
-The header `src/terminal/terminal.h` declares an opaque `struct terminal`.
-The public interface operates on this handle.
-It does not use window lookups.
-This layer holds terminal configuration and frame-source data.
-It provides the theme-picker host interface for the terminal menu.
-
-The core interface provides these operations:
+`src/terminal/terminal.h` declares the opaque terminal handle `struct terminal`. Public functions operate directly on that handle without window lookups, storing terminal configuration and frame-source data and providing the theme-picker host interface for the terminal menu.
 
 ```c
 struct terminal *terminal_create(wui_tk_yasl_window *window,
@@ -47,187 +35,81 @@ bool terminal_frame_source(struct terminal *terminal, uint64_t now_ms,
                            struct terminal_frame_source *out);
 ```
 
-The create spec supplies the initial content size and font size.
-It also supplies the session configuration, theme, current working directory, and host callbacks.
-The initial content size starts the PTY at the target cell grid.
-A zero content size uses a default size before native configure.
-The terminal library does not subtract tab-bar height.
+`struct terminal_spec` supplies initial content dimensions, font size, session configuration, theme, current working directory, and host callbacks. Nonzero initial content dimensions start the PTY at the target cell grid; zero content dimensions use a default size until native configure. The terminal library does not subtract tab-bar height.
 
-The host reports title changes and process exit to the application.
-The application sets the host once at creation time.
-The model is the user data of every host.
-Every report passes the terminal handle.
-The model finds the tab by identity, not by an array index.
-The tab records the window that holds it.
-A tab without a window receives no reports.
-Terminal commands request application actions through host callbacks.
-Host callbacks do not expose application tabs to terminal content.
+The application binds the host callback table once at creation with the tab model as user data. Host callbacks report title changes and process exit using the terminal handle, and the model locates the tab by identity rather than array index. Each tab entry records its current window; an unbound tab does not receive reports. Terminal commands request application actions through host callbacks without exposing application tabs to terminal content.
 
-The terminal borrows the window pointer.
-The window pointer provides native services, such as clipboard and redraw.
-A null window pointer is valid while content is in transfer.
-Binding a window does not move ownership of the terminal handle.
-A bind updates scale and native service targets before input resumes.
+A terminal handle borrows its `wui_tk_yasl_window` pointer for native services such as clipboard access and redraw scheduling. A `NULL` window pointer is valid while content is in transfer. Binding a window does not transfer ownership of the terminal handle; binding updates display scale and native service targets before input resumes.
 
-The session and widget accessors return borrowed pointers.
-The application keeps the terminal handle alive while it uses these pointers.
-The frame source stays valid until the next prepare call or destruction.
+`terminal_session()` and `terminal_widget()` return borrowed pointers that stay valid while the application keeps the terminal handle alive. A `struct terminal_frame_source` stays valid until the next `terminal_prepare()` call or terminal destruction.
 
 ## App tab interface
 
-The header `src/app/tabs/tabs.h` declares the application tab interface.
-The header `src/app/tabs/model.h` declares the tab model.
-The header `src/app/tabs/internal.h` holds the state of the window views.
-The directory `src/app/tabs/` has its own `meson.build`.
-The build file `src/app/meson.build` calls `subdir('tabs')`.
+`src/app/tabs/tabs.h` declares the application tab interface, `src/app/tabs/model.h` declares the tab model, and `src/app/tabs/internal.h` defines window view state. `src/app/tabs/` has its own `meson.build` included by `src/app/meson.build` via `subdir('tabs')`.
 
-The application interface provides these operations:
+Operations in the `app_tabs_` interface:
 
-- Mount a tabbed root widget in a window (`app_tabs_mount`).
-- Create, close, select, and reorder tabs (`app_tabs_new`, `app_tabs_close`, `app_tabs_select`, `app_tabs_reorder`).
-- Get the active terminal handle (`app_tabs_active`).
-- Get the live tab count and active tab index (`app_tabs_count`, `app_tabs_active_index`).
-- Move a tab to another window (`app_tabs_move`).
-- Detach a tab into a new window (`app_tabs_detach`).
-- Handle tab-bar actions, preview requests, and tab shortcuts (`app_tabs_shortcut`).
-- Retire closing tabs in the service step (`app_tabs_service`).
+- Mount a tabbed root widget in a window (`app_tabs_mount`)
+- Create, close, select, and reorder tabs (`app_tabs_new`, `app_tabs_close`, `app_tabs_select`, `app_tabs_reorder`)
+- Return the active terminal handle (`app_tabs_active`)
+- Return the live tab count and active tab index (`app_tabs_count`, `app_tabs_active_index`)
+- Move a tab to another window (`app_tabs_move`)
+- Detach a tab into a new window (`app_tabs_detach`)
+- Process tab-bar actions, preview requests, and tab shortcuts (`app_tabs_shortcut`)
+- Retire closing tabs during the service step (`app_tabs_service`)
 
-Functions in this interface use the `app_tabs_` prefix.
-The terminal interface contains no tab ownership operations.
-The application root owns the window UI mount.
-Settings windows keep a separate mount.
+The terminal interface contains zero tab-ownership functions. The application root owns the window UI mount, while Settings windows maintain a separate mount.
 
 ## Tab model
 
-The application struct `struct app` owns one tab model: `struct app_tab_model`.
-The module `src/app/tabs/model.c` owns every terminal handle for its full life.
-The model stores tabs in a flat array sorted by ID.
-Each tab entry holds an ID, its terminal content, its close label, and its retire timestamp.
-Each tab entry records the window that currently holds it.
-The application provides the model to each tab view in `app_tabs_spec`.
+`struct app` owns one tab model (`struct app_tab_model`). `src/app/tabs/model.c` owns every terminal handle for its entire lifetime, storing tab entries in a flat array sorted by tab ID. Each tab entry records its ID, terminal content, close label, retirement timestamp, and owning window. The application passes the model to each window tab view in `app_tabs_spec`.
 
-Windows hold tab IDs and borrow content widgets.
-The window view keeps tab IDs in tab-bar order and tracks the active index.
-A window never destroys a terminal.
-The model destroys terminal content through the content adapter in `src/app/tabs/terminal_content.c`.
-When a window closes, its destroy hook returns its tab IDs to the model.
-The model then destroys those tabs.
-The host reaps closed windows at the start of each host pass.
-No terminal callback is on the call stack at that time.
+Window views store tab IDs in tab-bar order, track the active index, and borrow content widgets; a window never destroys a terminal handle. The model destroys terminal content through the content adapter in `src/app/tabs/terminal_content.c`. When a window closes, its destroy hook returns its tab IDs to the model for destruction. The window host reaps closed windows at the start of each host pass when zero terminal callbacks are on the call stack.
 
-The model destroys a terminal only in these situations:
+The model destroys a terminal handle only in four sites:
 
-- The service step of the host pass.
-- The window reap pass.
-- A drag completion or a failed transfer outside terminal callbacks.
-- Application teardown.
+- The host pass service step
+- The window reap pass
+- Drag completion or failed transfer outside terminal callbacks
+- Application teardown
 
-Callbacks and hooks can mark a tab as closing, select a tab, or reorder tabs.
-Callbacks and hooks never destroy a terminal.
+Callbacks and hooks can mark a tab as closing, select a tab, or reorder tabs, and never destroy a terminal handle directly.
 
-The function `app_tabs_move` handles tab moves between windows.
-Internal helpers bind and unbind tabs from windows.
-Unbinding leaves the tab in the model without a window.
-The caller then binds the tab to a window or destroys the tab.
-Binding and window opening take the tab only on success.
-On failure, the caller still holds the tab.
-A failed transfer restores the source window or destroys the tab.
-Binding rejects a closing tab or an exited terminal process.
-No code path leaves a tab in two windows at the same time.
+`app_tabs_move()` transfers tabs between windows using internal bind and unbind helpers. Unbinding leaves the tab in the model with no window until the caller binds the tab to a destination window or destroys it. Binding and window opening take the tab only on success; on failure, the caller retains responsibility for restoring the source window or destroying the tab. Binding rejects closing tabs and exited terminal processes, ensuring no code path leaves a tab bound to two windows simultaneously.
 
-The model owns the native drag operation in `model->flight`.
-A zero flight value indicates no active drag.
-The flight structure tracks the dragged tab.
-The tab remains in the model during the full drag.
-A carry window can hold the tab during a drag, or no window holds it.
-If a window closes during a drag, the model keeps the dragged tab.
-The drag target of each window sets the model as its user data pointer.
-A cancelled drag operates like a drop onto the desktop.
-The function `app_destroy` destroys the model after the host reaps all windows.
+The model owns native drag state in `model->flight`, where a zero value indicates no active drag. The flight structure tracks the dragged tab, which stays owned by the model throughout the drag (either bound to a carry window or unbound). If a window closes mid-drag, the model retains the dragged tab. Every window's drag target sets the model as its user data pointer. A canceled drag behaves like a drop onto the desktop. `app_destroy()` destroys the model after the window host reaps all windows.
 
 ## Tab state and close
 
-The application is the only authority for live tabs.
-A tab has a stable identity across reorders and transfers: its tab ID.
-A zero ID indicates no tab.
-The model never reuses an ID.
+The application is the sole authority for live tabs. Each tab has a stable tab ID across reorders and transfers; zero indicates no tab, and the model never reuses an ID.
 
-Closing a tab changes its logical state before the next frame.
-The application selects the next live tab in the same operation.
-The application does not select, send input to, preview, or transfer a closing tab.
-The live tab count calculation excludes closing tabs.
-Closing the last live tab closes the window.
+Closing a tab transitions its logical state before the next frame and selects the next live tab in the same operation. The application does not select, route input to, preview, or transfer a closing tab. The live tab count excludes closing tabs, and closing the last live tab closes the window.
 
-The application can keep an owned label as a display entry for a close animation.
-A closing display entry is not a live terminal tab.
-The service step of the host pass retires session content.
-The service step runs outside every frame, input event, and content callback.
-The system never frees content while a callback of that content is on the stack.
-Widget animation completion does not decide session destruction.
-An application presentation deadline retires the display entry.
-The service step first removes each expired entry from its window.
-The window then updates its bar and labels, invalidates its layout, and requests a frame.
-The model then destroys the terminal content.
-A closed window that is not yet reaped keeps its tabs until the reap pass.
-The root tick returns the deadline.
-A frame or a wake follows the deadline even if the widget is idle.
-The service step and the frames of a single pass use the same timestamp.
-No frame observes an expired deadline that the service step did not process.
-The function `app_destroy` destroys all remaining content after the host reaps the windows.
+The application can retain an owned label as a closing display entry for a close animation, which is not a live terminal tab. The host pass service step retires session content outside every frame, input event, and content callback so content is never freed while one of its callbacks is on the stack. An application presentation deadline—not widget animation completion—retires each display entry: the service step removes expired entries from the window, updates the tab bar and labels, invalidates layout, requests a frame, and then destroys the terminal content. A closed window awaiting the reap pass retains its tabs until the reap pass runs. The root tick returns the retirement deadline so a frame or wake fires even when the widget is idle. The service step and all frames in a pass share one timestamp, so no frame observes an expired deadline unprocessed by the service step. `app_destroy()` destroys all remaining content after the window host reaps every window.
 
-The application publishes label and selection state immediately after each model change.
-The application does not defer tab updates to root prepare.
-Widget array capacity and label count are not application state.
-The view updates labels immediately when widgets are removed.
+The application publishes label and selection changes immediately after each model mutation rather than deferring updates to root preparation. Widget array capacity and label count are not application state, and the view updates labels immediately when widgets are removed.
 
 ## Geometry commit
 
-The laid-out content widget is the only source of terminal geometry.
-The application derives the content rectangle from native window bounds, CSS, and tab presentation.
-Interfaces pass whole `wui_tk_rect2i` and `wui_tk_vec2i` values.
+The laid-out content widget is the sole source of terminal geometry. The application derives the content rectangle from native window bounds, CSS, and tab presentation, passing complete `wui_tk_rect2i` and `wui_tk_vec2i` values across interfaces.
 
-The view reserves the full CSS tab-bar height while two or more tab entries exist.
-A closing display entry keeps this reservation until its presentation ends.
-Logical close and tab selection take effect immediately.
-The view releases the tab-bar space after the application retires the last closing entry.
-The application commits the resulting grid change once, after UI layout.
-The content origin follows the visible tab-bar height.
-The content slides up as the bar collapses.
-The view keeps the reserved content size until the close presentation ends.
-The content then expands once at its final origin.
-A drag preview can display as an overlay.
-Animation progress can change the content origin.
-Animation progress does not change content size or the cell grid.
-The function `wui_tk_tabbar_steady_height` provides the full CSS height.
-This height does not depend on animation progress or widget tab count.
+The view reserves full CSS tab-bar height while two or more tab entries exist, including closing display entries until their presentation ends. Logical close and tab selection take effect immediately; the view releases the tab-bar reservation only after retiring the last closing entry, committing the grid change once after UI layout. The content origin follows visible tab-bar height so content slides up as the bar collapses while preserving the reserved content size until close presentation ends, expanding once at the final origin. Drag previews can display as overlays. Animation progress can move the content origin, never content size or the cell grid. `wui_tk_tabbar_steady_height()` returns the full CSS height independently of animation progress or widget tab count.
 
-A tab mutation, configure event, restyle, scale change, or zoom invalidates layout.
-These paths do not resize the session directly.
-After UI layout, `terminal_commit_geometry()` derives the cell grid from the content widget and font metrics.
-This call is the only session-resize site in the terminal layer.
-Terminal creation uses this grid calculation for initial session size.
-An unchanged grid performs no work.
-The layer does not use a cached tab-bar height to suppress geometry commits.
+Tab mutations, configure events, restyles, scale changes, and zoom changes invalidate layout without resizing the session directly. After UI layout, `terminal_commit_geometry()` computes the cell grid from the content widget and font metrics; this function is the sole session-resize site in the terminal layer, and terminal creation uses the same calculation for initial session size. An unchanged grid performs zero work, and the terminal layer does not cache tab-bar height to suppress geometry commits.
 
-Inactive content keeps its last grid until that tab becomes active.
-Before a newly selected tab renders or receives input, the application applies current geometry.
-The tab does not retain a pending grid computed for a different window or font.
-The session owns PTY size notification throttling.
-The session keeps the latest pending size and sends the final notification.
+Inactive content retains its last grid until selected. Before a newly selected tab renders or receives input, the application applies current geometry so the tab does not retain a stale pending grid from another window or font. The session throttles PTY size notifications, retaining the latest pending size and sending the final notification.
 
 ## Frame order
 
-Each host pass runs these stages in order:
+Each host pass executes five stages in order:
 
-1. Reap closed windows. Each closed window returns its tabs to the model.
+1. Reap closed windows, returning their tabs to the model.
 2. Run the application service step.
 3. Drain input events for each window.
-4. Run the application service step again, with the frame timestamp of the pass.
+4. Run the application service step again with the pass frame timestamp.
 5. Draw due windows.
 
-The tab model changes during input events, content reports, and the service step.
-The tab model never changes during frame drawing.
-For the main surface, the application runs these stages in order:
+The tab model mutates during input events, content reports, and the service step, never during frame drawing. For the main surface, the application executes five stages in order:
 
 1. Tick and lay out the UI.
 2. Commit active terminal geometry.
@@ -235,42 +117,33 @@ For the main surface, the application runs these stages in order:
 4. Build the UI scene and compose the frame.
 5. Present the surface and schedule the next frame.
 
-A frame never closes a window and never changes a tab.
-The frame reads the active terminal handle once.
-The tab service step never opens or closes a window.
+A frame never closes a window or modifies a tab, and reads the active terminal handle once. The tab service step never opens or closes a window.
 
-During macOS live resize, the platform blocks the main loop, and no normal host pass runs.
-The display refresh callback runs a modal service step before it draws.
-The platform permits no surface creation or destruction at that time.
-A modal service step does not open or close a window.
+During macOS live resize, AppKit blocks the main loop and suppresses normal host passes; the display refresh callback executes a modal service step before drawing. Because macOS prohibits surface creation or destruction during live resize, a modal service step never opens or closes a window.
 
-A frame never uses a snapshot from before a geometry change in that same frame.
-If scene preparation changes content bounds, the application skips the frame and retries.
-Snapshot capture after layout keeps text-blink scheduling accurate.
-The frame pipeline performs one snapshot capture per frame in the established sequence.
+A frame never renders a snapshot captured before a geometry change in that same frame. If scene preparation changes content bounds, the application skips the frame and retries. Capturing the snapshot after layout preserves text-blink scheduling accuracy, performing one snapshot capture per frame in the established sequence.
 
 ## Behavioral guarantees and verification
 
-The tab architecture provides these guarantees:
+Tab architecture invariants:
 
-- Tab creation inherits current working directory and zoom level.
-- Tab reorder, native drag, detach, and move operations preserve terminal sessions.
-- Process exit closes the correct tab after its final output.
-- The application renderer and native windows maintain their established ownership.
+- Tab creation inherits current working directory and zoom level
+- Tab reorder, native drag, detach, and move operations preserve terminal sessions
+- Child process exit closes the owning tab after draining its final output
+- The application renderer and native windows preserve their established ownership boundaries
 
-The automated test suite verifies these behaviors:
+Automated test coverage:
 
-- Opening a second tab and closing it restores original shell rows.
-- Closing multiple tabs during animations keeps the grid size stable.
-- The content origin slides with the bar during collapse animations.
-- A geometry resize occurs once after close presentation completes.
-- Closing and reopening tabs during animations maintains bar height reservation.
-- Selecting an inactive tab after resize or zoom adjusts its grid to content bounds.
-- Transferring a tab between windows adjusts its grid to the destination window.
+- Opening and closing a second tab restores original shell rows
+- Closing multiple tabs during animations keeps the cell grid size stable
+- Content origin slides with the tab bar during collapse animations
+- A single geometry resize runs after close presentation completes
+- Closing and reopening tabs during animations maintains tab-bar height reservation
+- Selecting an inactive tab after resize or zoom fits its grid to current content bounds
+- Transferring a tab between windows fits its grid to the destination window
 
-Verification tools enforce architecture rules:
+Architecture verification tools:
 
-- `python3 tools/dev/dirgraph.py build` validates the include graph with zero violations and zero cycles.
-- Run the UI inspector lint on each affected screen and resolve its findings.
-- Live resize tests verify both shell row counts and view bounds.
-- Screenshots alone do not verify PTY grid correctness.
+- Run `python3 tools/dev/dirgraph.py build` to confirm zero include-graph violations and zero cycles
+- Run the UI inspector `lint` command on every affected screen and resolve all findings
+- Verify both shell row counts and view bounds in live resize tests because screenshots alone do not confirm PTY grid correctness
