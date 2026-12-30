@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "helpers/metal_gpu.h"
 #include "helpers/render_frame_helpers.h"
 #include <wui_tk/color.h>
 #include <wui_tk/damage.h>
@@ -22,7 +23,8 @@
  * Tests of the Metal backend through wui_tk/gpu.h.
  *
  * The frames draw into offscreen textures, so the tests need a Metal device
- * and no display. Without a device, a test prints a note and does nothing.
+ * and no display. Without a device, a test prints a note and does nothing. A
+ * device that wui_tk cannot use fails the test (test_metal_gpu_create()).
  * A test reads the pixels after wui_tk_gpu_destroy(), because that call waits
  * until the GPU finishes every frame.
  *
@@ -120,15 +122,13 @@ struct fixture {
 static bool fixture_open(struct fixture *f, const char *title)
 {
     *f = (struct fixture){0};
-    f->g = wui_tk_gpu_create(NULL);
-    wui_tk_gpu_native_handles handles = {0};
-    if (!f->g || !wui_tk_gpu_get_native_handles(f->g, &handles) ||
-        handles.backend != WUI_TK_GPU_BACKEND_METAL) {
+    f->g = test_metal_gpu_create();
+    if (!f->g) {
         printf("metal_render_test: no Metal device, %s skipped\n", title);
-        wui_tk_gpu_destroy(f->g);
-        f->g = NULL;
         return false;
     }
+    wui_tk_gpu_native_handles handles = {0};
+    assert(wui_tk_gpu_get_native_handles(f->g, &handles));
     f->device = [(id<MTLDevice>)handles.metal_device retain];
     frame_tests_ran++;
     return true;
@@ -241,14 +241,13 @@ static size_t count_other(const uint32_t *px, size_t n, uint32_t a, uint32_t b)
 /* The backend starts, gives its device, and refuses calls without a drawable. */
 static void test_lifecycle(void)
 {
-    wui_tk_gpu_context *g = wui_tk_gpu_create(NULL);
-    wui_tk_gpu_native_handles handles = {0};
-    if (!g || !wui_tk_gpu_get_native_handles(g, &handles) ||
-        handles.backend != WUI_TK_GPU_BACKEND_METAL) {
+    wui_tk_gpu_context *g = test_metal_gpu_create();
+    if (!g) {
         printf("metal_render_test: no Metal device, lifecycle skipped\n");
-        wui_tk_gpu_destroy(g);
         return;
     }
+    wui_tk_gpu_native_handles handles = {0};
+    assert(wui_tk_gpu_get_native_handles(g, &handles));
     id<MTLDevice> device = (__bridge id<MTLDevice>)handles.metal_device;
     assert(device && [device conformsToProtocol:@protocol(MTLDevice)]);
 

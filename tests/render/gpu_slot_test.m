@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include "helpers/metal_gpu.h"
 #include <wui_tk/gpu.h>
 #include <wui_tk/grid.h>
 #include "terminal/render/term_render.h"
@@ -277,17 +278,13 @@ static void test_slot_pressure(struct fixture *f)
 
 int main(void)
 {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    wui_tk_gpu_context *gpu = wui_tk_gpu_create(NULL);
-    wui_tk_gpu_native_handles handles = {0};
-    if (!device || !gpu || !wui_tk_gpu_get_native_handles(gpu, &handles) ||
-        handles.backend != WUI_TK_GPU_BACKEND_METAL) {
+    wui_tk_gpu_context *gpu = test_metal_gpu_create();
+    if (!gpu) {
         fprintf(stderr, "skip: no Metal device\n");
-        wui_tk_gpu_destroy(gpu);
-        if (!gpu && device)
-            [device release];
         return TEST_SKIP_STATUS;
     }
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    assert(device);
     struct fixture f = {
         .device = device,
         .gpu = gpu,
