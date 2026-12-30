@@ -1,26 +1,32 @@
 fs = import('fs')
 python = find_program('python3', native: true, version: '>=3.10')
-bash = find_program('bash', native: true)
+posix_tests = host_machine.system() != 'windows'
 
 test_c_args = ['-UNDEBUG']
 test_helpers_inc = include_directories('helpers')
 
-nm = find_program('nm', native: true)
-if cc.get_id() == 'clang'
-  llvm_nm = run_command(cc.cmd_array() + ['-print-prog-name=llvm-nm'],
-                        check: false).stdout().strip()
-  if fs.is_absolute(llvm_nm) and fs.is_file(llvm_nm)
-    nm = find_program(llvm_nm)
-  else
-    nm = find_program('llvm-nm-18', 'llvm-nm', 'nm', native: true)
+if posix_tests
+  bash = find_program('bash', native: true)
+  nm = find_program('nm', native: true)
+  if cc.get_id() == 'clang'
+    llvm_nm = run_command(cc.cmd_array() + ['-print-prog-name=llvm-nm'],
+                          check: false).stdout().strip()
+    if fs.is_absolute(llvm_nm) and fs.is_file(llvm_nm)
+      nm = find_program(llvm_nm)
+    else
+      nm = find_program('llvm-nm-18', 'llvm-nm', 'nm', native: true)
+    endif
   endif
 endif
 no_preload_env = {'LD_PRELOAD': '', 'DYLD_INSERT_LIBRARIES': ''}
 cc_env = {'CC': ' '.join(cc.cmd_array())}
 test_env = environment(no_preload_env + cc_env + {
-  'NM': nm.full_path(),
   'WSAP_VTCORE_TEST_BATCH': '1',
 })
+
+if posix_tests
+  test_env.set('NM', nm.full_path())
+endif
 
 # term-package-test builds and runs native consumers of the installed package.
 # A cross compiler cannot build or run them, so that test gets no CC.
@@ -68,6 +74,17 @@ wsap_vtcore_tests = [
   ['snapshot-lifetime-test', files('snapshot_lifetime_test.c'), [], true],
   ['color-test', files('color_test.c'), [], false],
 ]
+if not posix_tests
+  # These fixtures require pthreads, sysconf, gethostname, or fork.
+  native_tests = []
+  foreach entry : wsap_vtcore_tests
+    if entry[0] not in ['term-test', 'write-fuzz-test', 'diff-fuzz-test', 'feed-lock-test',
+                        'model-test', 'history-text-test', 'osc-test']
+      native_tests += [entry]
+    endif
+  endforeach
+  wsap_vtcore_tests = native_tests
+endif
 amalgamation_test_args = {'model-test': ['200']}
 
 wsap_vtcore_test_exes = {}
@@ -115,7 +132,7 @@ wsap_vtcore_amalgamation_lib = static_library(
   'term-amalgamation',
   wsap_vtcore_amalgamation[0],
   dependencies: [m_dep, thread_dep],
-  override_options: ['c_std=c11', 'warning_level=3', 'werror=true'],
+  override_options: ['c_std=c11', 'warning_level=3', 'werror=' + (cc.get_id() != 'msvc').to_string()],
   build_by_default: false,
 )
 foreach entry : wsap_vtcore_tests
@@ -133,44 +150,46 @@ foreach entry : wsap_vtcore_tests
   endif
 endforeach
 
-test('term-symbols-test', bash,
-  args: [files('symbols_test.sh'), wsap_vtcore_lib.get_static_lib(),
-         meson.project_source_root() / 'include' / 'wsap_vtcore',
-         wsap_vtcore_lib.get_shared_lib()],
-  env: test_env,
-  suite: 'unit',
-)
-test('term-header-test', bash,
-  args: [files('header_test.sh'), meson.project_source_root()] + cc.cmd_array(),
-  env: test_env,
-  suite: 'unit',
-)
-# These tests replace the allocator with ld --wrap, which Apple's linker lacks.
-# Name, source, wrapped functions, and timeout.
-foreach entry : [
-  ['snapshot-failure-test', 'snapshot_failure_test.c', ['realloc', 'malloc'], 30],
-  ['alloc-failure-test', 'alloc_failure_test.c', ['malloc', 'calloc', 'realloc', 'free'], 300],
-  ['string-alloc-test', 'string_alloc_test.c', ['malloc', 'calloc', 'realloc', 'free'], 30],
-  ['term-resize-failure-test', 'resize_failure_test.c', ['realloc', 'calloc'], 30],
-  ['rows-exact-failure-test', 'rows_exact_failure_test.c', ['calloc', 'malloc'], 30],
-]
-  wrap_args = []
-  foreach function : entry[2]
-    wrap_args += '-Wl,--wrap=' + function
+if posix_tests
+  test('term-symbols-test', bash,
+    args: [files('symbols_test.sh'), wsap_vtcore_lib.get_static_lib(),
+           meson.project_source_root() / 'include' / 'wsap_vtcore',
+           wsap_vtcore_lib.get_shared_lib()],
+    env: test_env,
+    suite: 'unit',
+  )
+  test('term-header-test', bash,
+    args: [files('header_test.sh'), meson.project_source_root()] + cc.cmd_array(),
+    env: test_env,
+    suite: 'unit',
+  )
+  # These tests replace the allocator with ld --wrap, which Apple's linker lacks.
+  # Name, source, wrapped functions, and timeout.
+  foreach entry : [
+    ['snapshot-failure-test', 'snapshot_failure_test.c', ['realloc', 'malloc'], 30],
+    ['alloc-failure-test', 'alloc_failure_test.c', ['malloc', 'calloc', 'realloc', 'free'], 300],
+    ['string-alloc-test', 'string_alloc_test.c', ['malloc', 'calloc', 'realloc', 'free'], 30],
+    ['term-resize-failure-test', 'resize_failure_test.c', ['realloc', 'calloc'], 30],
+    ['rows-exact-failure-test', 'rows_exact_failure_test.c', ['calloc', 'malloc'], 30],
+  ]
+    wrap_args = []
+    foreach function : entry[2]
+      wrap_args += '-Wl,--wrap=' + function
+    endforeach
+    if cc.has_multi_link_arguments(wrap_args)
+      test(entry[0],
+        executable(entry[0], entry[1],
+          c_args: test_c_args,
+          include_directories: test_helpers_inc,
+          link_args: wrap_args,
+          dependencies: wsap_vtcore_internal_dep),
+        env: test_env,
+        suite: 'unit',
+        timeout: entry[3],
+      )
+    endif
   endforeach
-  if cc.has_multi_link_arguments(wrap_args)
-    test(entry[0],
-      executable(entry[0], entry[1],
-        c_args: test_c_args,
-        include_directories: test_helpers_inc,
-        link_args: wrap_args,
-        dependencies: wsap_vtcore_internal_dep),
-      env: test_env,
-      suite: 'unit',
-      timeout: entry[3],
-    )
-  endif
-endforeach
+endif
 
 version_test = executable('version-test', 'version_test.c',
   c_args: test_c_args + ['-DWSAP_VTCORE_TEST_PROJECT_VERSION="@0@"'.format(meson.project_version())],
@@ -180,18 +199,20 @@ test('version-test', version_test,
   env: test_env,
   suite: 'unit',
 )
-test('term-cross-test', bash,
-  args: [files('cross_test.sh'), meson.project_source_root()],
-  suite: 'portability',
-  timeout: 600,
-)
-test('term-package-test', bash,
-  args: [files('package_test.sh'), meson.project_source_root()],
-  env: package_test_env,
-  suite: 'packaging',
-  priority: 20,
-  timeout: 300,
-)
+if posix_tests
+  test('term-cross-test', bash,
+    args: [files('cross_test.sh'), meson.project_source_root()],
+    suite: 'portability',
+    timeout: 600,
+  )
+  test('term-package-test', bash,
+    args: [files('package_test.sh'), meson.project_source_root()],
+    env: package_test_env,
+    suite: 'packaging',
+    priority: 20,
+    timeout: 300,
+  )
+endif
 
 if get_option('fuzzing')
   subdir('fuzz')

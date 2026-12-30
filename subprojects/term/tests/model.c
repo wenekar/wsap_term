@@ -314,7 +314,10 @@ static bool is_ri(uint32_t cp)
     return cp - 0x1F1E6u <= 0x19u && wsap_vtcore_grapheme_regional_indicator(cp);
 }
 
-static void __attribute__((format(printf, 2, 3))) reply(struct model *m, const char *fmt, ...)
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static void reply(struct model *m, const char *fmt, ...)
 {
     char tmp[256];
     va_list args;
