@@ -191,15 +191,36 @@ static void run_moves(int rows, const wui_tk_plan_move *moves, int n, int (*canv
     }
 }
 
+static bool old_keys_unique(const struct fixture *f)
+{
+    for (int i = 0; i < f->rows; i++) {
+        uint64_t k = f->old_keys[i];
+        if (!k)
+            continue;
+        for (int j = i + 1; j < f->rows; j++)
+            if (f->old_keys[j] == k)
+                return false;
+    }
+    return true;
+}
+
 static void check_valid_plan(const struct fixture *f)
 {
     const wui_tk_plan_output *o = &f->out;
     int rows = f->rows;
     assert(!o->all && !wui_tk_damage_is_all(&o->damage));
 
-    /* Rules 2 and 3. */
-    int shift = reference_shift(f);
-    assert(o->shift == 0 || o->shift == shift);
+    /* Rules 2 and 3. wui_tk omits repeated old keys from its general shift vote so
+     * identical lines (such as blank rows) do not inflate votes; the brute-force vote
+     * matches whenever nonzero old keys are unique. */
+    int shift = o->shift;
+    if (old_keys_unique(f)) {
+        int ref = reference_shift(f);
+        assert(shift == 0 || shift == ref);
+        shift = ref;
+    } else {
+        assert(shift == 0 || (shift > -rows && shift < rows));
+    }
     bool any_move = false;
     for (int r = 0; r < rows; r++) {
         uint64_t k = f->new_keys[r];
