@@ -2,6 +2,7 @@
 #include "term_api.h"
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,6 +143,20 @@ static void test_zero_theme_selects_builtin_theme(void)
     assert(view_palette(t, WSAP_VTCORE_PALETTE_CURSOR) == def.cursor);
     for (int i = 0; i < 16; i++)
         assert(view_palette(t, i) == def.ansi[i]);
+    wsap_vtcore_free(t);
+}
+
+static void test_theme_ignores_padding(void)
+{
+    struct wsap_vtcore_options opts = {.size = {.x = 20, .y = 5}};
+    size_t fields = offsetof(struct wsap_vtcore_theme, interpolate_lab) + sizeof(opts.theme.interpolate_lab);
+    memset((unsigned char *)&opts.theme + fields, 0xa5, sizeof(opts.theme) - fields);
+    struct wsap_vtcore *t = wsap_vtcore_new(&opts);
+    struct wsap_vtcore_theme def;
+    wsap_vtcore_theme_default(&def);
+    assert(t);
+    assert(color_of(t, WSAP_VTCORE_COLOR_FG) == def.fg);
+    assert(color_of(t, WSAP_VTCORE_COLOR_BG) == def.bg);
     wsap_vtcore_free(t);
 }
 
@@ -371,6 +386,7 @@ int main(void)
     test_parse();
 
     test_zero_theme_selects_builtin_theme();
+    test_theme_ignores_padding();
     test_theme_option_sets_colors();
     test_palette_corners_match_theme();
     test_palette_grayscale_interpolates_bg_to_fg();

@@ -437,8 +437,11 @@ static void derive_palette(uint32_t *p, const struct wsap_vtcore_theme *theme)
 
 void wsap_vtcore_palette_init(struct palette *p, const struct wsap_vtcore_theme *theme)
 {
-    static const struct wsap_vtcore_theme zero;
-    p->theme = theme && memcmp(theme, &zero, sizeof(zero)) ? *theme : builtin_theme;
+    /* Struct padding can contain arbitrary bytes even when every field is zero. */
+    static const uint32_t zero_ansi[16] = {0};
+    bool custom = theme && (theme->fg || theme->bg || theme->cursor || theme->interpolate_lab ||
+                            memcmp(theme->ansi, zero_ansi, sizeof(zero_ansi)));
+    p->theme = custom ? *theme : builtin_theme;
     if (!p->theme.cursor)
         p->theme.cursor = builtin_theme.cursor;
     derive_palette(p->base, &p->theme);
