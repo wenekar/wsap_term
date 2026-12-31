@@ -121,11 +121,13 @@ static inline int sgr_extended_color(const int *params, int nparams, uint32_t su
         first++; /* Skip the leading color space ID in ITU-T T.416 form. */
     *assigned = false;
     if (need && first + need <= end) {
-        if (type == 2)
+        if (type == 2) {
             *color = wsap_vtcore_rgb(params[first], params[first + 1], params[first + 2]);
-        else if ((unsigned)params[first] <= 255u)
+            *assigned = true;
+        } else if ((unsigned)params[first] <= 255u) {
             *color = wsap_vtcore_color_index(params[first]);
-        *assigned = type == 2 || (unsigned)params[first] <= 255u;
+            *assigned = true;
+        }
     }
     return end;
 }
