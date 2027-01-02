@@ -106,7 +106,9 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
 
     wsap_ssh = repo_root / "assets" / "shell" / "wsap-ssh"
     if wsap_ssh.is_file():
-        shutil.copy2(wsap_ssh, bin_dir / "wsap-ssh")
+        dest_ssh = bin_dir / "wsap-ssh"
+        shutil.copy2(wsap_ssh, dest_ssh)
+        dest_ssh.chmod(0o755)
 
     # install-terminfo.sh compiles the terminfo source at run time.
     terminfo = repo_root / "assets" / "terminfo"
@@ -149,7 +151,7 @@ def stage_linux_payload(repo_root: Path, staging_usr: Path) -> None:
     if shell_src.is_dir():
         shell_dest = share_dir / "wsap_term" / "shell"
         shell_dest.mkdir(parents=True, exist_ok=True)
-        for rel in ("wsap-ssh.sh", "wsap-ssh.fish", "bashrc", "zsh/.zshenv"):
+        for rel in ("wsap-ssh.sh", "wsap-ssh.fish"):
             src_file = shell_src / rel
             if src_file.is_file():
                 dest_file = shell_dest / rel

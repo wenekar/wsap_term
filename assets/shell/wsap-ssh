@@ -1,17 +1,12 @@
 #!/bin/sh
-# Runs ssh with a TERM that the remote host resolves. docs/ssh.md describes the behavior.
-# A session that does not open a remote terminal runs ssh with unchanged arguments.
+# Runs ssh with an in-band remote bootstrap that installs wsap_term's compiled
+# terminfo, sets COLORTERM and TERM_PROGRAM, and shares connections via
+# ControlMaster. docs/ssh.md describes the behavior.
 
 term=${WSAP_SSH_TERM:-xterm-wsap-256color}
 fallback=xterm-256color
-if [ -n "${XDG_CACHE_HOME:-}" ]; then
-    cache=$XDG_CACHE_HOME/wsap_term/ssh
-elif [ -n "${HOME:-}" ]; then
-    cache=$HOME/.cache/wsap_term/ssh
-else
-    cache=''
-fi
-user='' host='' port='' tty='' route='' socket='' command='' skip='' no_command='' no_share=''
+share=${WSAP_SSH_SHARE:-1}
+persist=${WSAP_SSH_CONTROL_PERSIST:-60}
 
 case ${WSAP_SSH:-1}:${TERM:-} in
     0:*) exec ssh "$@" ;;
@@ -19,111 +14,353 @@ case ${WSAP_SSH:-1}:${TERM:-} in
     *) exec ssh "$@" ;;
 esac
 
-# Sets "before" to the number of arguments that precede the remote command.
-# Fails when an option rules out a terminal session or when ssh would reject the arguments.
+# Sets "before" to the number of arguments that precede the remote command and
+# "opt_mode" to "normal", "ctl" (-O), or "plain" (queries, tunnels, or errors).
 count_arguments() {
     total=$#
+    opt_mode=normal
     for part in before_host after_host; do
         OPTIND=1
         while getopts :1246ACGKMNTVXYZafgknqstvxyB:D:E:F:I:J:L:O:P:Q:R:S:W:b:c:e:i:l:m:o:p:w: option; do
-            case $option in [GNOQVWZfns:?]) return 1 ;; esac
+            case $option in
+                O) opt_mode=ctl ;;
+                [GNQVWZfns:?]) opt_mode=plain; return 1 ;;
+            esac
         done
         shift $((OPTIND - 1))
-        if [ $part = before_host ]; then
-            [ $# -gt 0 ] || return 1
+        if [ "$part" = before_host ]; then
+            [ $# -gt 0 ] || { opt_mode=plain; return 1; }
             shift
         fi
     done
     before=$((total - $#))
 }
 
-# Connects once, installs the entry in ~/.terminfo, and prints a mark for each step that worked.
-# The entry travels in the command: a forced command would read it from stdin as its own input.
-install_entry() {
-    i=0
-    for arg do
-        shift
-        i=$((i + 1))
-        [ $i -gt $before ] || [ "$arg" = -- ] || set -- "$@" "$arg"
-    done
-    # tic from ncurses 5.7 requires a file and reads the complete first line as the name.
-    # The mark differs from the text in the command, because some hosts echo a rejected command.
-    script='f=~/.terminfo/$$; { command -v tic && mkdir -p ~/.terminfo && printf "%s|wsap_term,\n\t%s\n" "$0" "$1" >"$f"'
-    script="$script"' && rm -f ~/.terminfo/*/"$0" && tic -x -o ~/.terminfo "$f"; rm -f "$f"; tput -T "$0" clear; } >/dev/null 2>&1'
-    script="$script"' && printf "wsap-ssh:%s\n" installed'
-    # A forced command that never ends would block the session, so 15 silent seconds end the connection.
-    # A master that later sessions share must not receive this limit.
-    [ -n "$socket" ] || set -- -oServerAliveInterval=15 -oServerAliveCountMax=0 "$@"
-    command ssh -o ClearAllForwardings=yes -o PermitLocalCommand=yes -o 'LocalCommand=echo wsap-ssh:connected' \
-        $no_command "$@" $no_share -T "sh -c '$script' $term '$entry'" </dev/null
+safe_term() {
+    case $1 in '' | *[!A-Za-z0-9._+-]*) return 1 ;; esac
 }
 
-# Sets TERM to $term when the host resolves it, and to $fallback otherwise.
-# Queries each host once and caches the result for 30 days, or until the entry or route changes.
-choose_term() {
-    # Capabilities without the name header. Removing newlines, single quotes, "!", and "\\"
-    # preserves the quoted argument across login shells.
-    entry=$(infocmp -x "$TERM" 2>/dev/null | sed -e '/^[^[:space:]]/d' \
-        -e 's/\\\\/\\134/g' -e "s/'/\\\\047/g" -e 's/!/\\041/g' | tr -d '\n\t')
-    TERM=$fallback
-    [ -n "$entry" ] || return
-    stamp=$(printf %s "$term$entry$route" | cksum)
-    if [ -n "$cache" ]; then
-        find "$cache" -type f -mtime +29 -exec rm -f {} + 2>/dev/null
-        { read -r cached cached_stamp <"$cache/$user@$host:$port"; } 2>/dev/null
-        if [ "$cached_stamp" = "$stamp" ]; then
-            TERM=$cached
-            return
+safe_val() {
+    case $1 in *[!A-Za-z0-9._/:+-]*) printf '' ;; *) printf '%s' "$1" ;; esac
+}
+
+encode_b64_file() {
+    if command -v base64 >/dev/null 2>&1; then
+        base64 <"$1" 2>/dev/null | tr -d '\r\n'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl base64 -A <"$1" 2>/dev/null | tr -d '\r\n'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(open(sys.argv[1],"rb").read()).decode())' "$1" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        perl -MMIME::Base64 -0777 -ne 'print encode_base64($_,"")' "$1" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+encode_b64_str() {
+    if command -v base64 >/dev/null 2>&1; then
+        printf '%s' "$1" | base64 2>/dev/null | tr -d '\r\n'
+    elif command -v openssl >/dev/null 2>&1; then
+        printf '%s' "$1" | openssl base64 -A 2>/dev/null | tr -d '\r\n'
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.argv[1].encode("utf-8","surrogateescape")).decode())' "$1" 2>/dev/null
+    elif command -v perl >/dev/null 2>&1; then
+        printf '%s' "$1" | perl -MMIME::Base64 -0777 -ne 'print encode_base64($_,"")' 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+# Prints the path to a compiled terminfo file in dir $1 for entry $2.
+probe_terminfo_dir() {
+    _d=$1 _n=$2 _s=$3 _h=$4
+    [ -n "$_d" ] || return 1
+    if [ -r "$_d/$_s/$_n" ]; then
+        printf '%s\n' "$_d/$_s/$_n"
+        return 0
+    fi
+    if [ -r "$_d/$_h/$_n" ]; then
+        printf '%s\n' "$_d/$_h/$_n"
+        return 0
+    fi
+    return 1
+}
+
+# Searches local terminfo directories in ncurses order for entry $1.
+find_terminfo_file() {
+    _n=$1 _s=$2 _h=$3
+    if [ -n "${TERMINFO:-}" ]; then
+        probe_terminfo_dir "$TERMINFO" "$_n" "$_s" "$_h" && return 0
+    fi
+    if [ -n "${HOME:-}" ]; then
+        probe_terminfo_dir "$HOME/.terminfo" "$_n" "$_s" "$_h" && return 0
+    fi
+    if [ -n "${TERMINFO_DIRS:-}" ]; then
+        _old_ifs=$IFS
+        IFS=:
+        set -f
+        for _dir in $TERMINFO_DIRS; do
+            if [ -n "$_dir" ]; then
+                if probe_terminfo_dir "$_dir" "$_n" "$_s" "$_h"; then
+                    IFS=$_old_ifs; set +f
+                    return 0
+                fi
+            else
+                for _sys in /etc/terminfo /lib/terminfo /usr/share/terminfo /usr/local/share/terminfo; do
+                    if probe_terminfo_dir "$_sys" "$_n" "$_s" "$_h"; then
+                        IFS=$_old_ifs; set +f
+                        return 0
+                    fi
+                done
+            fi
+        done
+        IFS=$_old_ifs
+        set +f
+        return 1
+    fi
+    for _sys in /etc/terminfo /lib/terminfo /usr/share/terminfo /usr/local/share/terminfo; do
+        probe_terminfo_dir "$_sys" "$_n" "$_s" "$_h" && return 0
+    done
+    return 1
+}
+
+# Sets ti_b64 and stamp from the local compiled terminfo entry for $term.
+# When $term differs from $TERM and is absent from $TERMINFO, compiles $TERM's
+# capabilities under primary name $term into a temporary directory locally.
+load_terminfo() {
+    ti_b64='' stamp=''
+    ti_file='' ti_tmp=''
+    if [ "$term" = "$TERM" ]; then
+        ti_file=$(find_terminfo_file "$term" "$sub" "$hex")
+    elif [ -n "${TERMINFO:-}" ]; then
+        ti_file=$(probe_terminfo_dir "$TERMINFO" "$term" "$sub" "$hex")
+    fi
+    if [ -z "$ti_file" ] && command -v infocmp >/dev/null 2>&1 && command -v tic >/dev/null 2>&1; then
+        _body=$(infocmp -x "$TERM" 2>/dev/null | sed -e '/^[^[:space:]]/d')
+        if [ -n "$_body" ]; then
+            ti_tmp=$(mktemp -d "${TMPDIR:-/tmp}/wsap-ssh-ti.XXXXXX" 2>/dev/null)
+            if [ -n "$ti_tmp" ]; then
+                printf '%s|wsap_term,\n%s\n' "$term" "$_body" >"$ti_tmp/src"
+                if tic -x -o "$ti_tmp" "$ti_tmp/src" >/dev/null 2>&1; then
+                    ti_file=$(probe_terminfo_dir "$ti_tmp" "$term" "$sub" "$hex")
+                fi
+            fi
         fi
     fi
-
-    reply=$(install_entry "$@")
-    case $?:$reply in
-        *wsap-ssh:installed*) TERM=$term ;;
-        255:*wsap-ssh:connected*) ;;
-        # The connection failed. A second attempt would repeat ssh messages, prompts, and timeouts.
-        # A client of a shared connection does not print a mark, and its host can refuse the command.
-        255:*) [ -S "$socket" ] || exit 255 ;;
-    esac
-    if [ "$TERM" = "$term" ]; then
-        printf 'wsap-ssh: installed the terminfo entry %s on %s@%s\n' "$term" "$user" "$host" >&2
-    else
-        printf 'wsap-ssh: %s@%s does not resolve %s. TERM is %s.\n' "$user" "$host" "$term" "$TERM" >&2
+    if [ -n "$ti_file" ] && [ -r "$ti_file" ]; then
+        ti_b64=$(encode_b64_file "$ti_file")
+        _ck=$(cksum <"$ti_file" 2>/dev/null)
+        _c1=${_ck%% *}
+        _c2=${_ck#* }
+        _c2=${_c2%% *}
+        [ -n "$_c1" ] && [ -n "$_c2" ] && [ "$_c1" != "$_ck" ] && stamp="${_c1}_${_c2}"
     fi
-    [ -z "$cache" ] || (umask 077 && mkdir -p "$cache" && printf '%s %s\n' "$TERM" "$stamp" >"$cache/$user@$host:$port") 2>/dev/null
+    [ -z "$ti_tmp" ] || rm -rf "$ti_tmp"
+}
+
+# Picks a private directory short enough for macOS sun_path (104 bytes minus
+# "/%C" and OpenSSH's 17-byte atomic bind suffix leaves 45 bytes for the dir).
+prepare_ctl_path() {
+    ctl_path=''
+    [ "$share" != 0 ] || return 0
+    case $ctrl_master in '' | false | no) ;; *) return 0 ;; esac
+    case $ctrl_path in '' | none) ;; *) return 0 ;; esac
+    _dir=''
+    if [ -n "${WSAP_SSH_CTL_DIR:-}" ]; then
+        _dir=$WSAP_SSH_CTL_DIR
+    elif [ -n "${XDG_RUNTIME_DIR:-}" ] && [ "${#XDG_RUNTIME_DIR}" -le 35 ]; then
+        _dir=$XDG_RUNTIME_DIR/wsap-ssh
+    elif [ -n "${HOME:-}" ] && [ "${#HOME}" -le 25 ]; then
+        _dir=$HOME/.cache/wsap_term/ctl
+    else
+        _dir=/tmp/wsap-ssh-$(id -u)
+    fi
+    if (umask 077 && mkdir -p "$_dir") 2>/dev/null && [ -d "$_dir" ] && [ -O "$_dir" ] && [ -w "$_dir" ]; then
+        ctl_path="$_dir/%C"
+    fi
 }
 
 count_arguments "$@" || exec ssh "$@"
-[ "$before" = $# ] || command=yes
-# A here-document would require a temporary file in some shells.
+
+cfg=$(command ssh -G "$@" 2>/dev/null) || exec ssh "$@"
+tty='' remote_cmd='' ctrl_master='' ctrl_path='' skip=''
 IFS='
 '
 set -f
-for line in $(command ssh -G "$@" 2>/dev/null); do
+for line in $cfg; do
     case $line in
-        'user '*) user=${line#* } ;;
-        'hostname '*) host=${line#* } ;;
-        'port '*) port=${line#* } ;;
         'requesttty '*) tty=${line#* } ;;
-        'controlpath '*) socket=${line#* } ;;
-        'proxyjump '* | 'proxycommand '* | 'hostkeyalias '*) route=$route$line ;;
-        'remotecommand '*) command=yes no_command=-oRemoteCommand=none ;;
-        # A shared connection would replace the session master or suppress its LocalCommand.
-        'controlmaster true' | 'controlmaster auto' | 'controlmaster ask' | 'controlmaster autoask' | 'permitlocalcommand yes') no_share=-Snone ;;
+        'remotecommand none') remote_cmd='' ;;
+        'remotecommand '*) remote_cmd=${line#* } ;;
+        'controlmaster '*) ctrl_master=${line#* } ;;
+        'controlpath '*) ctrl_path=${line#* } ;;
         'sessiontype '[!d]* | 'stdinnull yes' | 'forkafterauthentication yes' | 'setenv TERM='*) skip=yes ;;
     esac
 done
 unset IFS
 set +f
 
+if [ "$opt_mode" = ctl ]; then
+    prepare_ctl_path
+    if [ -n "$ctl_path" ]; then
+        exec ssh -o "ControlPath=$ctl_path" "$@"
+    fi
+    exec ssh "$@"
+fi
+
+[ -z "$skip" ] || exec ssh "$@"
+
+prepare_ctl_path
+
+has_cmd=''
+[ "$before" = $# ] || has_cmd=yes
+will_run_cmd=''
+if [ -n "$has_cmd" ] || [ -n "$remote_cmd" ]; then
+    will_run_cmd=yes
+fi
+
 # Match ssh PTY rules: a remote command requires -t, and without a local terminal only -tt allocates one.
-[ "$tty$command" = auto ] && tty=true
+orig_tty=$tty
+[ "$tty$will_run_cmd" = auto ] && tty=true
 [ "$tty" = true ] && [ -t 0 ] && tty=force
-[ "$tty$skip" = force ] || exec ssh "$@"
+
+if [ "$tty" != force ]; then
+    if [ -n "$ctl_path" ]; then
+        exec ssh -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" "$@"
+    fi
+    exec ssh "$@"
+fi
 
 case $term in
-    wsap_term* | xterm-wsap* | xterm-ghostty) choose_term "$@" ;;
-    *) TERM=$term ;;
+    wsap_term* | xterm-wsap* | xterm-ghostty) ;;
+    *)
+        export TERM="$term"
+        if [ -n "$ctl_path" ]; then
+            exec ssh -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" \
+                -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+        fi
+        exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+        ;;
 esac
-export TERM
-exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+
+if ! safe_term "$term"; then
+    export TERM="$fallback"
+    if [ -n "$ctl_path" ]; then
+        exec ssh -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" \
+            -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+    fi
+    exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+fi
+
+sub=$(printf '%.1s' "$term")
+hex=$(printf '%02x' "'$sub")
+load_terminfo
+
+if [ -z "$ti_b64" ] || [ -z "$stamp" ]; then
+    export TERM="$fallback"
+    if [ -n "$ctl_path" ]; then
+        exec ssh -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" \
+            -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+    fi
+    exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+fi
+
+# Extract any CLI remote command (space-joined as OpenSSH passes to $SHELL -c),
+# or fall back to RemoteCommand from ssh config when no CLI command was given.
+cmd_str=''
+if [ -n "$has_cmd" ]; then
+    i=0
+    for arg do
+        i=$((i + 1))
+        if [ "$i" -gt "$before" ]; then
+            if [ -n "$cmd_str" ] || [ "$i" -gt $((before + 1)) ]; then
+                cmd_str="$cmd_str $arg"
+            else
+                cmd_str=$arg
+            fi
+        fi
+    done
+elif [ -n "$remote_cmd" ]; then
+    cmd_str=$remote_cmd
+fi
+
+cmd_b64=''
+if [ -n "$cmd_str" ]; then
+    cmd_b64=$(encode_b64_str "$cmd_str") || {
+        export TERM="$fallback"
+        if [ -n "$ctl_path" ]; then
+            exec ssh -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" \
+                -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+        fi
+        exec ssh -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+    }
+fi
+
+# Keep only the first $before arguments (connection options, destination, and any --).
+i=0
+for arg do
+    shift
+    i=$((i + 1))
+    [ "$i" -le "$before" ] && set -- "$@" "$arg"
+done
+
+ct=$(safe_val "${COLORTERM:-}")
+tp=$(safe_val "${TERM_PROGRAM:-}")
+
+# The bootstrap contains no single quotes, backslashes, exclamation marks, or
+# newlines so every remote login shell (sh, bash, zsh, fish, csh, tcsh, nu)
+# hands it verbatim to POSIX sh.
+script='t=$1 s=$2 h=$3 m=$4 b=$5 ct=$6 tp=$7 c=$8; d=$s; case $(uname -s 2>/dev/null) in Darwin) d=$h ;; esac;'
+script="$script"' b64() { if command -v base64 >/dev/null 2>&1; then echo "$1" | base64 -d 2>/dev/null || echo "$1" | base64 -D 2>/dev/null;'
+script="$script"' elif command -v openssl >/dev/null 2>&1; then printf "%s" "$1" | openssl base64 -d -A 2>/dev/null;'
+script="$script"' elif command -v b64decode >/dev/null 2>&1; then echo "$1" | b64decode -r 2>/dev/null;'
+script="$script"' elif command -v python3 >/dev/null 2>&1; then python3 -c "import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))" "$1" 2>/dev/null;'
+script="$script"' elif command -v perl >/dev/null 2>&1; then perl -MMIME::Base64 -e "binmode STDOUT; print decode_base64(shift)" "$1" 2>/dev/null;'
+script="$script"' else return 1; fi; };'
+script="$script"' ok=0 ti="" set_ti=0;'
+script="$script"' if [ -n "$b" ]; then'
+script="$script"' if [ -n "${HOME:-}" ] && mkdir -p "$HOME/.terminfo/$d" 2>/dev/null && [ -w "$HOME/.terminfo/$d" ]; then ti=$HOME/.terminfo;'
+script="$script"' else rt=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/wsap-ti-$(id -u);'
+script="$script"' if (umask 077 && mkdir -p "$rt/$d" 2>/dev/null) && [ -O "$rt" ] && [ -w "$rt/$d" ]; then ti=$rt; set_ti=1; export TERMINFO="$ti"; fi; fi;'
+script="$script"' if [ -n "$ti" ]; then'
+script="$script"' if [ -r "$ti/$d/$t" ] && [ "$(cat "$ti/.wsap-$t.sum" 2>/dev/null)" = "$m" ]; then ok=1;'
+script="$script"' else f="$ti/$d/.$t.$$";'
+script="$script"' if b64 "$b" >"$f" && [ -s "$f" ] && mv -f "$f" "$ti/$d/$t" 2>/dev/null; then'
+script="$script"' printf "%s" "$m" >"$ti/.wsap-$t.sum.$$" 2>/dev/null && mv -f "$ti/.wsap-$t.sum.$$" "$ti/.wsap-$t.sum" 2>/dev/null; ok=1;'
+script="$script"' else rm -f "$f"; fi; fi; fi; fi;'
+script="$script"' if command -v tput >/dev/null 2>&1; then'
+script="$script"' if tput -T "$t" clear >/dev/null 2>&1; then TERM=$t;'
+script="$script"' elif [ "$ok" = 1 ] && [ -n "$ti" ] && TERMINFO=$ti tput -T "$t" clear >/dev/null 2>&1; then export TERMINFO="$ti"; set_ti=1; TERM=$t;'
+script="$script"' else alt=$h; [ "$d" = "$h" ] && alt=$s;'
+script="$script"' if [ "$ok" = 1 ] && [ -n "$ti" ] && mkdir -p "$ti/$alt" 2>/dev/null && cp -f "$ti/$d/$t" "$ti/$alt/$t" 2>/dev/null; then'
+script="$script"' if tput -T "$t" clear >/dev/null 2>&1; then TERM=$t;'
+script="$script"' elif TERMINFO=$ti tput -T "$t" clear >/dev/null 2>&1; then export TERMINFO="$ti"; set_ti=1; TERM=$t;'
+script="$script"' else TERM=xterm-256color; [ "$set_ti" = 1 ] && unset TERMINFO; fi;'
+script="$script"' else TERM=xterm-256color; [ "$set_ti" = 1 ] && unset TERMINFO; fi; fi;'
+script="$script"' elif [ "$ok" = 1 ]; then TERM=$t;'
+script="$script"' else TERM=xterm-256color; [ "$set_ti" = 1 ] && unset TERMINFO; fi;'
+script="$script"' export TERM;'
+script="$script"' [ -n "$ct" ] && export COLORTERM="$ct";'
+script="$script"' [ -n "$tp" ] && export TERM_PROGRAM="$tp";'
+script="$script"' sh=${SHELL:-};'
+script="$script"' if [ -n "$sh" ] && [ -x "$sh" ]; then :; else sh=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7); fi;'
+script="$script"' if [ -n "$sh" ] && [ -x "$sh" ]; then :; else sh=/bin/sh; fi;'
+script="$script"' if [ -n "$c" ]; then cmd=$(b64 "$c" && printf x);'
+script="$script"' case $cmd in *x) cmd=${cmd%x}; exec "$sh" -c "$cmd" ;; *) echo "wsap-ssh: cannot decode remote command" >&2; exit 127 ;; esac; fi;'
+script="$script"' case ${sh##*/} in sh|dash|ash|bash|zsh|fish|ksh|ksh93|mksh|oksh|pdksh|csh|tcsh|nu) exec "$sh" -l ;; *) exec "$sh" ;; esac'
+
+remote="exec sh -c '$script' _ '$term' '$sub' '$hex' '$stamp' '$ti_b64' '$ct' '$tp' '$cmd_b64'"
+
+# Adding a remote command disables OpenSSH's default TTY allocation when RequestTTY is auto.
+[ "$orig_tty" = auto ] && set -- -t "$@"
+[ -n "$remote_cmd" ] && set -- -o RemoteCommand=none "$@"
+set -- -o 'SendEnv=COLORTERM TERM_PROGRAM' "$@"
+if [ -n "$ctl_path" ]; then
+    set -- -o ControlMaster=auto -o "ControlPath=$ctl_path" -o "ControlPersist=$persist" "$@"
+fi
+
+# Send a universal TERM for the initial outer shell invocation and forced-command hosts;
+# the bootstrap sets TERM to the verified entry before execing the user's shell.
+export TERM="$fallback"
+exec ssh "$@" "$remote"

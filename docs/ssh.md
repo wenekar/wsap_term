@@ -1,31 +1,26 @@
 # SSH setup
 
-`wsap-ssh` configures terminal capabilities for interactive SSH sessions opened from `wsap_term`.
+`wsap-ssh` is an opt-in SSH wrapper that bootstraps `wsap_term` terminal capabilities, color environment variables, and connection sharing over a single SSH connection.
 
 | Setting | Value |
 |---|---|
 | Local `TERM` | `xterm-wsap-256color` |
 | Default remote `TERM` | `xterm-wsap-256color` |
 | Fallback remote `TERM` | `xterm-256color` |
-| Remote terminfo directory | `~/.terminfo` |
-| Cache directory | `~/.cache/wsap_term/ssh` (or `$XDG_CACHE_HOME/wsap_term/ssh`) |
-| Cache lifetime | 30 days |
+| Remote terminfo directory | `~/.terminfo` (falls back to a private temporary directory with `TERMINFO`) |
+| Connection sharing | `ControlMaster=auto`, `ControlPersist=60` |
 
-## Terminfo setup and cache
+## Usage
 
-Setup runs once per host when opening a remote terminal. For an uncached host, `wsap-ssh` opens an extra non-interactive setup connection with port forwarding disabled (`ClearAllForwardings=yes`). That setup connection compiles the active terminfo capabilities into `~/.terminfo` on the remote host with `tic` and verifies with `tput` that the remote host resolves the installed entry. If `tic` is unavailable, the remote host ignores `~/.terminfo`, or the setup command fails, `wsap-ssh` falls back to `xterm-256color`. For invocations that do not open a remote terminal — such as tunnels (`ssh -N`), remote commands without `-t`, and configuration queries (`ssh -G`) — `wsap-ssh` skips setup and runs `ssh` directly with unchanged arguments.
-
-On first contact with a password-only host that does not use an SSH agent or connection sharing (`ControlMaster`), the extra setup connection triggers a second password prompt. Set `WSAP_SSH_TERM=xterm-256color` to skip the setup connection and avoid the second prompt.
-
-`wsap-ssh` caches both successful and failed setup results in `~/.cache/wsap_term/ssh` (or `$XDG_CACHE_HOME/wsap_term/ssh` when `XDG_CACHE_HOME` is set) for 30 days. Each cache entry is keyed by user, host, port, SSH route, and local terminfo checksum. Rebuilding a remote host or removing its `~/.terminfo` directory can leave a stale cache entry until the 30-day lifetime expires. Remove the cache directory to force a fresh check:
+Run `wsap-ssh` directly instead of `ssh`:
 
 ```sh
-rm -r ~/.cache/wsap_term/ssh
+wsap-ssh user@host
 ```
 
-## Enable the wrapper
+`wsap_term` does not wrap `ssh` automatically in new tabs. Every tab exports `WSAP_SSH_PATH` pointing to the running terminal's `wsap-ssh` executable and ensures the bundled helper directory is on `PATH`.
 
-New Bash, Zsh, and Fish tabs in `wsap_term` load the `ssh` shell function automatically. Manual sourcing is required only for nested shells or other shells that do not inherit the function.
+To route `ssh` through `wsap-ssh` in interactive shells, source the optional wrapper script in your shell configuration.
 
 For Bash or Zsh:
 
@@ -39,7 +34,32 @@ For Fish:
 source ~/.local/share/wsap_term/shell/wsap-ssh.fish
 ```
 
-Replace `~/.local` with the active installation prefix. Invoke `wsap-ssh host` directly in any shell when the shell function is not loaded. If `wsap-ssh` is not in `PATH`, the shell function runs `ssh` directly. Outside a `wsap_term` session, `wsap-ssh` runs `ssh` with unchanged arguments.
+Replace `~/.local` with the active installation prefix. The shell function invokes `$WSAP_SSH_PATH` first so an older `wsap-ssh` elsewhere in `PATH` cannot shadow the active build, then falls back to `wsap-ssh` in `PATH`, and finally to `ssh`. Outside a `wsap_term` session, `wsap-ssh` runs `ssh` with unchanged arguments.
+
+## How the single-connection bootstrap works
+
+For sessions that allocate a remote terminal, `wsap-ssh` opens one SSH connection and runs a small POSIX `sh` bootstrap before starting the remote login shell or TTY command:
+
+1. `wsap-ssh` sends `TERM=xterm-256color` for the initial SSH PTY request so non-POSIX login shells and forced-command hosts never fail before setup finishes.
+2. The bootstrap decodes the precompiled `xterm-wsap-256color` terminfo binary from Base64 into `~/.terminfo` (or a `0700` temporary directory with `TERMINFO` exported if `$HOME` is unset or read-only). Because the entry is transferred already compiled in the portable 16-bit ncurses format, the remote host does not need `tic`.
+3. A checksum stamp skips re-decoding on subsequent logins and heals immediately if `~/.terminfo` is deleted or the local terminfo entry changes.
+4. If `tput` is present, the bootstrap verifies that the remote host resolves the entry and falls back to `TERM=xterm-256color` otherwise.
+5. The bootstrap exports `TERM`, `COLORTERM`, and `TERM_PROGRAM` directly into the remote shell (bypassing remote `sshd` `AcceptEnv` restrictions) and `exec`s the user's login shell or TTY command.
+
+For invocations that do not allocate a remote terminal — such as tunnels (`wsap-ssh -N`), configuration queries (`wsap-ssh -G`), and non-TTY remote commands — `wsap-ssh` skips the bootstrap. Because the bootstrap replaces the initial SSH command channel, hosts that enforce custom shell commands or non-POSIX appliances work best with plain `ssh` (or `WSAP_SSH=0`).
+
+## Connection sharing
+
+By default, `wsap-ssh` enables OpenSSH multiplexing (`ControlMaster=auto`, `ControlPersist=60`) using a `0700` socket directory and `%C` hashed socket names so additional tabs and commands to the same host connect immediately without repeated authentication. Existing `ControlMaster` or `ControlPath` settings in your SSH configuration or command-line flags take precedence.
+
+Control an active shared connection with standard `-O` commands:
+
+```sh
+wsap-ssh -O check user@host
+wsap-ssh -O exit user@host
+```
+
+Set `WSAP_SSH_SHARE=0` to disable automatic connection sharing.
 
 ## Remote `sudo` sessions
 
@@ -49,27 +69,23 @@ Because `wsap-ssh` installs the terminfo entry into the remote user's `~/.termin
 sudo TERM=xterm-256color COMMAND
 ```
 
-## Remote color support
-
-Remote SSH servers often discard `COLORTERM` and `TERM_PROGRAM`. `wsap-ssh` passes `-o SendEnv=COLORTERM TERM_PROGRAM` on the session connection so `ssh` forwards both variables without overriding `SetEnv` options in the local SSH client configuration. To accept both variables, add `AcceptEnv` to the remote SSH server configuration (`/etc/ssh/sshd_config`) rather than the local SSH client configuration:
-
-```text
-AcceptEnv COLORTERM TERM_PROGRAM
-```
-
 ## Environment variables
 
 | Variable | Effect |
 |---|---|
 | `WSAP_SSH=0` | Disables `wsap-ssh` and runs `ssh` directly with unchanged arguments |
-| `WSAP_SSH_TERM` | Sets the remote `TERM` value (default: `xterm-wsap-256color`); any value other than `wsap_term*`, `xterm-wsap*`, or `xterm-ghostty` skips the setup connection |
+| `WSAP_SSH_TERM` | Sets the remote `TERM` value (default: `xterm-wsap-256color`); any value other than `wsap_term*`, `xterm-wsap*`, or `xterm-ghostty` skips the bootstrap |
+| `WSAP_SSH_SHARE=0` | Disables automatic `ControlMaster` connection sharing |
+| `WSAP_SSH_CONTROL_PERSIST` | Sets `ControlPersist` for shared connections (default: `60`) |
+| `WSAP_SSH_CTL_DIR` | Overrides the directory used for `ControlPath` sockets |
+| `WSAP_SSH_PATH` | Set by `wsap_term` to its own `wsap-ssh` executable; used by the optional shell functions |
 
 ## Check the remote session
 
 Verify terminal and truecolor support in the remote shell:
 
 ```sh
-echo "$TERM" "$COLORTERM"
+echo "$TERM" "$COLORTERM" "$TERM_PROGRAM"
 tput colors
 printf '\033[38;2;255;100;0mTRUECOLOR\033[0m\n'
 ```

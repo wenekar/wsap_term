@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests wsap-ssh and its companion shell functions with a stub ssh binary.
+# Tests wsap-ssh and its optional shell wrappers with a stub ssh binary.
 # Uses no network and no terminal. Requires tic, infocmp, and tput.
 # usage: wsap_ssh_test.sh WSAP_SSH [SHELL [ARG]]
 # Set TMPDIR to choose the parent of the work directory.
@@ -10,26 +10,63 @@ shift
 runner=$*
 tmp_base=${TMPDIR:-$(pwd)}
 dir=$(mktemp -d "$tmp_base/wsap-ssh-test.XXXXXX") || exit 1
-trap 'rm -rf "$dir"' EXIT
+trap 'chmod -R u+w "$dir" 2>/dev/null; rm -rf "$dir"' EXIT
 umask 022
 failed=0
 
-mkdir -p "$dir/bin" "$dir/db" "$dir/home" "$dir/no-tic" "$dir/root" "$dir/system" "$dir/runtime"
-# BusyBox prints no path for "command -v", so search PATH explicitly.
-for tool in sh mkdir rm cat tr; do
-    for path in $(echo "$PATH" | tr : ' '); do
-        [ -x "$path/$tool" ] && ln -s "$path/$tool" "$dir/no-tic/$tool" && break
+case $(uname -s) in
+    Darwin) ti_sub=78 ti_sub_w=77 ;;
+    *) ti_sub=x ti_sub_w=w ;;
+esac
+
+mkdir -p "$dir/bin" "$dir/db" "$dir/home" "$dir/no-tic" "$dir/no-b64" "$dir/no-dec" \
+    "$dir/root" "$dir/system" "$dir/runtime" "$dir/ctl"
+
+# Populate minimal tool directories for stripped remote host tests.
+link_tool() {
+    _dest=$1 _tool=$2
+    for _p in $(printf '%s\n' "$PATH" | tr : ' '); do
+        if [ -x "$_p/$_tool" ]; then
+            ln -s "$_p/$_tool" "$_dest/$_tool"
+            return 0
+        fi
     done
+    return 1
+}
+
+for tool in sh mkdir rm mv cp cat printf echo tr uname id getent cut base64; do
+    link_tool "$dir/no-tic" "$tool" || true
 done
-# An ncurses build that ignores ~/.terminfo for root compiles the entry and then
-# fails to resolve it. This tic wrapper records the header line of its input file.
-printf '#!/bin/sh\nfor file do :; done\n[ -r "$file" ] && { read -r line <"$file"; echo "$line" >"$DIR/header"; }\nexec %s "$@"\n' \
-    "$(command -v tic)" >"$dir/root/tic"
+for tool in sh mkdir rm mv cp cat printf echo tr uname id getent cut tput openssl python3 perl; do
+    link_tool "$dir/no-b64" "$tool" || true
+done
+for tool in sh mkdir rm mv cp cat printf echo tr uname id getent cut; do
+    link_tool "$dir/no-dec" "$tool" || true
+done
+
+# Emulates an ncurses build that refuses user-owned terminfo entries for root.
 printf '#!/bin/sh\nexit 3\n' >"$dir/root/tput"
-chmod +x "$dir/root/tic" "$dir/root/tput"
+chmod +x "$dir/root/tput"
+
+# Mock remote user login shell executed by the bootstrap via $SHELL.
+# Records resolved TERM, COLORTERM, TERM_PROGRAM, TERMINFO, and invocation args.
+cat >"$dir/bin/mock-shell" <<'EOF'
+#!/bin/sh
+printf 'TERM=%s\nCOLORTERM=%s\nTERM_PROGRAM=%s\nTERMINFO=%s\n' \
+    "${TERM:-}" "${COLORTERM:-}" "${TERM_PROGRAM:-}" "${TERMINFO:-}" >"$REMOTE_ENV"
+if [ "$1" = -c ]; then
+    printf 'MODE=cmd\n' >>"$REMOTE_ENV"
+    printf '%s' "$2" >"$REMOTE_CMD"
+else
+    printf 'MODE=login\nARGS=%s\n' "$*" >>"$REMOTE_ENV"
+fi
+cat
+exit "${STATUS:-0}"
+EOF
+chmod +x "$dir/bin/mock-shell"
 
 # The stub logs each invocation on one line, answers -G from $CONFIG, and
-# emulates the remote host behavior selected by $HOST_KIND.
+# executes the remote bootstrap command under $LOGIN_SHELL when present.
 cat >"$dir/bin/ssh" <<'EOF'
 #!/bin/sh
 _nl='
@@ -50,28 +87,42 @@ if [ "$1" = -G ]; then
     printf '%s\n' "$CONFIG"
     exit
 fi
-case "$*" in *LocalCommand=*) ;; *) cat; exit "${STATUS:-0}" ;; esac
-unset TERMINFO_DIRS
-export TERMINFO="$DIR/system" HOME="$REMOTE"
-for arg do command=$arg; done
-[ "$(wc -c)" = 0 ] || exit 1
-case $HOST_KIND in
-    normal) echo wsap-ssh:connected; exec $LOGIN_SHELL -c "$command" ;;
-    no-tic) echo wsap-ssh:connected; PATH=$DIR/no-tic; exec sh -c "$command" ;;
-    root) echo wsap-ssh:connected; PATH=$DIR/root:$PATH; exec sh -c "$command" ;;
-    forced) echo wsap-ssh:connected; echo MENU ;;
-    echo) echo wsap-ssh:connected; printf 'Unknown command: %s\n' "$command"; exit 1 ;;
-    refused) echo wsap-ssh:connected; echo "exec request failed on channel 0" >&2; exit 255 ;;
-    shared) echo "Session open refused by peer" >&2; exit 255 ;;
-    down) echo "ssh: connect to host box port 22: Connection refused" >&2; exit 255 ;;
-    # Close stdout on sleep so the command substitution pipe closes immediately
-    # when the INT trap kills the sleep process and exits 255.
-    hang) echo wsap-ssh:connected; trap 'kill $pid 2>/dev/null; exit 255' INT; sleep 5 >/dev/null 2>&1 & pid=$!; : >"$DIR/hang-ready"; wait ;;
+last_arg=''
+for arg do last_arg=$arg; done
+case $last_arg in
+    'exec sh -c '*)
+        unset TERMINFO TERMINFO_DIRS COLORTERM TERM_PROGRAM XDG_RUNTIME_DIR
+        export HOME="$REMOTE" SHELL="$DIR/bin/mock-shell" TMPDIR="$DIR/rtmp"
+        case $HOST_KIND in
+            normal) exec $LOGIN_SHELL -c "$last_arg" ;;
+            no-tic) PATH=$DIR/no-tic exec sh -c "$last_arg" ;;
+            no-b64) PATH=$DIR/no-b64 exec sh -c "$last_arg" ;;
+            no-dec) PATH=$DIR/no-dec exec sh -c "$last_arg" ;;
+            root) PATH=$DIR/root:$PATH exec sh -c "$last_arg" ;;
+            ro-home)
+                chmod 555 "$REMOTE"
+                exec sh -c "$last_arg"
+                ;;
+            no-home)
+                unset HOME
+                exec sh -c "$last_arg"
+                ;;
+            forced)
+                printf 'FORCED_TERM=%s\n' "$TERM" >"$REMOTE_ENV"
+                cat
+                exit "${STATUS:-0}"
+                ;;
+        esac
+        ;;
+    *)
+        cat
+        exit "${STATUS:-0}"
+        ;;
 esac
 EOF
 chmod +x "$dir/bin/ssh"
 
-# Include characters that login shells can mangle inside quoted remote commands.
+# Include special characters so compiled terminfo transfer is verified byte-for-byte.
 cat >"$dir/entry" <<'EOF'
 wsap_term-test|entry with special characters,
 	am, colors#256, cols#80, clear=\E[H\E[2J, acsc=``aaffgg, bel=^G, cup=\E[%i%p1%d;%p2%dH,
@@ -80,9 +131,11 @@ wsap_term-test|entry with special characters,
 EOF
 tic -x -o "$dir/db" "$dir/entry" 2>/dev/null || { echo "tic cannot compile the test entry" >&2; exit 1; }
 
-unset TERMINFO_DIRS WSAP_SSH WSAP_SSH_TERM
-export DIR="$dir" LOG="$dir/log" REMOTE="$dir/remote" TERMINFO="$dir/db"
-export HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" XDG_RUNTIME_DIR="$dir/runtime"
+unset TERMINFO_DIRS WSAP_SSH WSAP_SSH_TERM WSAP_SSH_SHARE WSAP_SSH_CONTROL_PERSIST WSAP_SSH_CTL_DIR WSAP_SSH_PATH
+export DIR="$dir" LOG="$dir/log" REMOTE="$dir/remote" REMOTE_ENV="$dir/remote.env" REMOTE_CMD="$dir/remote.cmd"
+export TERMINFO="$dir/db" HOME="$dir/home" XDG_RUNTIME_DIR="$dir/runtime"
+export WSAP_SSH_CTL_DIR="$dir/ctl"
+export COLORTERM=truecolor TERM_PROGRAM=wsap_term
 export PATH="$dir/bin:$PATH" LOGIN_SHELL=sh TERM=wsap_term-test CONFIG HOST_KIND STATUS
 default_term=xterm-wsap-256color
 interactive='user me
@@ -90,19 +143,21 @@ hostname 10.0.0.1
 port 22
 requesttty force
 sessiontype default
-stdinnull no'
-main='[-o] [SendEnv=COLORTERM TERM_PROGRAM]'
+stdinnull no
+controlmaster false'
+ctl_opts="[-o] [ControlMaster=auto] [-o] [ControlPath=$dir/ctl/%C] [-o] [ControlPersist=60]"
+send_opts='[-o] [SendEnv=COLORTERM TERM_PROGRAM]'
 
-# Restores a reachable host without the entry and clears the local cache.
 reset() {
-    rm -rf "$REMOTE" "$XDG_CACHE_HOME" "$dir/header" "$dir/hang-ready"
-    mkdir "$REMOTE"
+    chmod -R u+w "$REMOTE" "$dir/rtmp" 2>/dev/null || true
+    rm -rf "$REMOTE" "$dir/rtmp" "$REMOTE_ENV" "$REMOTE_CMD"
+    mkdir -p "$REMOTE" "$dir/rtmp"
     CONFIG=$interactive HOST_KIND=normal STATUS=0 LOGIN_SHELL=sh
 }
 
-# Runs the wrapper and captures out, err, status, calls, setup (line 2), and last.
 run() {
     : >"$LOG"
+    rm -f "$REMOTE_ENV" "$REMOTE_CMD"
     out=$(printf 'input' | $runner "$wrapper" "$@" 2>"$dir/err")
     status=$?
     if [ -s "$dir/err" ]; then
@@ -110,10 +165,9 @@ run() {
     else
         err=''
     fi
-    calls=0 setup='' last=''
+    calls=0 last=''
     while IFS= read -r _line; do
         calls=$((calls + 1))
-        [ "$calls" = 2 ] && setup=$_line
         last=$_line
     done <"$LOG"
 }
@@ -124,8 +178,14 @@ check() {
     failed=1
 }
 
-# Verifies that the wrapper invokes ssh directly with unchanged arguments after
-# CALLS - 1 invocations of ssh -G.
+remote_val() {
+    sed -n "s/^$1=//p" "$REMOTE_ENV" 2>/dev/null | head -n 1
+}
+
+has_substr() {
+    case $1 in *"$2"*) echo 1 ;; *) echo 0 ;; esac
+}
+
 check_plain() {
     name=$1 expected=$2
     shift 2
@@ -137,18 +197,7 @@ check_plain() {
     [ "$1" = -G ] || check "$name: output" "input|" "$out|$err"
 }
 
-check_session() {
-    _term=${last#TERM=}
-    if [ "$_term" != "$last" ]; then
-        _term=${_term%% *}
-    else
-        _term=''
-    fi
-    check "$1: TERM" "$2" "$_term"
-    check "$1: calls" "$3" "$calls"
-    check "$1: status" "$4" "$status"
-}
-
+# --- Bypass cases ---
 reset
 WSAP_SSH=0; export WSAP_SSH
 check_plain "WSAP_SSH=0" 1 box
@@ -161,13 +210,12 @@ for option in -N -G -V -s -n -f -Z; do
     check_plain "$option after the host" 1 box $option
 done
 check_plain "-W" 1 -W h:1 box
-check_plain "-O" 1 -S /x -O check box
 check_plain "-Q" 1 -Q cipher
 check_plain "grouped -N" 1 -4AN box
 check_plain "unknown option" 1 -z box
 check_plain "option without its value" 1 box -p
 
-for line in "requesttty false" "sessiontype none" "sessiontype subsystem" "stdinnull yes" \
+for line in "sessiontype none" "sessiontype subsystem" "stdinnull yes" \
     "forkafterauthentication yes" "setenv TERM=vt100"; do
     CONFIG="$interactive
 $line"
@@ -175,246 +223,269 @@ $line"
 done
 CONFIG=
 check_plain "ssh -G fails" 2 box
+
+# Non-TTY commands skip bootstrap; with WSAP_SSH_SHARE=0 they pass straight through,
+# and with sharing enabled they reuse the ControlMaster socket.
+WSAP_SSH_SHARE=0; export WSAP_SSH_SHARE
+CONFIG="$interactive
+requesttty false"
+check_plain "requesttty false (no share)" 2 box
 CONFIG="$interactive
 requesttty auto"
-check_plain "command without -t" 2 box uptime
-check_plain "command after options" 2 -tp 22 box -v uptime
-check_plain "no local terminal" 2 box
+check_plain "command without -t (no share)" 2 box uptime
+check_plain "command after options (no share)" 2 -tp 22 box -v uptime
+check_plain "no local terminal (no share)" 2 box
 CONFIG="$interactive
 requesttty true"
-check_plain "-t without a local terminal" 2 -t box uptime
+check_plain "-t without a local terminal (no share)" 2 -t box uptime
 CONFIG="$interactive
 requesttty auto
 remotecommand uptime"
-check_plain "RemoteCommand without a terminal" 2 box
+check_plain "RemoteCommand without a terminal (no share)" 2 box
+unset WSAP_SSH_SHARE
 
+reset
+CONFIG="$interactive
+requesttty auto"
+run box uptime
+check "non-TTY command with sharing: calls" 2 "$calls"
+check "non-TTY command with sharing: args" "TERM=$TERM $ctl_opts [box] [uptime]" "$last"
+
+# --- -O control commands ---
+reset
+run -O check box
+check "-O without user ControlPath: calls" 2 "$calls"
+check "-O without user ControlPath: args" "TERM=$TERM [-o] [ControlPath=$dir/ctl/%C] [-O] [check] [box]" "$last"
+
+reset
+CONFIG="$interactive
+controlpath /tmp/custom"
+run -S /tmp/custom -O check box
+check "-O with user ControlPath: calls" 2 "$calls"
+check "-O with user ControlPath: args" "TERM=$TERM [-S] [/tmp/custom] [-O] [check] [box]" "$last"
+
+# --- Single-connection bootstrap across remote login shells ---
 expected_entry=$(infocmp -x wsap_term-test | sed 1,2d)
-for shell in sh bash dash ksh zsh 'fish --no-config' tcsh csh; do
+for shell in sh bash dash ksh zsh 'fish --no-config' 'tcsh -f' 'csh -f'; do
     command -v ${shell%% *} >/dev/null 2>&1 || continue
     reset
     LOGIN_SHELL=$shell
     run box
-    check_session "first session, $shell" "$default_term" 3 0
-    check "session arguments, $shell" "TERM=$default_term $main [box]" "$last"
-    check "session streams, $shell" "input" "$out"
-    check "installed entry, $shell" "$expected_entry" \
+    check "bootstrap ($shell): calls" 2 "$calls"
+    check "bootstrap ($shell): status" 0 "$status"
+    check "bootstrap ($shell): stderr" "" "$err"
+    check "bootstrap ($shell): stdin/stdout" "input" "$out"
+    check "bootstrap ($shell): outer TERM fallback" 1 "$(has_substr "$last" "TERM=xterm-256color ")"
+    check "bootstrap ($shell): ControlMaster" 1 "$(has_substr "$last" "$ctl_opts")"
+    check "bootstrap ($shell): remote TERM" "$default_term" "$(remote_val TERM)"
+    check "bootstrap ($shell): remote COLORTERM" "truecolor" "$(remote_val COLORTERM)"
+    check "bootstrap ($shell): remote TERM_PROGRAM" "wsap_term" "$(remote_val TERM_PROGRAM)"
+    check "bootstrap ($shell): login mode" "login" "$(remote_val MODE)"
+    check "bootstrap ($shell): installed entry" "$expected_entry" \
         "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
-    check "files on the host, $shell" "$REMOTE/.terminfo/x/$default_term" \
-        "$(find "$REMOTE/.terminfo" -type f 2>/dev/null)"
+    check "bootstrap ($shell): terminfo file" "$REMOTE/.terminfo/$ti_sub/$default_term" \
+        "$(find "$REMOTE/.terminfo/$ti_sub" -type f 2>/dev/null)"
 done
 LOGIN_SHELL=sh
-check "system database of the host" "" "$(ls -A "$dir/system")"
-check "status line" "wsap-ssh: installed the terminfo entry $default_term on me@10.0.0.1" "$err"
-run box
-check_session "second session" "$default_term" 2 0
-check "no message for a known host" "" "$err"
-check "cache mode" "-rw-------" \
-    "$(ls -l "$XDG_CACHE_HOME/wsap_term/ssh/me@10.0.0.1:22" 2>/dev/null | cut -c1-10)"
-STATUS=7
-run box 'exit 7'
-check_session "status of the session" "$default_term" 2 7
-STATUS=0
 
-for change in "port 2222" "user you" "hostname 10.0.0.2" "proxyjump bastion" "hostkeyalias other"; do
-    CONFIG="$interactive
-$change"
-    run box
-    check_session "cache key: $change" "$default_term" 3 0
-    run box
-    check_session "cache key: $change, again" "$default_term" 2 0
-done
-
+# Second login reuses the stamped entry; removing ~/.terminfo heals immediately.
 reset
 run box
-if [ -d "$XDG_CACHE_HOME/wsap_term/ssh" ]; then
-    touch -t 202001010000 "$XDG_CACHE_HOME/wsap_term/ssh/"*
-    : >"$XDG_CACHE_HOME/wsap_term/ssh/me@old:22"
-    touch -t 202001010000 "$XDG_CACHE_HOME/wsap_term/ssh/me@old:22"
-    run box
-    check_session "expired answer" "$default_term" 3 0
-    check "expired files" "me@10.0.0.1:22" "$(ls "$XDG_CACHE_HOME/wsap_term/ssh")"
-else
-    check "expired answer: cache directory" "$XDG_CACHE_HOME/wsap_term/ssh" "missing"
-fi
+stamp_before=$(cat "$REMOTE/.terminfo/.wsap-$default_term.sum" 2>/dev/null)
+check "stamp written" 1 "$([ -n "$stamp_before" ] && echo 1 || echo 0)"
+touch -t 202001010000 "$REMOTE/.terminfo/$ti_sub/$default_term"
+run box
+check "re-login keeps untouched entry" "$default_term" "$(remote_val TERM)"
+rm -rf "$REMOTE/.terminfo"
+run box
+check "re-login heals wiped ~/.terminfo" "$default_term" "$(remote_val TERM)"
+check "healed entry resolves" "$expected_entry" \
+    "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
+
+# Updating local terminfo automatically replaces the remote copy on next login.
 sed 's/colors#256/colors#88/' "$dir/entry" >"$dir/entry2"
 tic -x -o "$dir/db" "$dir/entry2" 2>/dev/null
 run box
-check_session "changed entry" "$default_term" 3 0
-check "updated entry" 88 "$(env -u TERMINFO HOME="$REMOTE" tput -T "$default_term" colors 2>/dev/null)"
+check "updated entry colors" 88 "$(env -u TERMINFO HOME="$REMOTE" tput -T "$default_term" colors 2>/dev/null)"
+tic -x -o "$dir/db" "$dir/entry" 2>/dev/null
 
-for kind in no-tic root forced echo refused; do
-    reset
-    HOST_KIND=$kind
-    run box
-    check_session "$kind host" xterm-256color 3 0
-    check "$kind host: message" "wsap-ssh: me@10.0.0.1 does not resolve $default_term. TERM is xterm-256color." \
-        "$(printf '%s\n' "$err" | tail -n 1)"
-    run box
-    check_session "$kind host, again" xterm-256color 2 0
-    check "$kind host, again: message" "" "$err"
-    if [ $kind = root ]; then
-        check "first line of the entry" "$default_term|wsap_term," "$(cat "$dir/header" 2>/dev/null)"
-    else
-        check "$kind host: files" "" "$(ls -A "$REMOTE")"
-    fi
-done
-
+# --- Exit status propagation ---
 reset
-HOST_KIND=down
+STATUS=7
 run box
-check "failed connection: status" 255 "$status"
-check "failed connection: calls" 2 "$calls"
-check "failed connection: output" "ssh: connect to host box port 22: Connection refused" "$out$err"
-check "failed connection: cache" "" "$(ls "$XDG_CACHE_HOME" 2>/dev/null)"
+check "exit status propagated" 7 "$status"
+STATUS=0
 
+# --- Remote commands with TTY and RemoteCommand in ssh config ---
 reset
 run -tt -p 22 -- box
-case $setup in
-    *' [-tt] [-p] [22] [box] [-T] [sh -c '*) ;;
-    *) check "setup with -- before the host" "options, host, -T, script" "$setup" ;;
-esac
-check "session with -- before the host" "TERM=$default_term $main [-tt] [-p] [22] [--] [box]" "$last"
+check "options with -- before host: calls" 2 "$calls"
+check "options with -- before host: remote TERM" "$default_term" "$(remote_val TERM)"
+check "options with -- before host: args" 1 "$(has_substr "$last" "[-tt] [-p] [22] [--] [box] [exec sh -c ")"
+
 reset
 run -4 box -p 22 -tt -- 'a  b' '' '*' "it's" 'x
 y'
-case $setup in
-    *' [-4] [box] [-p] [22] [-tt] [-T] [sh -c '*) ;;
-    *) check "setup with options after the host" "options, host, options, -T, script" "$setup" ;;
-esac
-check "session with a command" "TERM=$default_term $main [-4] [box] [-p] [22] [-tt] [--] [a  b] [] [*] [it's] [x~y]" "$last"
+check "remote cmd with specials: calls" 2 "$calls"
+check "remote cmd with specials: mode" "cmd" "$(remote_val MODE)"
+check "remote cmd with specials: TERM" "$default_term" "$(remote_val TERM)"
+check "remote cmd with specials: COLORTERM" "truecolor" "$(remote_val COLORTERM)"
+check "remote cmd with specials: exact text" "a  b  * it's x
+y" "$(cat "$REMOTE_CMD")"
 
-has_substr() {
-    case $1 in *"$2"*) echo 1 ;; *) echo 0 ;; esac
-}
-
-reset
-run box
-case $setup in *RemoteCommand=* | *-Snone*) _has=1 ;; *) _has=0 ;; esac
-check "setup without RemoteCommand and master" 0 "$_has"
-check "setup without port forwards" 1 "$(has_substr "$setup" "[ClearAllForwardings=yes]")"
-check "limit for a silent host" 1 "$(has_substr "$setup" "[-oServerAliveCountMax=0]")"
 reset
 CONFIG="$interactive
-controlpath $dir/runtime/none"
+remotecommand tmux new -A"
 run box
-check "no limit for a shared connection" 0 "$(has_substr "$setup" "ServerAlive")"
-for line in "remotecommand uptime:-oRemoteCommand=none" "controlmaster true:-Snone" "controlmaster ask:-Snone" \
-    "permitlocalcommand yes:-Snone"; do
+check "RemoteCommand with TTY: -o RemoteCommand=none" 1 "$(has_substr "$last" "[-o] [RemoteCommand=none]")"
+check "RemoteCommand with TTY: mode" "cmd" "$(remote_val MODE)"
+check "RemoteCommand with TTY: exact command" "tmux new -A" "$(cat "$REMOTE_CMD")"
+check "RemoteCommand with TTY: TERM" "$default_term" "$(remote_val TERM)"
+
+# --- Stripped / restricted remote hosts ---
+reset
+HOST_KIND=no-tic
+run box
+check "no-tic and no-tput host: TERM" "$default_term" "$(remote_val TERM)"
+check "no-tic host: entry installed" "$expected_entry" \
+    "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
+
+if command -v openssl >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 || command -v perl >/dev/null 2>&1; then
+    reset
+    HOST_KIND=no-b64
+    run box
+    check "no-base64 fallback decoder: TERM" "$default_term" "$(remote_val TERM)"
+    check "no-base64 fallback decoder: entry installed" "$expected_entry" \
+        "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
+fi
+
+reset
+HOST_KIND=no-dec
+run box
+check "no decoder at all: falls back to xterm-256color" xterm-256color "$(remote_val TERM)"
+check "no decoder at all: COLORTERM still set" truecolor "$(remote_val COLORTERM)"
+
+reset
+HOST_KIND=root
+run box
+check "root host refusing ~/.terminfo: falls back to xterm-256color" xterm-256color "$(remote_val TERM)"
+check "root host: TERMINFO unset on fallback" "" "$(remote_val TERMINFO)"
+
+reset
+HOST_KIND=ro-home
+run box
+check "read-only HOME: resolves TERM via temp TERMINFO" "$default_term" "$(remote_val TERM)"
+check "read-only HOME: exports TERMINFO" 1 "$([ -n "$(remote_val TERMINFO)" ] && echo 1 || echo 0)"
+
+reset
+HOST_KIND=no-home
+run box
+check "unset HOME: resolves TERM via temp TERMINFO" "$default_term" "$(remote_val TERM)"
+check "unset HOME: exports TERMINFO" 1 "$([ -n "$(remote_val TERMINFO)" ] && echo 1 || echo 0)"
+
+reset
+HOST_KIND=forced
+run box
+check "forced-command host receives universal TERM" xterm-256color "$(remote_val FORCED_TERM)"
+
+# --- ControlMaster knobs and user config respect ---
+reset
+WSAP_SSH_SHARE=0; export WSAP_SSH_SHARE
+run box
+check "WSAP_SSH_SHARE=0 omits ControlMaster" 0 "$(has_substr "$last" "ControlMaster")"
+unset WSAP_SSH_SHARE
+
+reset
+WSAP_SSH_CONTROL_PERSIST=5m; export WSAP_SSH_CONTROL_PERSIST
+run box
+check "WSAP_SSH_CONTROL_PERSIST=5m" 1 "$(has_substr "$last" "[ControlPersist=5m]")"
+unset WSAP_SSH_CONTROL_PERSIST
+
+for line in "controlmaster auto" "controlmaster true" "controlpath /tmp/user-ctl"; do
     reset
     CONFIG="$interactive
-${line%%:*}"
+$line"
     run box
-    check "setup for ${line%%:*}" 1 "$(has_substr "$setup" "[${line#*:}]")"
-    check_session "${line%%:*}" "$default_term" 3 0
+    check "user config ($line) prevents ControlMaster injection" 0 "$(has_substr "$last" "[ControlPath=$dir/ctl/%C]")"
 done
 
+# --- WSAP_SSH_TERM overrides and missing local entry ---
 reset
 WSAP_SSH_TERM=xterm-256color; export WSAP_SSH_TERM
 run box
-check_session "WSAP_SSH_TERM=xterm-256color" xterm-256color 2 0
+check "WSAP_SSH_TERM=xterm-256color: skips bootstrap" 0 "$(has_substr "$last" "exec sh -c ")"
+check "WSAP_SSH_TERM=xterm-256color: sets TERM" "TERM=xterm-256color $ctl_opts $send_opts [box]" "$last"
+
 WSAP_SSH_TERM=xterm-ghostty
-run box
-check_session "WSAP_SSH_TERM=xterm-ghostty" xterm-ghostty 3 0
-WSAP_SSH_TERM=wsap_term-256color
-run box
-check_session "WSAP_SSH_TERM=wsap_term-256color" wsap_term-256color 3 0
-check "entry name" "$REMOTE/.terminfo/w/wsap_term-256color" \
-    "$(find "$REMOTE/.terminfo/w" -type f 2>/dev/null)"
-printf 'xterm-wsap-test|entry with an xterm name,\n\tuse=wsap_term-test,\n' >"$dir/entry3"
-tic -x -o "$dir/db" "$dir/entry3" 2>/dev/null
-unset WSAP_SSH_TERM
 reset
-TERM=xterm-wsap-test
 run box
-check_session "names that start with xterm-wsap" "$default_term" 3 0
-check "xterm-wsap installed entry" "$REMOTE/.terminfo/x/$default_term" \
-    "$(find "$REMOTE/.terminfo" -type f 2>/dev/null)"
+check "WSAP_SSH_TERM=xterm-ghostty: remote TERM" xterm-ghostty "$(remote_val TERM)"
+
+WSAP_SSH_TERM=wsap_term-256color
+reset
+run box
+check "WSAP_SSH_TERM=wsap_term-256color: remote TERM" wsap_term-256color "$(remote_val TERM)"
+check "WSAP_SSH_TERM=wsap_term-256color: subdir" "$REMOTE/.terminfo/$ti_sub_w/wsap_term-256color" \
+    "$(find "$REMOTE/.terminfo/$ti_sub_w" -type f 2>/dev/null)"
+unset WSAP_SSH_TERM
+
 reset
 TERM=xterm-wsap-missing
 run box
-check_session "no local xterm-wsap entry" xterm-256color 2 0
-reset
-TERM=wsap_term-missing
-run box
-check_session "no local wsap_term entry" xterm-256color 2 0
+check "missing local xterm-wsap entry: fallback TERM" "TERM=xterm-256color $ctl_opts $send_opts [box]" "$last"
 TERM=wsap_term-test
-reset
-out=$(env -u HOME -u XDG_CACHE_HOME $runner "$wrapper" box 2>&1 </dev/null)
-check "without HOME" "0 wsap-ssh: installed the terminfo entry $default_term on me@10.0.0.1" "$? $out"
-reset
-out=$(env -u HOME -u XDG_CACHE_HOME $runner "$wrapper" box 2>&1 </dev/null)
-check "without HOME, second run does not cache at /" "0 wsap-ssh: installed the terminfo entry $default_term on me@10.0.0.1" "$? $out"
 
+# --- Concurrent first logins ---
 reset
 for n in 1 2 3 4; do $runner "$wrapper" box </dev/null >/dev/null 2>&1 & done
 wait
 run box
-check_session "after concurrent first sessions" "$default_term" 2 0
+check "after concurrent first logins: TERM" "$default_term" "$(remote_val TERM)"
+check "after concurrent first logins: entry" "$expected_entry" \
+    "$(env -u TERMINFO HOME="$REMOTE" infocmp -x "$default_term" 2>&1 | sed 1,2d)"
 
-# Shell functions must invoke wsap-ssh from PATH (even with an ssh alias) and
-# fall back to plain ssh when wsap-ssh is absent from PATH.
-mkdir "$dir/wrapper"
+# --- Optional shell wrappers prefer WSAP_SSH_PATH over stale PATH entries ---
+mkdir -p "$dir/wrapper" "$dir/stale"
 functions=$(cd "$(dirname "$wrapper")" && pwd)
 ln -s "$functions/$(basename "$wrapper")" "$dir/wrapper/wsap-ssh"
-printf '[ -z "$BASH_VERSION" ] || shopt -s expand_aliases\nalias ssh="ssh -4"\n. "$1"\nssh box "a  b"\n' >"$dir/rc.sh"
-printf 'source $argv[1]\nssh -4 box "a  b"\n' >"$dir/rc.fish"
+printf '#!/bin/sh\necho STALE_CALLED >&2\nexit 99\n' >"$dir/stale/wsap-ssh"
+chmod +x "$dir/stale/wsap-ssh"
+printf '[ -z "$BASH_VERSION" ] || shopt -s expand_aliases\nalias ssh="ssh -4"\n. "$1"\nssh box\n' >"$dir/rc.sh"
+printf 'source $argv[1]\nssh -4 box\n' >"$dir/rc.fish"
 for shell in bash zsh fish; do
     file=$functions/wsap-ssh.sh rc=$dir/rc.sh option=
-    [ $shell != fish ] || file=$functions/wsap-ssh.fish rc=$dir/rc.fish option=--no-config
-    program=$(command -v $shell) && [ -f "$file" ] || continue
-    # The second PATH omits any system-installed wsap-ssh binary.
-    for path in "$dir/wrapper:$PATH" "$dir/bin:$dir/no-tic"; do
-        reset
-        : >"$LOG"
-        PATH=$path "$program" $option "$rc" "$file" >/dev/null 2>&1 </dev/null
-        calls=3 line="TERM=$default_term $main [-4] [box] [a  b]"
-        [ "$path" = "$dir/wrapper:$PATH" ] || calls=1 line="TERM=$TERM [-4] [box] [a  b]"
-        check "function, $shell: calls" $calls "$(wc -l <"$LOG" | tr -d ' ')"
-        check "function, $shell: command" "$line" "$(tail -n 1 "$LOG")"
-    done
+    [ "$shell" != fish ] || file=$functions/wsap-ssh.fish rc=$dir/rc.fish option=--no-config
+    program=$(command -v "$shell" 2>/dev/null) && [ -f "$file" ] || continue
+
+    # WSAP_SSH_PATH beats a stale wsap-ssh earlier in PATH.
+    reset
+    : >"$LOG"
+    WSAP_SSH_PATH="$dir/wrapper/wsap-ssh" PATH="$dir/stale:$PATH" \
+        "$program" $option "$rc" "$file" >/dev/null 2>&1 </dev/null
+    check "wrapper ($shell) prefers WSAP_SSH_PATH" 2 "$(wc -l <"$LOG" | tr -d ' ')"
+    check "wrapper ($shell) remote TERM" "$default_term" "$(remote_val TERM)"
+
+    # Falls back to wsap-ssh on PATH when WSAP_SSH_PATH is unset.
+    reset
+    : >"$LOG"
+    env -u WSAP_SSH_PATH PATH="$dir/wrapper:$PATH" \
+        "$program" $option "$rc" "$file" >/dev/null 2>&1 </dev/null
+    check "wrapper ($shell) PATH fallback: calls" 2 "$(wc -l <"$LOG" | tr -d ' ')"
+
+    # Falls back to plain ssh when wsap-ssh is absent.
+    reset
+    : >"$LOG"
+    env -u WSAP_SSH_PATH PATH="$dir/bin:$dir/no-tic" \
+        "$program" $option "$rc" "$file" >/dev/null 2>&1 </dev/null
+    check "wrapper ($shell) plain ssh fallback: calls" 1 "$(wc -l <"$LOG" | tr -d ' ')"
+    check "wrapper ($shell) plain ssh fallback: cmd" "TERM=$TERM [-4] [box]" "$(tail -n 1 "$LOG")"
 done
 
-if command -v bash >/dev/null; then
+if command -v bash >/dev/null 2>&1; then
     reset
     : >"$LOG"
     out=$(bash -c 'ssh() { echo recursion; }; export -f ssh; bash "$0" box' "$wrapper" 2>/dev/null </dev/null)
-    check "exported ssh function" "3|" "$(wc -l <"$LOG" | tr -d ' ')|$out"
-fi
-
-if command -v python3 >/dev/null; then
-    reset
-    HOST_KIND=shared
-    CONFIG="$interactive
-controlpath $dir/runtime/s"
-    # Bind via a relative name so sun_path stays within the 108-byte UNIX limit.
-    (cd "$dir/runtime" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("s")')
-    run box
-    check_session "refused command on a shared connection" xterm-256color 3 0
-    reset
-    HOST_KIND=hang
-    : >"$LOG"
-    status=$(python3 -c 'import os, signal, subprocess, sys, time
-p = subprocess.Popen(
-    sys.argv[1:],
-    start_new_session=True,
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-)
-ready = os.path.join(os.environ["DIR"], "hang-ready")
-deadline = time.monotonic() + 5.0
-while p.poll() is None and not os.path.exists(ready):
-    if time.monotonic() >= deadline:
-        break
-    time.sleep(0.01)
-if p.poll() is None:
-    try:
-        os.killpg(p.pid, signal.SIGINT)
-    except ProcessLookupError:
-        pass
-print(p.wait())' $runner "$wrapper" box)
-    check "Ctrl-C during the setup: status" -2 "$status"
-    check "Ctrl-C during the setup: calls" 2 "$(wc -l <"$LOG" | tr -d ' ')"
+    check "exported ssh function does not recurse" "2|" "$(wc -l <"$LOG" | tr -d ' ')|$out"
 fi
 
 [ $failed = 0 ] && echo "wsap-ssh under $runner: all checks passed"

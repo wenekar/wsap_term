@@ -81,6 +81,7 @@ dev_paths = get_option('dev_paths')
 
 dev_args = [
     '-DWSAP_DATADIR="' + (get_option('prefix') / get_option('datadir')) + '"',
+    '-DWSAP_BINDIR="' + (get_option('prefix') / get_option('bindir')) + '"',
 ]
 if dev_paths
     dev_args += [
@@ -381,15 +382,22 @@ if get_option('install_shell')
         install_mode: 'rwxr-xr-x',
     )
     install_data(
-        'assets/shell/bashrc',
         'assets/shell/wsap-ssh.fish',
         'assets/shell/wsap-ssh.sh',
         install_dir: get_option('datadir') / 'wsap_term' / 'shell',
     )
-    install_data(
-        'assets/shell/zsh/.zshenv',
-        install_dir: get_option('datadir') / 'wsap_term' / 'shell' / 'zsh',
-    )
+    if system == 'darwin'
+        install_data(
+            'assets/shell/wsap-ssh',
+            install_dir: app_contents / 'Resources' / 'shell',
+            install_mode: 'rwxr-xr-x',
+        )
+        install_data(
+            'assets/shell/wsap-ssh.fish',
+            'assets/shell/wsap-ssh.sh',
+            install_dir: app_contents / 'Resources' / 'shell',
+        )
+    endif
 endif
 # The binary links wui_tk, yasl, accesskit, and the embedded font data,
 # so their license texts go with the license of the terminal.

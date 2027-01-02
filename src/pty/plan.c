@@ -245,37 +245,50 @@ int pty_plan_init(struct pty_plan *plan, const struct pty_spec *spec)
     return 0;
 }
 
-static bool shipped_shell_dir(char *out, size_t n, const char *probe,
-                              bool *from_bundle)
+static bool shipped_ssh_helper(char *dir_out, size_t dir_n,
+                               char *file_out, size_t file_n,
+                               bool *is_private_dir)
 {
     char bundle[4096];
     if (wui_tk_platform_resource_dir(bundle, sizeof(bundle)) != 0)
         bundle[0] = '\0';
+    char exe_dir[4096];
+    if (wui_tk_platform_exe_path(exe_dir, sizeof(exe_dir)) == 0) {
+        char *slash = strrchr(exe_dir, '/');
+        if (slash)
+            *slash = '\0';
+        else
+            exe_dir[0] = '\0';
+    } else {
+        exe_dir[0] = '\0';
+    }
+
     const struct {
         const char *base;
         const char *suffix;
-        bool is_bundle;
+        bool is_private;
     } dirs[] = {
 #ifdef WSAP_DEV_SHELL_DIR
-        { WSAP_DEV_SHELL_DIR, "", false },
+        { WSAP_DEV_SHELL_DIR, "", true },
 #endif
         { bundle, "/shell", true },
-#ifdef WSAP_DATADIR
-        { WSAP_DATADIR, "/wsap_term/shell", false },
+        { exe_dir, "", false },
+#ifdef WSAP_BINDIR
+        { WSAP_BINDIR, "", false },
 #endif
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         if (!dirs[i].base[0])
             continue;
-        int w = snprintf(out, n, "%s%s", dirs[i].base, dirs[i].suffix);
-        if (w <= 0 || (size_t)w >= n)
+        int w = snprintf(dir_out, dir_n, "%s%s", dirs[i].base, dirs[i].suffix);
+        if (w <= 0 || (size_t)w >= dir_n)
             continue;
-        /* Probe a shipped file rather than directory execute permission,
-         * because an empty install directory can exist without scripts. */
-        char file[4096 + 64];
-        int fw = snprintf(file, sizeof(file), "%s/%s", out, probe);
-        if (fw > 0 && (size_t)fw < sizeof(file) && access(file, R_OK) == 0) {
-            *from_bundle = dirs[i].is_bundle;
+        int fw = snprintf(file_out, file_n, "%s/wsap-ssh", dir_out);
+        struct stat st;
+        if (fw > 0 && (size_t)fw < file_n &&
+            access(file_out, X_OK) == 0 &&
+            stat(file_out, &st) == 0 && S_ISREG(st.st_mode)) {
+            *is_private_dir = dirs[i].is_private;
             return true;
         }
     }
@@ -297,6 +310,34 @@ static bool path_contains(const char *path, const char *dir)
     return false;
 }
 
+static bool path_starts_with(const char *path, const char *dir)
+{
+    if (!path)
+        return false;
+    size_t dlen = strlen(dir);
+    return !memcmp(path, dir, dlen) &&
+           (path[dlen] == '\0' || path[dlen] == ':');
+}
+
+static void prepend_path_dir(struct pty_env *env, const char *dir)
+{
+    const char *existing = pty_env_get(env, "PATH");
+    if (path_starts_with(existing, dir))
+        return;
+    const char *base = (existing && existing[0]) ? existing : DEFAULT_PATH;
+    size_t dlen = strlen(dir), blen = strlen(base);
+    char *combined = malloc(dlen + 1 + blen + 1);
+    if (!combined) {
+        env->failed = true;
+        return;
+    }
+    memcpy(combined, dir, dlen);
+    combined[dlen] = ':';
+    memcpy(combined + dlen + 1, base, blen + 1);
+    pty_env_set(env, "PATH", combined);
+    free(combined);
+}
+
 static void append_path_dir(struct pty_env *env, const char *dir)
 {
     const char *existing = pty_env_get(env, "PATH");
@@ -316,94 +357,24 @@ static void append_path_dir(struct pty_env *env, const char *dir)
     free(combined);
 }
 
-static void load_shell_functions(struct pty_plan *plan)
+static void set_ssh_helper_env(struct pty_env *env)
 {
-    /* Commands with arguments stay unchanged because their flags can conflict
-     * with injected startup options. */
-    if (plan->argv[1])
-        return;
-    const char *slash = strrchr(plan->argv[0], '/');
-    const char *name = slash ? slash + 1 : plan->argv[0];
-    bool is_bash = !strcmp(name, "bash");
-    bool is_zsh = !strcmp(name, "zsh");
-    bool is_fish = !strcmp(name, "fish");
-    if (!is_bash && !is_zsh && !is_fish)
-        return;
-
-    const char *probe = is_bash ? "bashrc"
-                        : is_zsh ? "zsh/.zshenv" : "wsap-ssh.fish";
     char dir[4096];
-    bool from_bundle = false;
-    if (!shipped_shell_dir(dir, sizeof(dir), probe, &from_bundle))
-        return;
-
-    /* The macOS app bundle keeps wsap-ssh inside Resources/shell, which is not
-     * on the default system PATH. */
-    if (from_bundle)
-        append_path_dir(&plan->env, dir);
-
-    if (is_zsh) {
-        char zdot[4096 + 8];
-        int w = snprintf(zdot, sizeof(zdot), "%s/zsh", dir);
-        if (w <= 0 || (size_t)w >= sizeof(zdot))
-            return;
-        const char *user_dir = pty_env_get(&plan->env, "ZDOTDIR");
-        if (user_dir)
-            pty_env_set(&plan->env, "WSAP_ZDOTDIR", user_dir);
-        else
-            pty_env_unset(&plan->env, "WSAP_ZDOTDIR");
-        pty_env_set(&plan->env, "ZDOTDIR", zdot);
+    char file[4096 + 32];
+    bool is_private_dir = false;
+    if (!shipped_ssh_helper(dir, sizeof(dir), file, sizeof(file),
+                            &is_private_dir)) {
+        pty_env_unset(env, "WSAP_SSH_PATH");
         return;
     }
-
-    size_t a0_len = strlen(plan->argv[0]) + 1;
-    size_t dlen = strlen(dir);
-    size_t arg2_len = 0;
-    if (is_bash) {
-        arg2_len = dlen + sizeof("/bashrc");
-    } else {
-        static const char prefix[] = "functions -q ssh || source '";
-        static const char suffix[] = "/wsap-ssh.fish'";
-        size_t extra = 0;
-        for (const char *p = dir; *p; p++)
-            if (*p == '\'' || *p == '\\')
-                extra++;
-        arg2_len = (sizeof(prefix) - 1) + dlen + extra + sizeof(suffix);
-    }
-
-    char *argbuf = malloc(a0_len + arg2_len);
-    char **argv = malloc(4 * sizeof(*argv));
-    if (!argbuf || !argv) {
-        free(argbuf);
-        free(argv);
-        plan->env.failed = true;
-        return;
-    }
-    memcpy(argbuf, plan->argv[0], a0_len);
-    char *dst = argbuf + a0_len;
-    if (is_bash) {
-        memcpy(dst, dir, dlen);
-        memcpy(dst + dlen, "/bashrc", sizeof("/bashrc"));
-    } else {
-        static const char prefix[] = "functions -q ssh || source '";
-        static const char suffix[] = "/wsap-ssh.fish'";
-        memcpy(dst, prefix, sizeof(prefix) - 1);
-        dst += sizeof(prefix) - 1;
-        for (const char *p = dir; *p; p++) {
-            if (*p == '\'' || *p == '\\')
-                *dst++ = '\\';
-            *dst++ = *p;
-        }
-        memcpy(dst, suffix, sizeof(suffix));
-    }
-    argv[0] = argbuf;
-    argv[1] = is_bash ? (char *)"--rcfile" : (char *)"-C";
-    argv[2] = argbuf + a0_len;
-    argv[3] = NULL;
-    free(plan->argbuf);
-    free(plan->argv);
-    plan->argbuf = argbuf;
-    plan->argv = argv;
+    pty_env_set(env, "WSAP_SSH_PATH", file);
+    /* Prepend dedicated wsap_term helper directories so a stale wsap-ssh
+     * earlier in PATH cannot shadow the shipped helper; append shared bin
+     * directories only when absent so user PATH precedence stays intact. */
+    if (is_private_dir)
+        prepend_path_dir(env, dir);
+    else
+        append_path_dir(env, dir);
 }
 
 int pty_plan_env(struct pty_plan *plan, const struct pty_spec *spec,
@@ -412,10 +383,10 @@ int pty_plan_env(struct pty_plan *plan, const struct pty_spec *spec,
     struct pty_env *env = &plan->env;
     pty_env_init(env, environ);
     set_terminal_env(env, spec ? spec->locale : NULL);
+    set_ssh_helper_env(env);
     set_transport_env(env, slave_fd, pipe_wr, sync_name);
     for (size_t i = 0; spec && spec->env && spec->env[i]; i++)
         pty_env_put(env, spec->env[i]);
-    load_shell_functions(plan);
     if (env->failed)
         return -1;
 

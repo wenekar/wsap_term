@@ -44,12 +44,10 @@ def test_stage_linux_payload(failures: list[str]) -> None:
             'mkdir -p "$WSAP_TERMINFO_DEST" && : > "$WSAP_TERMINFO_DEST/compiled"\n'
         )
         shell = repo / "assets" / "shell"
-        (shell / "zsh").mkdir(parents=True)
+        shell.mkdir(parents=True)
         (shell / "wsap-ssh").write_text("#!/bin/sh\n")
         (shell / "wsap-ssh.sh").write_text("function ssh { command wsap-ssh \"$@\"; }\n")
         (shell / "wsap-ssh.fish").write_text("function ssh; command wsap-ssh $argv; end\n")
-        (shell / "bashrc").write_text(". \"${BASH_SOURCE%/*}/wsap-ssh.sh\"\n")
-        (shell / "zsh" / ".zshenv").write_text("# zsh autoload\n")
         third_party = repo / "LICENSES"
         third_party.mkdir(parents=True)
         (third_party / "NOTICE.md").write_text("notices\n")
@@ -75,10 +73,9 @@ def test_stage_linux_payload(failures: list[str]) -> None:
             "share/terminfo/compiled",
             "share/wsap_term/terminfo/compiled",
             "share/wsap_term/terminfo/wsap_term.terminfo",
+            "bin/wsap-ssh",
             "share/wsap_term/shell/wsap-ssh.sh",
             "share/wsap_term/shell/wsap-ssh.fish",
-            "share/wsap_term/shell/bashrc",
-            "share/wsap_term/shell/zsh/.zshenv",
             "share/licenses/wsap_term/LICENSE",
             "share/licenses/wsap_term/NOTICE.md",
             "share/licenses/wsap_term/accesskit-c-MIT.txt",

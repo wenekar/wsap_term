@@ -54,13 +54,6 @@ static size_t drain_child(struct pty *p, unsigned char *out, size_t cap)
     return used;
 }
 
-static bool ends_with(const char *s, const char *suffix)
-{
-    size_t slen = strlen(s);
-    size_t suflen = strlen(suffix);
-    return slen >= suflen && !strcmp(s + slen - suflen, suffix);
-}
-
 static bool find_line_value(const char *buf, const char *prefix,
                             char *out, size_t cap)
 {
@@ -311,140 +304,86 @@ static int test_stale_home_terminfo(void)
 #endif
 }
 
-static int test_shell_function_autoload(void)
+static int test_ssh_helper_env(void)
 {
-#ifndef WSAP_DEV_THEMES_DIR
-    /* Package builds disable dev_paths; skip only when shell integration is not installed. */
-    if (access(WSAP_DATADIR "/wsap_term/shell/bashrc", R_OK) != 0)
-        return 0;
-#endif
     char *saved_shell = test_env_dup("SHELL");
     char *saved_zdot = test_env_dup("ZDOTDIR");
     char *saved_wsap_zdot = test_env_dup("WSAP_ZDOTDIR");
+    char *saved_path = test_env_dup("PATH");
+    char *saved_ssh = test_env_dup("WSAP_SSH_PATH");
     int failures = 0;
     struct pty_spec spec = { .grid = { .x = 80, .y = 24 } };
 
-    setenv("SHELL", "/bin/bash", 1);
-    unsetenv("ZDOTDIR");
-    unsetenv("WSAP_ZDOTDIR");
+    /* Shells must start untouched: wsap-ssh is opt-in and never wraps ssh automatically. */
+    const char *shells[] = { "/bin/bash", "/usr/bin/fish", "/usr/bin/zsh", "/bin/dash" };
+    for (size_t i = 0; i < sizeof(shells) / sizeof(shells[0]); i++) {
+        setenv("SHELL", shells[i], 1);
+        setenv("ZDOTDIR", "/custom/zdotdir", 1);
+        unsetenv("WSAP_ZDOTDIR");
+        setenv("PATH", "/usr/bin:/bin", 1);
+        unsetenv("WSAP_SSH_PATH");
+
+        struct pty_plan plan;
+        assert(pty_plan_init(&plan, &spec) == 0);
+        assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
+        const char *zdot = pty_env_get(&plan.env, "ZDOTDIR");
+        const char *wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
+        if (!plan.argv[0] || strcmp(plan.argv[0], shells[i]) != 0 ||
+            plan.argv[1] != NULL ||
+            !zdot || strcmp(zdot, "/custom/zdotdir") != 0 ||
+            wsap_zdot != NULL) {
+            fprintf(stderr, "FAIL ssh-1 opt-in (%s): argv=[%s, %s] ZDOTDIR=\"%s\" WSAP_ZDOTDIR=\"%s\"\n",
+                    shells[i],
+                    plan.argv[0] ? plan.argv[0] : "(null)",
+                    plan.argv[1] ? plan.argv[1] : "(null)",
+                    zdot ? zdot : "(null)",
+                    wsap_zdot ? wsap_zdot : "(null)");
+            failures++;
+        }
+#ifdef WSAP_DEV_SHELL_DIR
+        const char *ssh_path = pty_env_get(&plan.env, "WSAP_SSH_PATH");
+        const char *path_val = pty_env_get(&plan.env, "PATH");
+        char expected_ssh[4096 + 32];
+        snprintf(expected_ssh, sizeof(expected_ssh), "%s/wsap-ssh", WSAP_DEV_SHELL_DIR);
+        size_t dir_len = strlen(WSAP_DEV_SHELL_DIR);
+        if (!ssh_path || strcmp(ssh_path, expected_ssh) != 0) {
+            fprintf(stderr, "FAIL ssh-1 WSAP_SSH_PATH (%s): got \"%s\", expected \"%s\"\n",
+                    shells[i], ssh_path ? ssh_path : "(null)", expected_ssh);
+            failures++;
+        }
+        if (!path_val || strncmp(path_val, WSAP_DEV_SHELL_DIR, dir_len) != 0 ||
+            path_val[dir_len] != ':') {
+            fprintf(stderr, "FAIL ssh-1 PATH prepend (%s): PATH=\"%s\"\n",
+                    shells[i], path_val ? path_val : "(null)");
+            failures++;
+        }
+#endif
+        pty_plan_free(&plan);
+    }
+
+#ifdef WSAP_DEV_SHELL_DIR
+    /* Prepending the helper directory must be idempotent when already first in PATH. */
+    char preset_path[4096 + 32];
+    snprintf(preset_path, sizeof(preset_path), "%s:/usr/bin:/bin", WSAP_DEV_SHELL_DIR);
+    setenv("SHELL", "/bin/sh", 1);
+    setenv("PATH", preset_path, 1);
     struct pty_plan plan;
     assert(pty_plan_init(&plan, &spec) == 0);
     assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/bash") != 0 ||
-        !plan.argv[1] || strcmp(plan.argv[1], "--rcfile") != 0 ||
-        !plan.argv[2] || !ends_with(plan.argv[2], "/bashrc") ||
-        plan.argv[3] != NULL) {
-        fprintf(stderr, "FAIL ssh-1 bash autoload: argv=[%s, %s, %s]\n",
-                plan.argv[0] ? plan.argv[0] : "(null)",
-                plan.argv[1] ? plan.argv[1] : "(null)",
-                (plan.argv[1] && plan.argv[2]) ? plan.argv[2] : "(null)");
+    const char *path_val = pty_env_get(&plan.env, "PATH");
+    if (!path_val || strcmp(path_val, preset_path) != 0) {
+        fprintf(stderr, "FAIL ssh-1 PATH idempotent: got \"%s\", expected \"%s\"\n",
+                path_val ? path_val : "(null)", preset_path);
         failures++;
     }
     pty_plan_free(&plan);
-
-    setenv("SHELL", "/usr/bin/fish", 1);
-    assert(pty_plan_init(&plan, &spec) == 0);
-    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/fish") != 0 ||
-        !plan.argv[1] || strcmp(plan.argv[1], "-C") != 0 ||
-        !plan.argv[2] || !strstr(plan.argv[2], "source ") ||
-        !strstr(plan.argv[2], "wsap-ssh.fish") ||
-        plan.argv[3] != NULL) {
-        fprintf(stderr, "FAIL ssh-1 fish autoload: argv=[%s, %s, %s]\n",
-                plan.argv[0] ? plan.argv[0] : "(null)",
-                plan.argv[1] ? plan.argv[1] : "(null)",
-                (plan.argv[1] && plan.argv[2]) ? plan.argv[2] : "(null)");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    setenv("SHELL", "/usr/bin/zsh", 1);
-    setenv("ZDOTDIR", "/custom/zdotdir", 1);
-    unsetenv("WSAP_ZDOTDIR");
-    assert(pty_plan_init(&plan, &spec) == 0);
-    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
-    const char *zdot = pty_env_get(&plan.env, "ZDOTDIR");
-    const char *wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/zsh") != 0 ||
-        plan.argv[1] != NULL ||
-        !zdot || !ends_with(zdot, "/zsh") ||
-        !wsap_zdot || strcmp(wsap_zdot, "/custom/zdotdir") != 0) {
-        fprintf(stderr, "FAIL ssh-1 zsh autoload (existing ZDOTDIR): ZDOTDIR=\"%s\" WSAP_ZDOTDIR=\"%s\"\n",
-                zdot ? zdot : "(null)", wsap_zdot ? wsap_zdot : "(null)");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    unsetenv("ZDOTDIR");
-    unsetenv("WSAP_ZDOTDIR");
-    assert(pty_plan_init(&plan, &spec) == 0);
-    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
-    zdot = pty_env_get(&plan.env, "ZDOTDIR");
-    wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
-    if (!zdot || !ends_with(zdot, "/zsh") || wsap_zdot != NULL) {
-        fprintf(stderr, "FAIL ssh-1 zsh autoload (unset ZDOTDIR): ZDOTDIR=\"%s\" WSAP_ZDOTDIR=\"%s\"\n",
-                zdot ? zdot : "(null)", wsap_zdot ? wsap_zdot : "(null)");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    setenv("SHELL", "/bin/dash", 1);
-    unsetenv("ZDOTDIR");
-    unsetenv("WSAP_ZDOTDIR");
-    assert(pty_plan_init(&plan, &spec) == 0);
-    assert(pty_plan_env(&plan, &spec, -1, -1, NULL) == 0);
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/dash") != 0 ||
-        plan.argv[1] != NULL ||
-        pty_env_get(&plan.env, "ZDOTDIR") != NULL ||
-        pty_env_get(&plan.env, "WSAP_ZDOTDIR") != NULL) {
-        fprintf(stderr, "FAIL ssh-1 dash: unexpected argv or ZDOTDIR modification\n");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    struct pty_spec bash_args = { .grid = { .x = 80, .y = 24 }, .command = "/bin/bash -l" };
-    assert(pty_plan_init(&plan, &bash_args) == 0);
-    assert(pty_plan_env(&plan, &bash_args, -1, -1, NULL) == 0);
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/bin/bash") != 0 ||
-        !plan.argv[1] || strcmp(plan.argv[1], "-l") != 0 ||
-        plan.argv[2] != NULL) {
-        fprintf(stderr, "FAIL ssh-1 bash with args: argv was modified\n");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    struct pty_spec fish_args = { .grid = { .x = 80, .y = 24 }, .command = "/usr/bin/fish -c true" };
-    assert(pty_plan_init(&plan, &fish_args) == 0);
-    assert(pty_plan_env(&plan, &fish_args, -1, -1, NULL) == 0);
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/fish") != 0 ||
-        !plan.argv[1] || strcmp(plan.argv[1], "-c") != 0 ||
-        !plan.argv[2] || strcmp(plan.argv[2], "true") != 0 ||
-        plan.argv[3] != NULL) {
-        fprintf(stderr, "FAIL ssh-1 fish with args: argv was modified\n");
-        failures++;
-    }
-    pty_plan_free(&plan);
-
-    setenv("ZDOTDIR", "/custom/zdotdir", 1);
-    unsetenv("WSAP_ZDOTDIR");
-    struct pty_spec zsh_args = { .grid = { .x = 80, .y = 24 }, .command = "/usr/bin/zsh -f" };
-    assert(pty_plan_init(&plan, &zsh_args) == 0);
-    assert(pty_plan_env(&plan, &zsh_args, -1, -1, NULL) == 0);
-    zdot = pty_env_get(&plan.env, "ZDOTDIR");
-    wsap_zdot = pty_env_get(&plan.env, "WSAP_ZDOTDIR");
-    if (!plan.argv[0] || strcmp(plan.argv[0], "/usr/bin/zsh") != 0 ||
-        !plan.argv[1] || strcmp(plan.argv[1], "-f") != 0 ||
-        plan.argv[2] != NULL ||
-        !zdot || strcmp(zdot, "/custom/zdotdir") != 0 ||
-        wsap_zdot != NULL) {
-        fprintf(stderr, "FAIL ssh-1 zsh with args: argv or ZDOTDIR was modified\n");
-        failures++;
-    }
-    pty_plan_free(&plan);
+#endif
 
     test_env_restore("SHELL", saved_shell);
     test_env_restore("ZDOTDIR", saved_zdot);
     test_env_restore("WSAP_ZDOTDIR", saved_wsap_zdot);
+    test_env_restore("PATH", saved_path);
+    test_env_restore("WSAP_SSH_PATH", saved_ssh);
     return failures;
 }
 
@@ -716,7 +655,7 @@ int main(int argc, char **argv)
     test_spawn_locale_env();
     failures += test_spawn_term_env();
     failures += test_stale_home_terminfo();
-    failures += test_shell_function_autoload();
+    failures += test_ssh_helper_env();
     test_spec_env_overrides();
     test_window_pixels();
     test_master_fd_is_cloexec();

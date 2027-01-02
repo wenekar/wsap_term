@@ -156,6 +156,9 @@ def build_package(
     shell = repo_root / "assets" / "shell"
     if shell.is_dir():
         shutil.copytree(shell, resources_dir / "shell", dirs_exist_ok=True)
+        wsap_ssh = resources_dir / "shell" / "wsap-ssh"
+        if wsap_ssh.is_file():
+            wsap_ssh.chmod(wsap_ssh.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     compile_terminfo(repo_root, resources_dir / "terminfo")
 
