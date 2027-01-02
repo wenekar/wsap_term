@@ -46,8 +46,7 @@ static const struct field_info INFO[] = {
       SETTINGS_CHOICE_FONT },
     { "font-size", "Font size", "Points. Updates all open terminals.", TEXT, SETTINGS_CHOICE_SPEC },
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    { "hinting", "Pixel positioning",
-      "Auto uses native pixel alignment. None keeps fractional positions.", TEXT,
+    { "hinting", "Font hinting", "Aligns strokes to pixels on non-Retina displays.", TEXT,
       SETTINGS_CHOICE_HINTING },
 #else
     { "hinting", "Font hinting", "Outline hinting.", TEXT, SETTINGS_CHOICE_HINTING },

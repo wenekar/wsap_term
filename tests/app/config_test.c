@@ -489,12 +489,14 @@ static void test_option_values(void)
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
     assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 0), "auto"));
     assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 1), "none"));
-    assert(!wui_tk_options_choice_at(&app_config_spec, "hinting", 2));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 2), "slight"));
+    assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "hinting", 3), "full"));
+    assert(!wui_tk_options_choice_at(&app_config_spec, "hinting", 4));
     assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 0), "auto"));
     assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 1), "grayscale"));
     assert(!strcmp(wui_tk_options_choice_at(&app_config_spec, "antialias", 2), "mono"));
     assert(!wui_tk_options_choice_at(&app_config_spec, "antialias", 3));
-    assert(!wui_tk_options_set(&app_config_spec,&config, "hinting", "full"));
+    assert(!wui_tk_options_set(&app_config_spec,&config, "hinting", "medium"));
     assert(!wui_tk_options_set(&app_config_spec,&config, "antialias", "rgb"));
 #endif
     wui_tk_options_destroy(&app_config_spec,&config);
@@ -510,9 +512,9 @@ static void test_hinting_names(void)
         { "hinting", "false", NULL }, { "hinting", "0", NULL },
         { "hinting", "no", NULL }, { "hinting", "none hinting", NULL },
         { "hinting", "system", NULL }, { "hinting", "default", NULL },
-        { "hinting", "slight", NULL }, { "hinting", "light", NULL },
+        { "hinting", "slight", "slight" }, { "hinting", "light", "slight" },
         { "hinting", "slight hinting", NULL }, { "hinting", "medium", NULL },
-        { "hinting", "medium hinting", NULL }, { "hinting", "full", NULL },
+        { "hinting", "medium hinting", NULL }, { "hinting", "full", "full" },
         { "hinting", "normal", NULL }, { "hinting", "full hinting", NULL },
         { "hinting", "grayscale", NULL }, { "hinting", "mono", NULL },
         { "antialias", "auto", "auto" },
@@ -593,7 +595,7 @@ static void test_hinting_names(void)
 
     const struct { const char *key; const char *const *names; } choices[] = {
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-        { "hinting", (const char *const[]){ "auto", "none", NULL } },
+        { "hinting", (const char *const[]){ "auto", "none", "slight", "full", NULL } },
         { "antialias", (const char *const[]){ "auto", "grayscale", "mono", NULL } },
 #else
         { "hinting", (const char *const[]){

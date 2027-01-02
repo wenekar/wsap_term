@@ -19,13 +19,12 @@ static int compare_names(const void *a, const void *b)
 
 static bool hinting_allowed(const char *antialias, const char *hinting)
 {
+    if (strcmp(antialias, "mono") != 0 || !strcmp(hinting, "auto") || !strcmp(hinting, "none"))
+        return true;
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    (void)antialias;
-    (void)hinting;
-    return true;
+    return false;
 #else
-    return strcmp(antialias, "mono") != 0 || !strcmp(hinting, "auto") ||
-        !strcmp(hinting, "none") || !strcmp(hinting, "full");
+    return !strcmp(hinting, "full");
 #endif
 }
 

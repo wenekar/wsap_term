@@ -197,11 +197,10 @@ static const wui_tk_opt OPTS[] = {
       .min = WUI_TK_FONT_MIN_SIZE_PT, .max = WUI_TK_FONT_MAX_SIZE_PT,
       .doc = "font size in points" },
     { .key = "hinting", .type = &OPT_TYPE_HINT_STYLE, .off = F(hinting),
-#if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-      .min = WUI_TK_FONT_HINT_NONE, .max = WUI_TK_FONT_HINT_NONE,
-      .doc = "pixel positioning: none (unquantized), auto (native)" },
-#else
       .min = WUI_TK_FONT_HINT_NONE, .max = WUI_TK_FONT_HINT_FULL,
+#if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
+      .doc = "hinting on non-Retina displays: none, slight, full, auto (slight)" },
+#else
       .doc = "hinting strength: none, slight, medium, full, auto" },
 #endif
     { .key = "antialias", .type = &OPT_TYPE_AA_MODE, .off = F(antialias),

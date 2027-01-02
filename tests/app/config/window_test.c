@@ -345,11 +345,11 @@ int main(void)
     open_dropdown(window, find(window, "#hinting"));
     assert(painted(window, "none"));
 #if defined(__APPLE__) && !defined(WSAP_USE_FREETYPE)
-    assert(!painted(window, "slight"));
+    assert(!painted(window, "full"));
 #else
     assert(painted(window, "full"));
-    assert(!painted(window, "slight"));
 #endif
+    assert(!painted(window, "slight"));
     key(window, WUI_TK_UI_KEY_ESCAPE, 0);
     click(window, "#settings-cancel");
     wui_tk_yasl_host_reap(&app.app->host);
